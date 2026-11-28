@@ -22,7 +22,7 @@ DEFAULT_TIMING = {'110100': (8, 6), '110200': (16, 4), '110300': (20, 4), '11040
 def default_battle_assist():
     return {"enabled": False, "shijue": False, "auto_speed": False,
             "shijue_settings": {"count": 0, "interval": 0.0},
-            "zhongkui": {"enabled": False, "show_monsters": True, "monster_count": 5, "unlock_speed": True},
+            "zhongkui": {"enabled": False, "show_monsters": True, "monster_count": 5, "unlock_speed": True, "lantern_auto_pet": False, "lantern_pet_lead": 0.5},
             "books": {str(key): {"enabled": False, "count": count, "interval": 0.0}
                       for key, _, count in BOOKS}}
 
@@ -55,6 +55,10 @@ def validate_battle_assist(raw):
         if key == "monster_count":
             if type(value) is not int or not 1 <= value <= 20:
                 raise ValueError("怪物显示数量须为1至20的整数")
+        elif key == "lantern_pet_lead":
+            if type(value) not in (int, float) or not math.isfinite(value) or not 0.3 <= value <= 1.5:
+                raise ValueError("提灯减疗提前量须为0.30至1.50个战斗秒")
+            value = float(value)
         elif type(value) is not bool:
             raise ValueError("钟馗伏魔开关须为布尔值")
         result["zhongkui"][key] = value
@@ -236,17 +240,30 @@ def create_battle_assist_panel(store, *, root=False):
 
 def create_zhongkui_panel(store):
     from PySide6.QtCore import QSignalBlocker
-    from PySide6.QtWidgets import QWidget, QVBoxLayout, QLabel, QCheckBox, QSpinBox, QFormLayout, QTableWidget, QTableWidgetItem, QAbstractItemView, QHeaderView
+    from PySide6.QtWidgets import QWidget, QVBoxLayout, QLabel, QCheckBox, QSpinBox, QDoubleSpinBox, QFormLayout, QTableWidget, QTableWidgetItem, QAbstractItemView, QHeaderView
     from PySide6.QtCore import Qt
+    from .build_info import current as build_info
+    allow_lantern_pet=not build_info().is_release
     panel=QWidget();layout=QVBoxLayout(panel)
     title=QLabel("钟馗伏魔");title.setObjectName("panelTitle");layout.addWidget(title)
     master=QCheckBox("启用PVE辅助");master.setObjectName("battle_assist.enabled");layout.addWidget(master)
     widgets={}
-    for key,text in (("enabled","启用钟馗伏魔"),("show_monsters","显示最低存活波次的怪物与位置箭头"),("unlock_speed","提前显示并启用3倍加速图标（无需释放15本天书）")):
+    switches=[("enabled","启用钟馗伏魔"),("show_monsters","显示最低存活波次的怪物与位置箭头"),
+              ("unlock_speed","提前显示并启用3倍加速图标（无需释放15本天书）")]
+    if allow_lantern_pet:switches.append(("lantern_auto_pet","自动释放更鬼 · 进场默认开启"))
+    for key,text in switches:
         box=QCheckBox(text);box.setObjectName("zhongkui."+key);layout.addWidget(box);widgets[key]=box
     count=QSpinBox();count.setRange(1,20);count.setSuffix(" 个");count.setObjectName("zhongkui.monster_count")
     form=QFormLayout();form.addRow("怪物显示数量",count);layout.addLayout(form);widgets["monster_count"]=count
-    note=QLabel("仅PvE；怪物列表和加速仅在钟馗伏魔中生效。默认显示5个，死亡后保留2秒。\n游戏内点击圆球展开，点击收起可恢复圆球；展开后选择控制链或钟馗伏魔。\n3倍按钮提前可用，是否切换到3倍由玩家点击决定。")
+    numeric_widgets=[count]
+    note_text="仅PvE；怪物列表和加速仅在钟馗伏魔中生效。默认显示5个，死亡后保留2秒。\n游戏内点击圆球展开，点击收起可恢复圆球；展开后选择控制链或钟馗伏魔。\n3倍按钮提前可用，是否切换到3倍由玩家点击决定。"
+    if allow_lantern_pet:
+        lead=QDoubleSpinBox();lead.setRange(0.3,1.5);lead.setDecimals(2);lead.setSingleStep(0.05)
+        lead.setSuffix(" 战斗秒");lead.setObjectName("zhongkui.lantern_pet_lead")
+        lead.setToolTip("默认提前0.50个战斗秒；3倍速时约合0.17秒现实时间。")
+        form.addRow("提灯减疗提前量",lead);widgets["lantern_pet_lead"]=lead;numeric_widgets.append(lead)
+        note_text+="\n提灯减疗：出战更鬼须有「万象天地」。最低波次未受控提灯发射前按提前量自动释放；悬浮窗可切换本场开关。"
+    note=QLabel(note_text)
     note.setWordWrap(True);layout.addWidget(note)
     status=QLabel('等待钟馗伏魔战斗');status.setObjectName('zhongkui.live_status');layout.addWidget(status)
     table=QTableWidget(0,5);table.setObjectName('zhongkui.monsters')
@@ -282,13 +299,13 @@ def create_zhongkui_panel(store):
         data=state["battle_assist"]
         for widget,value in [(master,data["enabled"]),*[(w,data["zhongkui"][k]) for k,w in widgets.items()]]:
             blocker=QSignalBlocker(widget)
-            widget.setValue(value) if widget is count else widget.setChecked(value)
+            widget.setValue(value) if widget in numeric_widgets else widget.setChecked(value)
             del blocker
     def save():
         data=store.snapshot()["battle_assist"];data["enabled"]=master.isChecked()
-        data["zhongkui"]={k:(w.value() if w is count else w.isChecked()) for k,w in widgets.items()}
+        data["zhongkui"].update({k:(w.value() if w in numeric_widgets else w.isChecked()) for k,w in widgets.items()})
         store.set_battle_assist(data)
     master.toggled.connect(save)
     for key,w in widgets.items():
-        (w.valueChanged if w is count else w.toggled).connect(save)
+        (w.valueChanged if w in numeric_widgets else w.toggled).connect(save)
     store.changed.connect(sync);sync(store.snapshot());return panel

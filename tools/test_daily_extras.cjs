@@ -35,7 +35,8 @@ function fixture(options={}){
   const h={configuration:()=>({cfg,data,defs,Button}),ui:()=>({findOpen:k=>windows.get(k),find:k=>windows.get(k)}),
     open:async k=>{const s=k===cfg.Draw?draw:pet;windows.set(k,s);return s;},click:async b=>{calls.push(b.name);b.run();},
     wait:async(f,msg)=>{const v=f();if(!v)throw Error(msg);return v;},observe:async(f,action,verify)=>{calls.push(f[0]===defs.RoleService.recruit?'recruit':'pet');await action();assert(verify());return {baseItems:[{}],items:[{}]};},
-    uiClass:async(name)=>name==='pet-egg-item.ts'?Egg:Slot,closeControl:s=>s.view.btn_close,dismissRewards:async()=>{calls.push('blank-dismiss');windows.delete(cfg.Congrats);},
+    uiClass:async(name)=>name==='pet-egg-item.ts'?Egg:Slot,closeControl:s=>s.view.btn_close,dismissRewards:async()=>{calls.push('blank-dismiss');if(options.failDismiss)throw Error('奖励关闭失败');windows.delete(cfg.Congrats);},
+    diagnostic:message=>options.diagnostics?.push(message),
     listNode:async(list,index)=>({getComponent:()=>({eggId:page.curEggs[index],btnHatch:button('hatch:'+page.curEggs[index],()=>{
       assert(!windows.has(cfg.Congrats),'must dismiss results before adding another contract');
       const id=page.curEggs[index];counts.set(id,counts.get(id)-1);
@@ -160,4 +161,12 @@ test('free summon status reads cooldown without opening any page',async()=>{
   const f=fixture();
   await f.api.dispatch('free_summon_state',{});
   assert.deepEqual(f.calls,[]);
+});
+
+test('claim reports the one-click path and successful receipt even when the reward cannot close',async()=>{
+  const diagnostics=[];
+  const f=fixture({diagnostics,failDismiss:true});f.completed(1,3);
+  await assert.rejects(f.api.dispatch('pet_hatch_claim',{slot:1}),e=>e.status==='uncertain' && /奖励关闭失败/.test(e.message));
+  assert.equal(f.calls.filter(x=>x==='claim-all').length,1);
+  assert.match(diagnostics.join('\n'),/一键领取\/getBornPetAll.*已完成数量=3[\s\S]*领取回执已确认[\s\S]*领取已确认，收尾失败/);
 });

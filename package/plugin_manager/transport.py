@@ -21,7 +21,13 @@ from package.js_injection.runtime_toggle import (
 LOG = logging.getLogger('plugin_manager.actions')
 TARGET_APPID = 'wx6d5e82c174635a48'
 LOCATION_PROBE = 'String(globalThis.location && globalThis.location.href || "")'
-GAME_PROBE = '''(() => ({game: typeof UIManager !== 'undefined' && typeof ROLE !== 'undefined' && typeof System !== 'undefined', hall: !!(globalThis.UIManager && globalThis.CommonUICfgId && UIManager.ins.findOpen(CommonUICfgId.MainUI)), resident_id: globalThis.__e0e1PluginRuntime ? globalThis.__e0e1PluginRuntime.id : null}))()'''
+GAME_PROBE = '''(() => {
+const game=typeof UIManager!=='undefined' && typeof ROLE!=='undefined' && typeof System!=='undefined';
+const ui=globalThis.UIManager && UIManager.ins,cfg=globalThis.CommonUICfgId;
+return {game,hall:!!(ui && cfg && ui.findOpen(cfg.MainUI)),
+ready_ui:!!(game && ui && cfg && Number(globalThis.ROLE.id)>0),
+resident_id:globalThis.__e0e1PluginRuntime?globalThis.__e0e1PluginRuntime.id:null};
+})()'''
 
 
 class SessionCdpClient(LocalCdpClient):
@@ -263,14 +269,14 @@ class PluginTransport:
                             LOG.warning('全局异常捕获安装失败：%s',type(exc).__name__)
                     if data.get('resident_id') in self._owned_ids:
                         self.session_id = data['resident_id']
-                    return {'appid': appid, 'ready': bool(data.get('hall')), 'context_id': cid, 'resident_id': data.get('resident_id')}
+                    return {'appid': appid, 'ready': bool(data.get('hall') or data.get('ready_ui')), 'context_id': cid, 'resident_id': data.get('resident_id')}
             self.invalidate()
             return {'appid': appid, 'ready': False, 'context_id': None, 'resident_id': None}
 
     async def install(self):
         probe = await self.probe()
         if not probe['ready'] or probe['appid'] != self.TARGET_APPID:
-            raise RuntimeError('必须确认遗弃之地大厅就绪后才能注入')
+            raise RuntimeError('必须确认遗弃之地游戏运行环境就绪后才能注入')
         if probe['resident_id'] and probe['resident_id'] != self.session_id:
             raise RuntimeError('此游戏上下文已有其他插件实例；请关闭旧实例并重启游戏')
         async with self._lock:
@@ -386,6 +392,11 @@ return {{resident_id:id,capabilities:['lazy-v1']}};
                     raise ExecutionUncertain('旧游戏上下文回执已失效，不应用到新会话')
                 if not isinstance(receipt, dict):
                     raise ExecutionUncertain('插件回执缺失，不重复命令')
+                diagnostics = receipt.get('ui_diagnostics')
+                if isinstance(diagnostics, list):
+                    for detail in diagnostics[:32]:
+                        if isinstance(detail, str):
+                            LOG.info('UI诊断：%s，%s', op, detail[:1000])
                 status = receipt.get('status')
                 if status in ('ok', 'unavailable', 'rejected'):
                     self._inflight = None
@@ -512,16 +523,18 @@ return {{resident_id:id,capabilities:['lazy-v1']}};
         self._damage_persistent = ""
         return result
 
-    async def auction_call(self, op, payload=None):
+    async def auction_call(self, op, payload=None, *, kind='war'):
         from .build_info import current as current_build
         if current_build().is_release:
             raise RuntimeError("发行版不开放拍卖助手")
         if op not in ('status', 'arm', 'stop'):
             raise ValueError('未知拍卖助手操作')
+        if kind not in ('war','theater'):
+            raise ValueError('未知拍卖类型')
         if not self.connected or self.context_id is None:
             return None
         source=Path(__file__).with_name('auction_runtime.js').read_text(encoding='utf-8')
-        expression='(async()=>{'+source+'\ntry{const g=globalThis;if(g.__e0e1AuctionAssistant && g.__e0e1AuctionAssistant.revision!==3){g.__e0e1AuctionAssistant.destroy();g.__e0e1AuctionAssistant=null;}if(!g.__e0e1AuctionAssistant)g.__e0e1AuctionAssistant=await createAuctionAssistant(g);const a=g.__e0e1AuctionAssistant;return a['+json.dumps(op)+']('+json.dumps((payload or {}).get('keys',[]))+');}catch(e){return {error:String(e.message||e)};}})()'
+        expression='(async()=>{'+source+'\ntry{return await auctionCommand(globalThis,'+json.dumps(op)+','+json.dumps((payload or {}).get('keys',[]))+','+json.dumps(kind)+');}catch(e){return {error:String(e.message||e)};}})()'
         result=await self._evaluate(expression,self.context_id,timeout_ms=4000)
         if isinstance(result,dict) and result.get('error'):raise RuntimeError(result['error'])
         return result

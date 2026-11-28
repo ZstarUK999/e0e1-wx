@@ -6,10 +6,11 @@ import csv
 from datetime import datetime
 from pathlib import Path
 
-# DesireType 的六个子类型归到 UI 上的三种（贪/嗔/痴）；心与凡不能互合，但统计上同属一种。
-TYPE_KIND = {1: 1, 4: 1, 2: 2, 5: 2, 3: 3, 6: 3}
-KIND_NAMES = {1: '贪', 2: '嗔', 3: '痴'}
-TYPE_NAMES = {1: '贪·心', 2: '嗔·心', 3: '痴·心', 4: '贪·凡', 5: '嗔·凡', 6: '痴·凡'}
+# 心与凡不能互合，但统计上归到同一普通种类。法器三尸各自统计。
+TYPE_KIND = {1: 1, 4: 1, 2: 2, 5: 2, 3: 3, 6: 3, 7: 4, 8: 5, 9: 6}
+KIND_NAMES = {1: '贪', 2: '嗔', 3: '痴', 4: '法器·自我', 5: '法器·善', 6: '法器·恶'}
+TYPE_NAMES = {1: '贪·心', 2: '嗔·心', 3: '痴·心', 4: '贪·凡', 5: '嗔·凡', 6: '痴·凡',
+              7: KIND_NAMES[4], 8: KIND_NAMES[5], 9: KIND_NAMES[6]}
 
 
 def _int(value, default=0) -> int:

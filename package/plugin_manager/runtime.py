@@ -60,6 +60,9 @@ class PluginRuntime(QObject):
         self.damage = DamageFeature(self.transport, self.state, window.pages['damage'], window.store)
         self.desire = DesireFeature(self.transport, self.state, window.pages['desire'], window.store)
         self.season = SeasonFeature(self.transport, self.state, window.pages['bloodmoon'], window.store)
+        from .voice_service import VoiceFeature
+        self.voice = VoiceFeature(self.transport, self.state, window.pages['voice'], window.store, self.season)
+        self.season.voice = self.voice
         from .season_insight import SeasonInsightFeature
         self.season_insight = SeasonInsightFeature(self.transport,self.state,window.pages['season_insight'],self.damage,
             busy=lambda:self.automation.busy or self.desire.busy)
@@ -75,6 +78,7 @@ class PluginRuntime(QObject):
         self.player_pvp=PlayerPvpHistory(window.store.path.with_name('legion_scan.sqlite3'),
             {'微信':'wechat', '抖音':'douyin', '应用宝':'androws'}.get(self.platform_name, 'douyin'))
         self.auction=AuctionFeature(self.transport,self.state,window.pages['auction']) if 'auction' in window.pages and not build_info().is_release else None
+        self.fengdu_auction=AuctionFeature(self.transport,self.state,window.pages['fengdu_auction']) if 'fengdu_auction' in window.pages and not build_info().is_release else None
         self._closed = asyncio.Event()
         self._poll_lock = asyncio.Lock()
         self._poll_job = None
@@ -107,6 +111,7 @@ class PluginRuntime(QObject):
         self._player_request_job=None
         self._feature_ready_session = None
         self._startup_ready_session = None
+        self._startup_cleanup_job = None
         self._authorized = None      # 账号门禁结论；None=还没判定
         self._auth = None            # 后台握手回执，只用于记录与提示
         self._bound_id = None        # 游戏里读到的主角ID，也就是绑定ID
@@ -332,6 +337,8 @@ class PluginRuntime(QObject):
 
     def _on_state(self, state):
         if self.session.note_engine_state(state):
+            self.voice.reset()
+            self.voice.cancel_manual()
             self._player_snapshot = None
             self.window.reset_session()
             # 会话变了就退回门禁：游戏关了就是等玩家重开，还在就只是要重新挂载脚本。
@@ -406,6 +413,8 @@ class PluginRuntime(QObject):
             await apply('血月标注', lambda: self.season._sync_marks(config['bloodmoon']))
         if self.auction and not self.window.store.snapshot()['ui'].get('auction_poll', False):
             await apply('拍卖', self.auction.poll)
+        if self.fengdu_auction and not self.window.store.snapshot()['ui'].get('fengdu_auction_poll', False):
+            await apply('酆都拍卖', self.fengdu_auction.poll)
         await apply('日常浮层', self._sync_automation_overlay)
 
     async def _sync_automation_overlay(self):
@@ -595,12 +604,13 @@ class PluginRuntime(QObject):
                 if self.state.closing or self.automation.busy:
                     return
                 if probe.get('appid') != self.target_appid:
+                    self.voice.reset()
                     self.state.installed = None
                     self.window.reset_session()
                     self.window.set_connection(connected=False, message='等待遗弃之地，当前不是目标游戏')
                     self.window.set_gate(PHASE_WAIT_GAME, '当前打开的不是《遗弃之地》')
                     return
-                # 已注入后不要求每个时刻在大厅；首次/新会话必须从大厅初始化。
+                # 挂载只依赖游戏运行环境，不要求大厅或任何开屏已经关闭。
                 if self.state.installed and (epoch != self.state.epoch or probe.get('resident_id') != self.state.installed):
                     self.state.installed = self.state.configured = None
                     self.automation.reset_handlers()
@@ -609,18 +619,20 @@ class PluginRuntime(QObject):
                 if not self.state.installed:
                     if not probe.get('ready'):
                         self.window.set_connection(connected=True, target_appid=self.target_appid, runtime_ready=False)
-                        self.window.action_label.setText(probe.get('message') or '功能尚未就绪，请关闭游戏弹窗并返回大厅，等待自动挂载')
-                        self.window.set_gate(PHASE_MOUNTING, '已连接《遗弃之地》，等待加载至大厅')
+                        self.window.action_label.setText(probe.get('message') or '等待游戏角色和运行环境加载，完成后自动挂载')
+                        self.window.set_gate(PHASE_MOUNTING, '已连接《遗弃之地》，等待游戏运行环境')
                         return
                     # 大厅已确认，接下来就是挂载脚本；挂之前先把门禁切到"正在挂载"。
-                    self.window.set_gate(PHASE_MOUNTING, '大厅已确认，正在挂载插件脚本')
+                    self.window.set_gate(PHASE_MOUNTING, '游戏运行环境已确认，正在挂载插件脚本')
                     LOG.info('开始挂载插件：平台=%s，当前实例=%s', self.platform_name, probe.get('resident_id') or '无')
                     installed = await self.session.install()
                     if self.state.closing or self.session.stale(epoch):
                         return
                     self.state.installed = installed
+                    self.treasure.reset()
+                    self.season.reset()
                     self._player_snapshot = None
-                    LOG.info('目标游戏大厅已确认，脚本注入成功：%s', installed)
+                    LOG.info('目标游戏运行环境已确认，脚本注入成功：%s', installed)
                     self.state.epoch = epoch
                     self.automation.reset_handlers()
                     if installed != self.state.blocked_session:
@@ -630,31 +642,8 @@ class PluginRuntime(QObject):
                     self._next_overlay_sync = 0.0
                     self._overlay_error = False
                     self._next_energy = 0.0
-                startup_initial = self._startup_ready_session != self.state.installed
-                if startup_initial or time.monotonic() < getattr(self, '_startup_watch_until', 0):
-                    cleanup = getattr(self.transport, 'dismiss_startup', None)
-                    if cleanup is not None:
-                        startup = await cleanup()
-                        if self.state.closing or self.session.stale(epoch):
-                            return
-                        # First-face assets can arrive after the hall's quiet check.
-                        # During the grace period only recognized startup pages gate
-                        # work; normal pages opened by the user remain usable.
-                        pending = not isinstance(startup, dict) or not startup.get('ready')
-                        if pending and (startup_initial or isinstance(startup, dict) and startup.get('pendingStartup')):
-                            wait_key = (self.state.installed, repr(startup))
-                            now = time.monotonic()
-                            if (getattr(self, '_startup_wait_key', None) != wait_key or
-                                    now >= getattr(self, '_next_startup_wait_log', 0.0)):
-                                LOG.info('挂载等待开屏检查：实例=%s；状态=%r', self.state.installed, startup)
-                                self._startup_wait_key = wait_key
-                                self._next_startup_wait_log = now + 30
-                            self.window.action_label.setText((startup or {}).get('message', '等待关闭开屏活动页面') if isinstance(startup, dict) else '等待开屏状态确认')
-                            self.window.set_gate(PHASE_MOUNTING, '等待开屏活动关闭并确认大厅稳定')
-                            return
-                    if startup_initial:
-                        self._startup_ready_session = self.state.installed
-                        self._startup_watch_until = time.monotonic() + 60
+                # Popup cleanup is housekeeping, never a mounting/readiness gate.
+                self._schedule_startup_cleanup(epoch)
                 if self.state.configured is None:
                     self.window.action_label.setText('插件已挂载，正在检查账号与功能配置')
                 if not await self._ensure_authorized():
@@ -672,6 +661,12 @@ class PluginRuntime(QObject):
                 if self.state.closing or self.automation.busy or self.session.stale(epoch):
                     return
                 config = self.window.store.snapshot()
+                # These manual readers only need an authorized, configured session.
+                # Restore readiness on every reconnect, including a surviving
+                # resident with the same ID, before unrelated feature polls run.
+                readers_ready = self.state.configured == config and not bool(self.state.blocked)
+                self.window.pages['season_insight'].set_ready(readers_ready)
+                self.window.pages['flag_upgrade'].set_ready(readers_ready)
                 self.window.set_debug_link(f'devtools://devtools/bundled/inspector.html?ws=127.0.0.1:{state["cdp_port"]}' if state.get('cdp_port') else '')
                 initializing = self._feature_ready_session != self.state.installed
                 if initializing:
@@ -701,6 +696,8 @@ class PluginRuntime(QObject):
                 await self.legion.poll()
                 if self.auction is not None:
                     await self.auction.poll()
+                if self.fengdu_auction is not None:
+                    await self.fengdu_auction.poll()
                 feature_stage('PVP伤害采集')
                 await self.damage.poll(self.window.store.snapshot())
                 feature_stage('三尸合成')
@@ -710,8 +707,6 @@ class PluginRuntime(QObject):
                 self.window.set_connection(connected=True, target_appid=self.target_appid, runtime_ready=not bool(self.state.blocked))
                 if initializing:
                     self._feature_ready_session = self.state.installed
-                    self.window.pages['season_insight'].set_ready(True)
-                    self.window.pages['flag_upgrade'].set_ready(True)
                     LOG.info('功能初始化完成：平台=%s；实例=%s',self.platform_name,self.state.installed)
                     self.window.action_label.setText('游戏与插件已就绪')
                 if self.state.closing or self.session.stale(epoch):
@@ -900,6 +895,46 @@ class PluginRuntime(QObject):
             self._update_checked = self._update_attempts >= 3
             self.window.action_label.setText('更新失败，60秒后重试' if not self._update_checked else '更新失败，重启插件后可重试')
 
+    def _schedule_startup_cleanup(self, epoch):
+        cleanup = getattr(self.transport, 'dismiss_startup', None)
+        if cleanup is None or self.state.closing:
+            return
+        if (self._startup_ready_session != self.state.installed
+                or getattr(self, '_startup_ready_epoch', None) != epoch):
+            previous = self._startup_cleanup_job
+            if previous is not None and not previous.done():
+                previous.cancel()
+            self._startup_cleanup_job = None
+            self._startup_ready_session = self.state.installed
+            self._startup_ready_epoch = epoch
+            self._startup_watch_until = time.monotonic()+60
+        if time.monotonic() >= getattr(self, '_startup_watch_until', 0):
+            return
+        if self._startup_cleanup_job is None or self._startup_cleanup_job.done():
+            self._startup_cleanup_job = asyncio.create_task(self._cleanup_startup_once(cleanup,epoch,self.state.installed))
+
+    async def _cleanup_startup_once(self, cleanup, epoch, session):
+        try:
+            async with asyncio.timeout(8):
+                result = await cleanup()
+            if self.state.closing or self.state.installed != session or self.session.stale(epoch):
+                return
+            if isinstance(result, dict) and (result.get('ready') or result.get('pendingStartup') is False):
+                # Startup cleanup ends at the first stable hall or user-owned
+                # page. Later navigation must not restart the opening sequence.
+                self._startup_watch_until = 0
+                LOG.info('开屏后台检查结束：实例=%s；原因=%s', session, result.get('message') or '大厅已就绪')
+                return
+            key = (session,repr(result))
+            now = time.monotonic()
+            if key != getattr(self,'_startup_wait_key',None) or now >= getattr(self,'_next_startup_wait_log',0):
+                LOG.debug('开屏后台检查（不阻塞功能就绪）：实例=%s；状态=%r',session,result)
+                self._startup_wait_key=key;self._next_startup_wait_log=now+30
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            LOG.warning('开屏后台检查失败，不影响脚本挂载和功能就绪：%s',exc)
+
     async def wait_operation(self):
         await self.automation.wait_operation()
 
@@ -922,7 +957,12 @@ class PluginRuntime(QObject):
         self.state.closing = True
         self.state.stop_operation = True
         self.timer.stop()
+        if self._startup_cleanup_job is not None and not self._startup_cleanup_job.done():
+            self._startup_cleanup_job.cancel()
+            try:await self._startup_cleanup_job
+            except asyncio.CancelledError:pass
         await self.season_insight.close()
+        await self.voice.close()
         await self.flag_upgrade.close()
         if self._controls_job and not self._controls_job.done():
             await self._controls_job
@@ -932,6 +972,8 @@ class PluginRuntime(QObject):
             except asyncio.CancelledError:pass
         if self.auction is not None:
             await self.auction.close()
+        if self.fengdu_auction is not None:
+            await self.fengdu_auction.close()
         if hasattr(self.transport, 'detach_for_shutdown'):
             await self._shutdown_douyin()
             return

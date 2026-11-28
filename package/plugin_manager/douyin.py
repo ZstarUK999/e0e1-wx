@@ -120,6 +120,10 @@ return {resident_id:id,capabilities:['lazy-v1']};
         bundle=bundle[:-1]+',legionBossRead:async function(){\n'+boss_source+'\nreturn await readLegionCrossBoss(g);}}'
         flag_source=manager.joinpath('flag_upgrade_runtime.js').read_text(encoding='utf-8-sig')
         bundle=bundle[:-1]+',flagUpgradeRead:async function(){\n'+flag_source+'\nreturn await readFlagUpgrade(g);}}'
+        from .build_info import current as current_build
+        if not current_build().is_release:
+            auction_source=manager.joinpath('auction_runtime.js').read_text(encoding='utf-8-sig')
+            bundle=bundle[:-1]+',auctionCall:async function(op,keys,kind){\n'+auction_source+'\nreturn await auctionCommand(g,op,keys,kind);}}'
         material = template.replace('__BRIDGE_STATIC_SCRIPTS__',bundle)
         self.build = sha((self.token+material).encode())
         return material.replace('__BRIDGE_TOKEN__',json.dumps(self.token)).replace('__BRIDGE_BUILD__',json.dumps(self.build))
@@ -480,7 +484,7 @@ class DouyinTransport(PluginTransport):
                 raise RuntimeError('当前抖音游戏会话尚未注入或已失效')
             generation=self._generation
             self._inflight={'id':self.session_id,'context':self.runtime}
-            timeout=150000 if op in ('tomb_raid','tomb_targets','arena_challenge','free_summon') else (60000 if op.startswith('desire_compose_') or op=='pet_fodder_merge' else 30000)
+            timeout=150000 if op in ('tomb_raid','tomb_targets','arena_challenge','free_summon') else (60000 if op.startswith('desire_compose_') or op in ('pet_fodder_merge','pet_hatch_claim') else 30000)
             job=asyncio.create_task(self._rpc('call',{'id':self.session_id,'op':op,'payload':payload or {}},timeout))
             cancelled=False
             try:
@@ -491,6 +495,11 @@ class DouyinTransport(PluginTransport):
                     receipt=await asyncio.shield(job)
                 if generation!=self._generation or not isinstance(receipt,dict):
                     raise ExecutionUncertain('抖音游戏回执失效，不重复操作')
+                diagnostics = receipt.get('ui_diagnostics')
+                if isinstance(diagnostics, list):
+                    for detail in diagnostics[:32]:
+                        if isinstance(detail, str):
+                            LOG.info('UI诊断：%s，%s', op, detail[:1000])
                 status=receipt.get('status')
                 if status in ('ok','unavailable','rejected'):
                     self._inflight=None
@@ -541,6 +550,11 @@ class DouyinTransport(PluginTransport):
     async def perf_stop(self): return await self._rpc('perf-stop')
     async def battle_assist_timing(self): return await self._rpc('battle-assist-timing', timeout_ms=2000)
     async def dismiss_startup(self): return await self._rpc('dismiss-startup', timeout_ms=2000)
+    async def auction_call(self, op, payload=None, *, kind='war'):
+        from .build_info import current as current_build
+        if current_build().is_release:raise RuntimeError('发行版不开放拍卖助手')
+        if op not in ('status','arm','stop') or kind not in ('war','theater'):raise ValueError('未知拍卖操作')
+        return await self._rpc('auction-call',{'op':op,'keys':(payload or {}).get('keys',[]),'kind':kind},timeout_ms=4000)
     async def season_insight(self, op, args=None):
         if op not in ('history','ranks','reports','replay','replay_status','statistics','legion_roster','guard_count'):raise ValueError('未知血月数据操作')
         return await self._rpc('season-insight',{'op':op,'args':args or {}},timeout_ms=15000)

@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 from datetime import datetime
+from decimal import Decimal
 
 LOG = logging.getLogger('plugin_manager.configuration')
 
@@ -16,6 +17,7 @@ from PySide6.QtWidgets import (
 )
 
 from .feature_flags import task_enabled
+from .desire_report.aggregate import KIND_NAMES
 from .store import BLOODMOON_POWER_MAX, PRIORITY_MAX, RATIO_MIN, SECONDS_MAX, PluginConfigStore
 
 
@@ -540,7 +542,7 @@ class BloodmoonPanel(QWidget):
                       "显示已同步的隐匿玩家头像和行军路线；自动挑战仍按节点驻留资格选敌。")
         note.setWordWrap(True)
         layout.addWidget(note)
-        self.enabled = QCheckBox("血月总开关（探测、加速、挑战、隐匿标注）")
+        self.enabled = QCheckBox("血月总开关（探测、加速、挑战、隐匿标注、语音辅助）")
         self.enabled.setObjectName("bloodmoon.enabled")
         layout.addWidget(self.enabled)
 
@@ -615,15 +617,23 @@ class BloodmoonPanel(QWidget):
         attack_layout = QVBoxLayout(self.attack_box)
         attack_form = QFormLayout()
         self.attack_limit = QDoubleSpinBox()
-        self.attack_limit.setDecimals(0)
-        self.attack_limit.setRange(0, BLOODMOON_POWER_MAX)
+        self.attack_limit.setDecimals(4)
+        self.attack_limit.setRange(0, BLOODMOON_POWER_MAX / 10000)
+        self.attack_limit.setSuffix(' 万')
+        self.attack_limit.setSingleStep(100)
         self.attack_limit.setSpecialValueText("不限制")
         self.attack_limit.setObjectName("bloodmoon.attack.power_limit")
-        attack_form.addRow("目标战力上限", self.attack_limit)
+        attack_form.addRow("目标战力上限（万）", self.attack_limit)
         self.attack_lowest_first = QCheckBox("从最低战力开始攻击")
         self.attack_lowest_first.setObjectName("bloodmoon.attack.lowest_power_first")
         self.attack_lowest_first.setToolTip("开启：优先攻击符合条件中战力最低的玩家；关闭：优先攻击战力最高的玩家。切换后立即保存，下次选敌生效。")
         attack_form.addRow("攻击顺序", self.attack_lowest_first)
+        self.attack_mode = QComboBox()
+        self.attack_mode.setObjectName("bloodmoon.attack.mode")
+        self.attack_mode.addItem("事件触发", "event")
+        self.attack_mode.addItem("提前量循环", "predictive")
+        self.attack_mode.setToolTip("事件触发：己方到达节点、己方战斗结束、敌方到达或攻击资格变化后重新选敌。开启模式或修改选敌条件时也检查一次；等待实际数据同步，不提前发包。")
+        attack_form.addRow("攻击模式", self.attack_mode)
         self.attack_lead = QSpinBox()
         self.attack_lead.setRange(0, 10000)
         self.attack_lead.setSingleStep(100)
@@ -648,14 +658,9 @@ class BloodmoonPanel(QWidget):
         self.attack_latency_status.setWordWrap(True)
         dynamic_row.addWidget(self.attack_latency_status, 1)
         attack_form.addRow(dynamic_row)
-        attack_hint = QLabel("只攻击战力低于我方、且低于此上限的玩家；0 表示只按我方战力筛选。自己抵达、战斗结束和目标抵达共用攻击提前量，每隔配置的 y 毫秒重新选敌并挑战。优先当前可攻击玩家，无合格目标时才尝试即将到达者。不等待上一包回执；超时、拒绝或异常不阻塞后续发送，实际进入战斗才结束本轮。")
+        attack_hint = QLabel("只攻击战力低于我方、且低于此上限的玩家；0 表示只按我方战力筛选。提前量循环：每隔 y 毫秒选敌并挑战，允许在提前窗口尝试即将到达的目标，不等待旧包回执。事件触发：己方到达、己方战斗结束、敌方到达或资格变化时重新选敌；开启模式或修改选敌条件也检查一次。仅攻击已驻留且待命的目标，不使用提前量和循环间隔；没有合法目标则等待下一次相关刷新，同批刷新合并处理，已发出的挑战不会因修改配置而重复发送。")
         attack_hint.setWordWrap(True)
         attack_layout.addWidget(attack_hint)
-        self.attack_max = QSpinBox()
-        self.attack_max.setRange(0, 999)
-        self.attack_max.setSpecialValueText("不限制")
-        self.attack_max.setObjectName("bloodmoon.attack.max_battles")
-        attack_form.addRow("单轮最多挑战", self.attack_max)
         attack_layout.addLayout(attack_form)
         self.attack_save = QPushButton("保存攻击设置")
         attack_layout.addWidget(self.attack_save)
@@ -685,6 +690,7 @@ class BloodmoonPanel(QWidget):
         scroll.setWidget(content)
         self.set_ready(False)
         self.enabled.toggled.connect(lambda value: self._patch({"enabled": value}))
+        self.attack_mode.currentIndexChanged.connect(lambda _index: self._patch({"attack": {"mode": self.attack_mode.currentData()}}))
         self.attack_dynamic_lead.toggled.connect(lambda value: self._patch({"attack": {"dynamic_lead": value}}))
         self.attack_lowest_first.toggled.connect(lambda value: self._patch({"attack": {"lowest_power_first": value}}))
         self.probe_start.clicked.connect(lambda: self.probe_requested.emit(True))
@@ -723,9 +729,10 @@ class BloodmoonPanel(QWidget):
                              "interval_seconds": self.speed_interval.value()}}
 
     def _attack_patch(self) -> dict:
-        return {"attack": {"power_ratio": 100, "power_limit": int(self.attack_limit.value()),
-                           "max_battles": self.attack_max.value(), "wait_seconds": 0,
+        return {"attack": {"power_ratio": 100, "power_limit": min(BLOODMOON_POWER_MAX, int(Decimal(str(self.attack_limit.value())) * 10000)),
+                           "max_battles": 0, "wait_seconds": 0,
                            "lowest_power_first": self.attack_lowest_first.isChecked(),
+                           "mode": self.attack_mode.currentData(),
                            "dynamic_lead": self.attack_dynamic_lead.isChecked(),
                            "interval_ms": self.attack_interval.value(),
                            "lead_ms": self.attack_lead.value()}}
@@ -734,7 +741,7 @@ class BloodmoonPanel(QWidget):
         bloodmoon = state.get("bloodmoon") or {}
         if not hasattr(self, 'sub_switches'):
             self.sub_switches = {}
-            for key, title in (('speed_up', '自动加速'), ('attack', '自动挑战'), ('stealth_mark', '隐匿标注与状态检查')):
+            for key, title in (('speed_up', '自动加速'), ('attack', '自动挑战'), ('stealth_mark', '隐匿标注与状态检查'), ('voice_assist', '开启语音辅助（水旗潜行且战力高于我方最高驻守者；声音与测试在“语音配置”）')):
                 box = QCheckBox(title)
                 box.setObjectName('bloodmoon.' + key + '.enabled')
                 self.layout().insertWidget(2, box)
@@ -745,19 +752,26 @@ class BloodmoonPanel(QWidget):
         probe = bloodmoon.get("flag_probe") or {}
         speed = bloodmoon.get("speed_up") or {}
         attack = bloodmoon.get("attack") or {}
+        blocker = QSignalBlocker(self.attack_mode)
+        self.attack_mode.setCurrentIndex(max(0, self.attack_mode.findData(attack.get("mode", "event"))))
+        del blocker
+        event_mode = self.attack_mode.currentData() == "event"
+        for widget in (self.attack_lead, self.attack_dynamic_lead, self.attack_interval):
+            widget.setEnabled(not event_mode)
         set_checked(self.attack_dynamic_lead, bool(attack.get("dynamic_lead", False)))
         set_checked(self.attack_lowest_first, bool(attack.get("lowest_power_first", False)))
         set_checked(self.enabled, bool(bloodmoon.get("enabled")))
         interval = float(speed.get("interval_seconds", 0))
         if self.speed_interval.value() != interval:
             self.speed_interval.setValue(interval)
+        limit_wan = attack.get('power_limit', 0) / 10000
+        if self.attack_limit.value() != limit_wan:
+            self.attack_limit.setValue(limit_wan)
         for widget, value in ((self.probe_refresh, probe.get("refresh_seconds", 5)),
                               (self.probe_top, probe.get("top_members", 3)),
                               (self.speed_times, speed.get("max_times", 15)),
-                              (self.attack_limit, attack.get("power_limit", 0)),
-                              (self.attack_lead, attack.get("lead_ms", 400)),
-                              (self.attack_interval, attack.get("interval_ms", 200)),
-                              (self.attack_max, attack.get("max_battles", 20))):
+                              (self.attack_lead, attack.get("lead_ms", 200)),
+                              (self.attack_interval, attack.get("interval_ms", 200))):
             if widget.value() != value:
                 widget.setValue(int(value))
         self.set_ready(getattr(self, '_ready', False))
@@ -1012,12 +1026,13 @@ class DesirePanel(QWidget):
     """
 
     start_requested = Signal()
+    native_requested = Signal()
     stop_requested = Signal()
     report_requested = Signal()
     probe_requested = Signal()
     open_report_requested = Signal()
 
-    KIND_ITEMS = (("贪", 1), ("嗔", 2), ("痴", 3))
+    KIND_ITEMS = tuple((name, kind) for kind, name in KIND_NAMES.items())
     QUALITY_FALLBACK = {1: "白", 2: "蓝", 3: "紫", 4: "橙", 5: "红", 6: "黑金", 7: "幻彩", 8: "轮回"}
 
     def __init__(self, store: PluginConfigStore):
@@ -1031,7 +1046,7 @@ class DesirePanel(QWidget):
         layout.addWidget(heading)
         note = QLabel("从最低的、凑得出一对的品质档开始两两合成，某品质连续失败到上限就把材料品质升一档；"
                       "同一档里先用「凡」当材料，本档最后一次机会时只要有「心」就改用「心」；"
-                      "材料品质超过上限或停止时结束本批。合成会消耗三尸，拿不到明确回执会立刻停止。")
+                      "成功后重新从最低可合品质选材料。合成会消耗三尸，拿不到明确回执会立刻停止。")
         note.setWordWrap(True)
         layout.addWidget(note)
 
@@ -1088,12 +1103,16 @@ class DesirePanel(QWidget):
         layout.addLayout(bottom)
 
         buttons = QHBoxLayout()
-        self.start_button = QPushButton("开始合成")
+        self.start_button = QPushButton("开始逐档合成")
+        self.native_button = QPushButton("游戏一键合成")
+        self.native_button.setToolTip("打开游戏原生材料预览，在游戏内确认")
+        self.native_button.setEnabled(False)
         self.stop_button = QPushButton("停止")
         self.report_button = QPushButton("生成并打开报告")
         self.probe_button = QPushButton("诊断现场")
         self.stop_button.setEnabled(False)
         buttons.addWidget(self.start_button)
+        buttons.addWidget(self.native_button)
         buttons.addWidget(self.stop_button)
         buttons.addWidget(self.report_button)
         buttons.addWidget(self.probe_button)
@@ -1117,6 +1136,7 @@ class DesirePanel(QWidget):
         for box in self.limits.values():
             box.valueChanged.connect(lambda _: self._save())
         self.start_button.clicked.connect(self.start_requested.emit)
+        self.native_button.clicked.connect(self.native_requested.emit)
         self.stop_button.clicked.connect(self.stop_requested.emit)
         self.report_button.clicked.connect(self.report_requested.emit)
         self.probe_button.clicked.connect(self.probe_requested.emit)
@@ -1181,11 +1201,15 @@ class DesirePanel(QWidget):
 
     def set_ready(self, ready: bool):
         self.start_button.setEnabled(bool(ready))
+        self.native_button.setEnabled(bool(ready))
         self.report_button.setEnabled(True)
 
     def set_running(self, running: bool):
         self.start_button.setEnabled(not running)
+        self.native_button.setEnabled(not running)
         self.stop_button.setEnabled(bool(running))
+        self.probe_button.setEnabled(not running)
+        self.kind.setEnabled(not running)
 
     def show_success_pause(self, failures):
         dialog = QMessageBox(QMessageBox.Information, "三尸合成已暂停",

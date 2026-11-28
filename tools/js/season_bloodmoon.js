@@ -16,7 +16,7 @@
 //   · 仅显示客户端已同步数据，不改角色状态；提前窗口允许请求，由服务端判定开战资格。
 
 await (async function () {
-  var g = globalThis, VERSION = '2026-11-07-bloodmoon-player-power-v27', restored = null;
+  var g = globalThis, VERSION = '2026-11-21-bloodmoon-event-v33', restored = null;
   if (g.e0e1Season) {
     if (g.e0e1Season.version === VERSION) return;
     var previous = await g.e0e1Season.diagnose();
@@ -44,7 +44,7 @@ await (async function () {
       automationEvent('debug_trace',{step:step,values:snapshot},/exception/.test(step)?'ERROR':'DEBUG');
       return;
     }
-    if (!/^(candidates|march|flags|diagnose|automationEvents)\.(begin|end)$/.test(step)) {
+    if (!/^(candidates|march|flags|diagnose|automationEvents|voiceSnapshot)\.(begin|end)$/.test(step)) {
       try { g.console.info('[bloodmoon]', JSON.stringify(row)); } catch (e) { }
     }
   }
@@ -354,6 +354,102 @@ await (async function () {
     });
   }
 
+  // Read-only speech snapshot. March identity deliberately excludes arrive/start:
+  // acceleration updates those timestamps without creating a new threat.
+  var voiceRoutes = new Map(), voiceScope = '', voiceSerial = 0;
+  async function voiceSnapshot() {
+    await libs();
+    var mapUI=openUI('SeasonMapUI'), mapNode=mapUI && mapUI.node;
+    var inMap=!!mapUI && (!mapNode || (mapNode.isValid!==false && mapNode.active!==false && mapNode.activeInHierarchy!==false));
+    var m=module_(), data=mapData(), me=myRole(), now=await serverNow(true);
+    var diagnostics={script_version:VERSION,map_ui:inMap,total_moves:0,active_marches:0,
+      enemy_marches:0,water_marches:0,stealth_water:0,friendly_garrison:0,matched:0,skipped:{},samples:[]};
+    function skip(reason,detail){
+      diagnostics.skipped[reason]=(diagnostics.skipped[reason]||0)+1;
+      if(detail && diagnostics.samples.length<5)diagnostics.samples.push(Object.assign({reason:reason},detail));
+    }
+    if(!inMap || !m || !data || !me || !m.enteredMapId || !now) {
+      voiceRoutes.clear();voiceScope='';
+      diagnostics.reason=!inMap?'map_closed':!m?'module_missing':!data?'map_data_missing':!me?'self_missing':!m.enteredMapId?'war_missing':'clock_missing';
+      return done({map_ui:false,scope:'',events:[],march_keys:[],server_now:now,diagnostics:diagnostics});
+    }
+    var side=typeof m.getSeasonMapMySideId==='function'?num(m.getSeasonMapMySideId()):num(me.lId);
+    var scope=String(m.enteredMapId)+':'+num(me.id)+':'+side;
+    if(scope!==voiceScope){voiceRoutes.clear();voiceScope=scope;}
+    diagnostics.self_id=num(me.id);diagnostics.side=side;
+    if(side<=0){diagnostics.reason='side_missing';return done({map_ui:true,scope:scope,events:[],march_keys:[],server_now:now,diagnostics:diagnostics});}
+    var present=new Set(), events=[];
+    each(data.moveInfos,function(move,key){
+      diagnostics.total_moves++;
+      var id=num(key)||num(move && move.id), role=data.roles && data.roles.get(id);
+      if(!move || !move.to || !role || num(role.state)!==2 || num(move.arrive)<=now){skip('inactive_or_missing');return;}
+      diagnostics.active_marches++;
+      var signature=[move.to.x,move.to.y].join(':');
+      var prior=voiceRoutes.get(id);
+      if(!prior || prior.route!==signature){prior={route:signature,key:scope+':'+id+':'+(++voiceSerial)};voiceRoutes.set(id,prior);}
+      present.add(id);
+      // Fail closed on absent flag data: stealth alone does not imply a water flag.
+      if(num(role.lId)<=0){skip('side_unknown');return;}
+      if(num(role.lId)===side){skip('friendly');return;}
+      diagnostics.enemy_marches++;
+      if(!/水/.test(flagName(role.flagId))){skip('not_water');return;}
+      diagnostics.water_marches++;
+      if(!isStealth(role)){skip('water_not_stealth');return;}
+      diagnostics.stealth_water++;
+      var x=num(move.to.x), y=num(move.to.y);
+      var building=typeof m.getBuildingDataByPos==='function'?m.getBuildingDataByPos(x,y):
+        data.buildings && data.buildings.get(x+'_'+y);
+      var targetDetail={enemy_id:id,enemy_name:String(role.name||id),flag_id:num(role.flagId),flag:flagName(role.flagId),target:x+'_'+y};
+      if(!building || !building.members){skip('target_missing',targetDetail);return;}
+      var friends=[];
+      each(building.members,function(value,memberKey){
+        var memberId=num(memberKey)||num(value && value.id)||num(value);
+        var friend=data.roles && data.roles.get(memberId);
+        if(friend && num(friend.lId)===side && (num(friend.state)===1 || num(friend.state)===3))friends.push(friend);
+      });
+      if(!friends.length){skip('no_friendly_garrison',targetDetail);return;}
+      diagnostics.friendly_garrison++;
+      function basePower(r){return r && Array.isArray(r.planPower) && r.planPower.length &&
+        Number.isFinite(Number(r.planPower[0])) && Number(r.planPower[0])>=0?Number(r.planPower[0]):null;}
+      var members=friends.map(function(r){return {id:num(r.id),name:String(r.name||r.id),power:basePower(r)};});
+      var pos=building.position || move.to, pair=m.buildingNameMap && m.buildingNameMap.get(pos.x+'_'+pos.y);
+      var display=typeof m.getBuildingDisplayNameAt==='function'?m.getBuildingDisplayNameAt(pos.x,pos.y):'';
+      var match=String(display).match(/^(.*?)\s+(\d+)$/);
+      var name=pair && pair[0] || match && match[1], number=pair && pair[1] || match && Number(match[2]);
+      if(!name || !number || name==='目标建筑'){skip('place_name_missing',targetDetail);return;}
+      diagnostics.matched++;
+      events.push({key:prior.key,enemy_id:id,power:basePower(role),arrive_at:num(move.arrive),
+        place_name:String(name),place_number:num(number),members:members});
+    });
+    voiceRoutes.forEach(function(_,id){if(!present.has(id))voiceRoutes.delete(id);});
+    return done({map_ui:true,scope:scope,server_now:now,events:events,diagnostics:diagnostics,
+      march_keys:Array.from(voiceRoutes.values()).map(function(row){return row.key;})});
+  }
+
+  async function voiceRoster() {
+    await libs();
+    var id=num(g.ROLE && g.ROLE.id), legionId=num(g.ROLE && g.ROLE.legion && g.ROLE.legion.legionId);
+    if(!id || !legionId)return bad('当前角色未加入阴司或身份数据尚未就绪');
+    var modules=await chunk('module-manager.ts'), base=await chunk('base-module.ts');
+    var legion=modules.GET_MODULE(base.ModuleLocalType.LEGION);
+    if(!legion || typeof legion.sendGetLegionInfo!=='function')return bad('本阴司完整成员接口尚未就绪');
+    var info=await legion.sendGetLegionInfo(legionId);
+    if(num(g.ROLE && g.ROLE.id)!==id || num(g.ROLE && g.ROLE.legion && g.ROLE.legion.legionId)!==legionId)
+      return bad('查询期间角色或阴司发生变化，请重试');
+    if(!info || num(info.id)!==legionId || !info.members)return bad('本阴司成员列表未返回或ID不匹配');
+    var members=[];
+    each(info.members,function(member,key){
+      if(member && num(member.id||key)>0 && member.name)members.push({id:String(member.id||key),name:String(member.name)});
+    });
+    if(!members.length || num(info.memberNum)>members.length)return bad('本阴司成员列表不完整，请稍后重试');
+    var places=[];
+    each(lib.data && lib.data.SeasonBuildingCfg && lib.data.SeasonBuildingCfg.list,function(cfg){
+      if(cfg && cfg.buildingName && places.indexOf(String(cfg.buildingName))<0)places.push(String(cfg.buildingName));
+    });
+    if(!places.length)return bad('建筑名称配置尚未就绪');
+    return done({account:String(id)+':'+legionId,legion_id:String(legionId),members:members,places:places});
+  }
+
   // ── 只读：行军与加速可用性 ──
 
   async function march(args) {
@@ -463,6 +559,7 @@ await (async function () {
       mean_one_way_ms:count?sum/count/2:null};
   }
   function effectiveAttackLead(args) {
+    if(args && args.mode==='event')return 0;
     var configured=Math.max(0,Math.min(10000,num(args && args.lead_ms)));
     if(configured===0 || !args || args.dynamic_lead!==true)return configured;
     var stats=attackLatencyStats();
@@ -527,6 +624,7 @@ await (async function () {
         try { inBuilding = !!(building && building.members && building.members.has && building.members.has(role.id)); } catch (e) { traceException('membership.target.exception', e, {roleId:role.id}); inBuilding = false; }
         if (!inBuilding && !incoming) reasons.push('目标不在此节点驻留');
         if (!incoming && (num(role.state) === 2 || num(item.arriveAt) > clock)) reasons.push('目标正在行军');
+        if (args.mode==='event' && num(role.state)!==1) reasons.push('目标不是待命状态');
         // 隐匿只作为展示信息：可见队列里的目标能不能打，仍按上面的公开资格判断。
         out.push({
           roleId: num(role.id), name: role.name || '', power: num(role.power),
@@ -675,6 +773,7 @@ await (async function () {
     retreat.epoch++;retreat.active=false;
     if(retreat.timer!==null)clearTimeout(retreat.timer);
     retreat.timer=null;retreat.cache=null;retreat.status=reason || '已停止撤离';
+    if(eventAttackMode())queueEventAttack(true);
   }
   function mergeControls(args) {
     if(num(args.control_ack)>=controls.seq){controls.ack=controls.seq;controls.patch={};}
@@ -796,10 +895,11 @@ await (async function () {
     retreatTick(epoch);
     return automationEvents({});
   }
-  var bloodmoonOverlay={timer:null,panel:null,host:null,position:null,widgets:[]};
+  var bloodmoonOverlay={timer:null,panel:null,host:null,position:null,widgets:[],minimized:false,mountedMode:null};
   function unmountBloodmoonOverlay() {
     if(bloodmoonOverlay.panel && bloodmoonOverlay.panel.isValid!==false)bloodmoonOverlay.panel.destroy();
     bloodmoonOverlay.panel=null;bloodmoonOverlay.host=null;bloodmoonOverlay.widgets=[];bloodmoonOverlay.detail=null;
+    bloodmoonOverlay.mountedMode=null;
   }
   function removeBloodmoonOverlay() {
     if(bloodmoonOverlay.timer!==null)clearInterval(bloodmoonOverlay.timer);
@@ -814,15 +914,18 @@ await (async function () {
     }
     var visible=cc.view.getVisibleSize(), transform=host.getComponent(cc.UITransform);
     var size={width:transform && transform.width || visible.width,height:transform && transform.height || visible.height};
-    var width=Math.min(310,size.width-16),height=250;
+    var minimized=bloodmoonOverlay.minimized;
+    var width=minimized?72:Math.min(310,size.width-16),height=minimized?72:250;
     function place() {
       var p=bloodmoonOverlay.position;
       p.x=Math.max(-size.width/2+width/2,Math.min(size.width/2-width/2,p.x));
       p.y=Math.max(-size.height/2+height/2,Math.min(size.height/2-height/2,p.y));
       bloodmoonOverlay.panel.setPosition(p.x,p.y,0);
     }
-    if(!bloodmoonOverlay.panel || bloodmoonOverlay.panel.isValid===false || bloodmoonOverlay.host!==host) {
+    if(!bloodmoonOverlay.panel || bloodmoonOverlay.panel.isValid===false || bloodmoonOverlay.host!==host ||
+      bloodmoonOverlay.mountedMode!==minimized) {
       unmountBloodmoonOverlay();bloodmoonOverlay.host=host;
+      bloodmoonOverlay.mountedMode=minimized;
       function node(name,parent,w,h,x,y) {
         var n=new cc.Node(name);n.layer=host.layer;n.addComponent(cc.UITransform).setContentSize(w,h);
         parent.addChild(n);n.setPosition(x,y,0);return n;
@@ -841,12 +944,38 @@ await (async function () {
         n.getComponent(cc.UITransform).setContentSize(w,h);return l;
       }
       var panel=bloodmoonOverlay.panel=node('e0e1_bloodmoon_overlay',host,width,height,0,0);
-      paint(panel,width,height,[24,30,42]);if(cc.BlockInputEvents)panel.addComponent(cc.BlockInputEvents);
+      if(cc.BlockInputEvents)panel.addComponent(cc.BlockInputEvents);
       if(!bloodmoonOverlay.position)bloodmoonOverlay.position={x:size.width/2-width/2-12,y:size.height/2-310};
-      var title=label(panel,'血月控制（拖动）',width-16,30,102,19);title.string='血月控制（拖动）';
+      if(minimized) {
+        var ball=node('bloodmoon_ball',panel,width,height,0,0),circle=ball.addComponent(cc.Graphics);
+        circle.fillColor=new cc.Color(45,88,135,235);circle.circle(0,0,width/2);circle.fill();
+        label(ball,'血月展开',width-8,52,0,16).string='血月\n展开';
+        var travel=0;
+        ball.on(cc.Node.EventType.TOUCH_START,function(event){travel=0;if(event)event.propagationStopped=true;});
+        ball.on(cc.Node.EventType.TOUCH_MOVE,function(event){
+          var delta=event.getUIDelta();travel+=Math.abs(delta.x)+Math.abs(delta.y);
+          bloodmoonOverlay.position.x+=delta.x;bloodmoonOverlay.position.y+=delta.y;
+          place();event.propagationStopped=true;
+        });
+        ball.on(cc.Node.EventType.TOUCH_END,function(event){
+          if(event)event.propagationStopped=true;
+          if(travel>6){travel=0;return;}
+          bloodmoonOverlay.minimized=false;refreshBloodmoonOverlay();
+        });
+        place();return;
+      }
+      paint(panel,width,height,[24,30,42]);
+      var title=label(panel,'血月控制（拖动）',width-92,30,102,19);title.string='血月控制（拖动）';
+      title.node.setPosition(-34,102,0);
       title.node.on(cc.Node.EventType.TOUCH_MOVE,function(event){
         var delta=event.getUIDelta();bloodmoonOverlay.position.x+=delta.x;bloodmoonOverlay.position.y+=delta.y;
         place();event.propagationStopped=true;
+      });
+      var collapse=node('bloodmoon_collapse',panel,64,28,width/2-42,102);
+      paint(collapse,64,28,[58,68,86]);label(collapse,'收起',60,26,0,16).string='收起';
+      collapse.on(cc.Node.EventType.TOUCH_END,function(event){
+        if(event)event.propagationStopped=true;
+        bloodmoonOverlay.minimized=true;refreshBloodmoonOverlay();
       });
       ['speed','attack','mode','retreat'].forEach(function(kind,index){
         var button=node('bloodmoon_'+kind,panel,width-24,32,0,65-index*38);
@@ -864,6 +993,7 @@ await (async function () {
       });
       bloodmoonOverlay.detail=label(panel,'状态',width-24,42,-98,14);
     }
+    if(minimized){place();return;}
     var config=automation.config;if(!config)return;
     var texts=['行军加速：'+(config.speed_up.enabled?'开':'关'),'自动攻击：'+(config.attack.enabled?'开':'关'),
       '攻击模式：'+(config.attack.lowest_power_first?'最低战力优先':'最高战力优先'),retreat.active?'停止撤离':'紧急撤离'];
@@ -899,6 +1029,7 @@ await (async function () {
   function stopAutomation(reason, keepRetreat) {
     if(automation.config)automationEvent('automation_stopped',{reason:reason || '配置变更',attack:automation.config.attack.enabled,speed:automation.config.speed_up.enabled});
     automation.epoch++;
+    detachEventAttack();
     if(automation.attackTimer!==null)clearTimeout(automation.attackTimer);
     if(automation.speedTimer!==null)clearTimeout(automation.speedTimer);
     automation.attackTimer=automation.speedTimer=null;
@@ -938,14 +1069,110 @@ await (async function () {
     });
     return best;
   }
+  // Events are emitted after map patches are applied. Coalesce signals from the
+  // same patch, then read the current node rather than retaining a target/UI row.
+  var eventAttack = {bindings:[],queued:false,epoch:-1,fingerprint:'',causes:{}};
+  function eventAttackMode() {
+    return !!(automation.config && automation.config.attack.enabled && automation.config.attack.mode==='event');
+  }
+  function detachEventAttack() {
+    eventAttack.bindings.forEach(function(binding){binding.signal.off(binding.fn,eventAttack);});
+    eventAttack.bindings=[];eventAttack.epoch=-1;eventAttack.queued=false;
+    eventAttack.fingerprint='';eventAttack.causes={};
+  }
+  function eventAttackFingerprint() {
+    var m=module_(),me=myRole(),data=mapData(),pos=me && me.position;
+    if(!m || !me || !pos)return '';
+    var building=data && data.buildings && data.buildings.get(num(pos.x)+'_'+num(pos.y)),members=[];
+    function moveKey(id) {
+      var move=data && data.moveInfos && data.moveInfos.get(id),to=move && move.to;
+      return move?[num(to && to.x),num(to && to.y),num(move.arrive)]:null;
+    }
+    each(building && building.members,function(value,key){
+      var id=num(key)||num(value && value.id)||num(value),role=data.roles && data.roles.get(id),eligible=false;
+      if(role && typeof m.canAttack==='function')eligible=!!m.canAttack(num(pos.x),num(pos.y),role);
+      members.push([id,num(value && value.enTime),role && num(role.state),role && num(role.lId),
+        role && num(role.power),role && num(role.planPower && role.planPower[0]),eligible,moveKey(id)]);
+    });
+    members.sort(function(a,b){return a[0]-b[0];});
+    return JSON.stringify([String(m.enteredMapId),num(me.id),num(me.state),num(pos.x),num(pos.y),
+      num(me.power),num(me.planPower && me.planPower[0]),num(me.lId),battleKey(m,me),
+      !!openUI('SeasonMapUI'),moveKey(me.id),members]);
+  }
+  function observeEventAttackPhase() {
+    var m=module_(),me=myRole();
+    if(!m || !me)return;
+    // Preserve intermediate battle/march phases before same-turn signals are
+    // coalesced. A quick battle must still open a new challenge wave on return.
+    var context=attackContext(m,me,{mode:'event'},num(lib.clock && lib.clock.serverTime));
+    if(observeAttackPhase(m,me,context))
+      automationEvent('battle_entered',{battles:state.battles,battle_key:context.battle_key});
+  }
+  function queueEventAttack(force, cause) {
+    if(!eventAttackMode() || eventAttack.epoch!==automation.epoch)return;
+    var fingerprint;
+    try {observeEventAttackPhase();fingerprint=eventAttackFingerprint();}
+    catch(error){
+      automationStatus('attack','检查异常，等待下一次状态刷新');
+      automationEvent('attack_error',{message:String(error),stopped:false},'ERROR');
+      return;
+    }
+    if(!force && fingerprint===eventAttack.fingerprint)return;
+    eventAttack.fingerprint=fingerprint;
+    eventAttack.causes[cause || 'state_refresh']=true;
+    if(eventAttack.queued)return;
+    var epoch=automation.epoch;
+    eventAttack.queued=true;
+    Promise.resolve().then(function(){
+      if(epoch!==automation.epoch || eventAttack.epoch!==epoch)return;
+      eventAttack.queued=false;
+      var causes=Object.keys(eventAttack.causes);eventAttack.causes={};
+      automationEvent('attack_triggered',{mode:'event',causes:causes},'DEBUG');
+      attackTick(epoch);
+    }).catch(function(error){
+      if(epoch===automation.epoch)automationEvent('attack_error',{message:String(error),stopped:false},'ERROR');
+    });
+  }
+  function bindEventAttack(epoch) {
+    detachEventAttack();
+    var signals=lib.signalMod && lib.signalMod.SeasonMapInnerSignal;
+    var names=['buildingUpdated','roleUpdated','marchUpdated','mySeasonRoleStateChanged',
+      'mySeasonRoleEnteredBattle','mySeasonRoleExitedBattle'];
+    if(!signals || names.some(function(name){return !signals[name] ||
+      typeof signals[name].on!=='function' || typeof signals[name].off!=='function';})){
+      automationStatus('attack','事件监听不可用，未发起攻击');
+      automationEvent('attack_hooks_unavailable',{mode:'event',stopped:true},'ERROR');
+      return false;
+    }
+    eventAttack.epoch=epoch;
+    names.forEach(function(name){
+      var fn=function(){
+        if(epoch!==automation.epoch)return;
+        var ended=name==='mySeasonRoleExitedBattle';
+        // An end notice can precede the idle patch or arrive late. It wakes
+        // selection but cannot release an unobserved/accepted challenge by itself.
+        queueEventAttack(ended,name);
+      };
+      signals[name].on(fn,eventAttack);
+      eventAttack.bindings.push({signal:signals[name],fn:fn});
+    });
+    automationEvent('attack_hooks_bound',{mode:'event',signals:names});
+    // Enabling while already resident must not wait for a new arrival.
+    queueEventAttack(true,'enabled_or_settings');
+    return true;
+  }
+
   function attackTick(epoch) {
     if(epoch!==automation.epoch || !automation.config || !automation.config.attack.enabled)return;
     automation.attackTimer=null;
-    var args=automation.config.attack, delay=Math.min(100,args.interval_ms);
+    var args=automation.config.attack, isEvent=args.mode==='event', delay=Math.min(100,args.interval_ms);
     try {
       // Retreat temporarily takes priority. Keep the configured switch and timer alive so normal
       // attacks resume after marching is confirmed, without a second user action or config write.
       if(retreat.active){automationStatus('attack','紧急撤离中，暂让行军请求优先');return;}
+      if(isEvent && (!module_() || !module_().enteredMapId || !openUI('SeasonMapUI'))) {
+        automationStatus('attack','等待血月地图');return;
+      }
       // One synchronous local snapshot, selection and dispatch: no bridge or await.
       var snapshot=candidateSnapshot(Object.assign({compact:true},args));
       if(!snapshot.ok){automationStatus('attack','等待战场数据');return;}
@@ -968,15 +1195,20 @@ await (async function () {
         var end=num(snapshot.battle_end_time)||num(snapshot.march_end_time);
         var remaining=end-num(snapshot.server_now)-snapshot.effective_lead_ms;
         if(remaining>0)delay=Math.min(delay,remaining);
-        automationStatus('attack','等待'+(snapshot.self_state_name || '状态变化')+'的提前窗口');return;
+        automationStatus('attack',isEvent?'等待实际状态更新后攻击':'等待'+(snapshot.self_state_name || '状态变化')+'的提前窗口');return;
       }
-      if(args.max_battles>0 && state.battles>=args.max_battles){
-        automationStatus('attack','已达单轮上限 '+args.max_battles+' 场');return;
-      }
-      var now=latencyNow(), due=automation.lastAttack+args.interval_ms-now;
+      // Keep deduplication in the request journal, which survives configuration
+      // changes. Only an actual phase/node change or a definite rejection releases
+      // this wave; accepted/unknown receipts and late end notices cannot do so.
+      if(isEvent && state.attackRequests.some(function(row){
+        return row.wave===state.attackWave && row.warId===String(module_().enteredMapId) &&
+          row.selfId===num(myRole().id) && row.node===snapshot.node.x+'_'+snapshot.node.y &&
+          row.status!=='rejected' && row.status!=='late_rejected';
+      })){automationStatus('attack','已发起挑战，等待战场确认');return;}
+      var now=latencyNow(), due=isEvent?0:automation.lastAttack+args.interval_ms-now;
       if(due>0){delay=Math.min(delay,due);return;}
       var target=pickAttackTarget(snapshot,args);
-      if(!target){
+      if(!target && !isEvent){
         var mine=num(snapshot.self_plan_power)||num(snapshot.self_power);
         var cap=args.power_limit>0?Math.min(mine,args.power_limit):mine;
         (snapshot.attack || []).concat(snapshot.defense || []).forEach(function(r){
@@ -984,7 +1216,7 @@ await (async function () {
           if(r.arrival_window_ms>0 && power>0 && power<cap)delay=Math.min(delay,r.arrival_window_ms);
         });
       }
-      if(!target){automation.target=null;automationStatus('attack','当前没有合法目标，持续扫描');return;}
+      if(!target){automation.target=null;automationStatus('attack',isEvent?'当前没有合法目标，等待节点刷新':'当前没有合法目标，持续扫描');return;}
       if(automation.target!==target.roleId){
         automation.target=target.roleId;
         automationEvent('target_changed',{roleId:target.roleId,name:target.name,incoming:target.incoming});
@@ -993,12 +1225,12 @@ await (async function () {
       automation.lastAttack=now;
       automationEvent('challenge_sent',{message:'发起挑战',request_seq:receipt.request_seq,roleId:target.roleId,
         name:target.name,power:target.planPower||target.power,node:snapshot.node,incoming:target.incoming,
-        early_kind:snapshot.early_kind,lead_ms:snapshot.effective_lead_ms,interval_ms:args.interval_ms});
-      automationStatus('attack','持续挑战 '+target.roleId+'；间隔 '+args.interval_ms+'ms');
+        early_kind:snapshot.early_kind,lead_ms:snapshot.effective_lead_ms,interval_ms:isEvent?0:args.interval_ms,mode:args.mode});
+      automationStatus('attack',isEvent?'事件触发挑战 '+target.roleId+'，等待战场确认':'持续挑战 '+target.roleId+'；间隔 '+args.interval_ms+'ms');
       delay=Math.min(100,args.interval_ms);
-    } catch(error){automationStatus('attack','扫描异常，继续重试');automationEvent('attack_error',{message:String(error),stack:error && error.stack,stopped:false},'ERROR');}
+    } catch(error){automationStatus('attack',isEvent?'检查异常，等待下一次状态刷新':'扫描异常，继续重试');automationEvent('attack_error',{message:String(error),stack:error && error.stack,stopped:false},'ERROR');}
     finally {
-      if(epoch===automation.epoch && automation.config && automation.config.attack.enabled)
+      if(epoch===automation.epoch && automation.config && automation.config.attack.enabled && !isEvent)
         automation.attackTimer=setTimeout(function(){attackTick(epoch);},Math.max(1,Math.ceil(delay)));
     }
   }
@@ -1038,9 +1270,9 @@ await (async function () {
     if(num(args.revision)<automation.revision)return automationEvents(args);
     args=mergeControls(args);
     var a=args.attack || {},s=args.speed_up || {};
-    var config={attack:{enabled:!!args.enabled && !!a.enabled,lead_ms:num(a.lead_ms,400),
+    var config={attack:{enabled:!!args.enabled && !!a.enabled,mode:a.mode==='predictive'?'predictive':'event',lead_ms:num(a.lead_ms,200),
       dynamic_lead:a.dynamic_lead===true,interval_ms:Math.max(1,Math.min(10000,num(a.interval_ms,200))),
-      power_limit:num(a.power_limit),max_battles:num(a.max_battles),lowest_power_first:a.lowest_power_first===true},
+      power_limit:num(a.power_limit),max_battles:0,lowest_power_first:a.lowest_power_first===true},
       speed_up:{enabled:!!args.enabled && !!s.enabled,max_times:num(s.max_times),interval_seconds:num(s.interval_seconds)}};
     automation.revision=num(args.revision);
     var masterChanged=automation.enabled!==!!args.enabled;
@@ -1057,7 +1289,7 @@ await (async function () {
     if(epoch!==automation.epoch)return automationEvents(args);
     startBloodmoonOverlay();
     if(config.attack.enabled && !retreat.active)retreat.target=null;
-    if(config.attack.enabled)attackTick(epoch);
+    if(config.attack.enabled){if(config.attack.mode==='event')bindEventAttack(epoch);else attackTick(epoch);}
     if(config.speed_up.enabled)speedTick(epoch);
     return automationEvents(args);
   }
@@ -1261,7 +1493,8 @@ await (async function () {
   }
 
   g.e0e1Season = { ready: true, version: VERSION, detachBattleObserver: detachBattleObserver, pendingState: function(){return {pending:state.pending,uncertain:state.uncertain,outstanding:state.outstanding};} };
-  var methods = { flags: flags, playerPower: playerPower, march: march, speedUp: speedUp, candidates: candidates,
+  var methods = { flags: flags, playerPower: playerPower, voiceSnapshot:voiceSnapshot, voiceRoster:voiceRoster,
+    march: march, speedUp: speedUp, candidates: candidates,
     automationConfigure:automationConfigure, automationEvents:automationEvents,
     overlayControl:overlayControl, emergencyRetreat:emergencyRetreat,
     attack: attack, marks: marks, diagnose: diagnose, stop: stop, reset: reset };

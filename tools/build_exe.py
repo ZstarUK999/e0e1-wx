@@ -48,7 +48,7 @@ KNOWN_TASKS: tuple[str, ...] = (
     "sanshi_fill", "artifact_fill", "energy", "offline_reward", "arena", "free_summon", "pet_hatch", "pet_fodder",
 )
 KNOWN_PANELS: tuple[str, ...] = (
-    "global", "daily", "bloodmoon", "flag_upgrade", "player", "treasure", "damage", "debug",
+    "global", "daily", "bloodmoon", "voice", "flag_upgrade", "player", "treasure", "damage", "debug",
     "energy", "mines", "arena", "pet_hatch",
 )
 
@@ -72,6 +72,7 @@ RESOURCES: tuple[tuple[str, str], ...] = (
     ("package/plugin_manager/startup_cleanup.js", "package/plugin_manager"),
     ("package/plugin_manager/wechat_native_controls.js", "package/plugin_manager"),
     ("package/plugin_manager/wechat_recent.ps1", "package/plugin_manager"),
+    ("package/plugin_manager/voice_windows.ps1", "package/plugin_manager"),
     ("package/plugin_manager/wechat_images", "package/plugin_manager/wechat_images"),
     ("package/plugin_manager/douyin_images", "package/plugin_manager/douyin_images"),
     ("package/plugin_manager/douyin_bridge.js", "package/plugin_manager"),
@@ -328,6 +329,9 @@ def build_command(
         command += ["--collect-all", "grpc", "--collect-submodules", "google.protobuf",
                     "--hidden-import", "package.plugin_manager.grpc_stub.plugin_pb2",
                     "--hidden-import", "package.plugin_manager.grpc_stub.plugin_pb2_grpc"]
+    # Native PortAudio library, decoder extension and Edge CA/metadata must ship with the GUI.
+    for dependency in ('sounddevice', 'miniaudio', 'edge_tts', 'certifi', 'av'):
+        command += ['--collect-all', dependency]
     # Actual builds have metadata; command-only callers may use a placeholder.
     release_build = not exclude_grpc
     if build_file.is_file():

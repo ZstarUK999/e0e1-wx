@@ -76,6 +76,7 @@ class ResidentGame:
     # ⚠ desire_compose_once 故意不在这里：_call 失败后会 home()，那会把整批打断；
     #   合成失败该由批次自己决定是换档继续还是收尾，见 features/desire.py。
     async def desire_bag_stats(self): return await self.transport.call('desire_bag_stats')
-    async def desire_compose_probe(self): return await self.transport.call('desire_compose_probe')
+    async def desire_compose_probe(self, kind=1):
+        return await self.transport.call('desire_compose_probe', {'kind': kind})
     async def desire_compose_open(self, kind): return await self._call('desire_compose_open', {'kind': kind})
     async def desire_compose_close(self): return await self._call('desire_compose_close')

@@ -18,6 +18,7 @@ from .feature_flags import task_enabled
 from .battle_assist import default_battle_assist, validate_battle_assist
 from .paths import default_config_path
 from .polling_controls import DEFAULTS as POLLING_DEFAULTS
+from .voice_config import default_voice, validate_voice
 
 SECONDS_MAX = 604800
 PRIORITY_MAX = 1000000
@@ -90,15 +91,15 @@ def default_config() -> dict:
             "desire": {"kind": 1, "start_quality": 1, "max_material_quality": 4,
                        "fail_limits": {"1": 4, "2": 4, "3": 4, "4": 4},
                        "max_attempts": 200, "success_after_failures": 20, "expected_rate": 30.0},
-            "battle_assist": default_battle_assist(),
+            "battle_assist": default_battle_assist(), "voice": default_voice(),
             "bloodmoon": {"enabled": False,
                           "flag_probe": {"refresh_seconds": 5, "top_members": 3},
                           "speed_up": {"enabled": False, "max_times": 15,
                                        "safety_margin_seconds": 0, "poll_seconds": 2, "interval_seconds": 0},
                           "attack": {"enabled": False, "power_ratio": 100, "power_limit": 0,
-                                     "max_battles": 20, "wait_seconds": 0, "lowest_power_first": False,
-                                     "lead_ms": 400, "dynamic_lead": False, "interval_ms": 200},
-                          "stealth_mark": {"enabled": False}}}
+                                     "max_battles": 0, "wait_seconds": 0, "lowest_power_first": False,
+                                     "lead_ms": 200, "dynamic_lead": False, "interval_ms": 200, "mode": "event"},
+                          "stealth_mark": {"enabled": False}, "voice_assist": {"enabled": False}}}
 
 
 def _unique(pairs):
@@ -131,8 +132,8 @@ def _build_daily_tasks(raw_tasks) -> dict:
 
 
 def validate_config(raw: dict) -> dict:
-    if not isinstance(raw, dict) or not {"version", "daily", "player"}.issubset(raw) or set(raw) - {"version", "daily", "player", "ui", "treasure", "damage", "desire", "bloodmoon", "battle_assist"}:
-        raise ValueError("插件配置仅允许 version/daily/player/ui/treasure/damage/desire/bloodmoon/battle_assist，不接受运行状态")
+    if not isinstance(raw, dict) or not {"version", "daily", "player"}.issubset(raw) or set(raw) - {"version", "daily", "player", "ui", "treasure", "damage", "desire", "bloodmoon", "battle_assist", "voice"}:
+        raise ValueError("插件配置仅允许 version/daily/player/ui/treasure/damage/desire/bloodmoon/battle_assist/voice，不接受运行状态")
     if type(raw["version"]) is not int or raw["version"] != 1:
         raise ValueError("插件配置 version 必须是1")
     raw_daily = raw["daily"]
@@ -216,7 +217,8 @@ def validate_config(raw: dict) -> dict:
     bloodmoon = _validate_bloodmoon(raw.get("bloodmoon"))
     return {"version": 1, "daily": daily.raw, "player": dict(player), "ui": dict(ui),
             "treasure": dict(treasure), "damage": dict(damage), "desire": desire,
-            "bloodmoon": bloodmoon, "battle_assist": validate_battle_assist(raw.get("battle_assist"))}
+            "bloodmoon": bloodmoon, "battle_assist": validate_battle_assist(raw.get("battle_assist")),
+            "voice": validate_voice(raw.get("voice"))}
 
 
 def _validate_desire(raw) -> dict:
@@ -228,8 +230,8 @@ def _validate_desire(raw) -> dict:
         raise ValueError("desire配置只接受 kind/start_quality/max_material_quality/fail_limits/max_attempts/success_after_failures/expected_rate")
     merged = copy.deepcopy(default)
     merged.update(copy.deepcopy(raw))
-    if type(merged["kind"]) is not int or merged["kind"] not in (1, 2, 3):
-        raise ValueError("desire.kind 必须是1贪／2嗔／3痴")
+    if type(merged["kind"]) is not int or not 1 <= merged["kind"] <= 6:
+        raise ValueError("desire.kind 必须是 1 至 6 的三尸种类")
     for label in ("start_quality", "max_material_quality"):
         value = merged[label]
         if type(value) is not int or not 1 <= value <= 8:
@@ -266,7 +268,7 @@ def _validate_bloodmoon(raw) -> dict:
     if raw is None:
         raw = {}
     if not isinstance(raw, dict) or set(raw) - set(default):
-        raise ValueError("bloodmoon配置只接受 enabled/flag_probe/speed_up/attack/stealth_mark")
+        raise ValueError("bloodmoon配置只接受 enabled/flag_probe/speed_up/attack/stealth_mark/voice_assist")
     merged = copy.deepcopy(default)
     for key, value in copy.deepcopy(raw).items():
         if isinstance(value, dict) and isinstance(merged.get(key), dict):
@@ -295,8 +297,10 @@ def _validate_bloodmoon(raw) -> dict:
     if type(interval) not in (int, float) or not 0 <= interval <= 3600 or not math.isfinite(interval):
         raise ValueError("bloodmoon.speed_up.interval_seconds 必须是0至3600的有限数值（秒，支持小数）")
     attack = merged["attack"]
-    if not isinstance(attack, dict) or set(attack) - {"enabled", "power_ratio", "power_limit", "max_battles", "wait_seconds", "lowest_power_first", "lead_ms", "dynamic_lead", "interval_ms"}:
-        raise ValueError("bloodmoon.attack 只接受 enabled/power_ratio/power_limit/max_battles/wait_seconds/lowest_power_first/lead_ms/dynamic_lead/interval_ms")
+    if not isinstance(attack, dict) or set(attack) - {"enabled", "power_ratio", "power_limit", "max_battles", "wait_seconds", "lowest_power_first", "lead_ms", "dynamic_lead", "interval_ms", "mode"}:
+        raise ValueError("bloodmoon.attack 只接受 enabled/power_ratio/power_limit/max_battles/wait_seconds/lowest_power_first/lead_ms/dynamic_lead/interval_ms/mode")
+    if attack["mode"] not in ("predictive", "event"):
+        raise ValueError("bloodmoon.attack.mode 必须是 predictive 或 event")
     if type(attack["enabled"]) is not bool:
         raise ValueError("bloodmoon.attack.enabled 必须是布尔开关")
     if type(attack["lowest_power_first"]) is not bool:
@@ -313,11 +317,16 @@ def _validate_bloodmoon(raw) -> dict:
         raise ValueError("自动攻击战力上限必须是非负整数（0表示不限制）")
     if type(attack["max_battles"]) is not int or not 0 <= attack["max_battles"] <= 999:
         raise ValueError("自动攻击单轮最多场次必须是0至999的整数（0表示不限制）")
+    # Retain the legacy key for old files/clients, but retire its stopping rule.
+    attack['max_battles'] = 0
     if type(attack["wait_seconds"]) is not int or not 0 <= attack["wait_seconds"] <= 60:
         raise ValueError("自动攻击两场之间的等待必须是0至60秒的整数")
     mark = merged["stealth_mark"]
     if not isinstance(mark, dict) or set(mark) - {"enabled"} or type(mark["enabled"]) is not bool:
         raise ValueError("bloodmoon.stealth_mark 只接受 enabled 布尔开关")
+    voice = merged['voice_assist']
+    if not isinstance(voice, dict) or set(voice) != {'enabled'} or type(voice['enabled']) is not bool:
+        raise ValueError('bloodmoon.voice_assist 只接受 enabled 布尔开关')
     return merged
 
 
@@ -422,6 +431,11 @@ class PluginConfigStore(QObject):
                 section[key].update(value)
             else:
                 section[key] = value
+        self._commit(raw)
+
+    def set_voice(self, config: dict) -> None:
+        raw = self.snapshot()
+        raw['voice'] = copy.deepcopy(config)
         self._commit(raw)
 
     def set_all_tasks_enabled(self, enabled: bool) -> None:

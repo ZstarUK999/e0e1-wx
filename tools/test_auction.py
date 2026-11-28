@@ -36,6 +36,7 @@ def test_release_hidden(tmp_path,monkeypatch):
     monkeypatch.setattr(build_info,'_CACHED',build_info.BuildInfo('release','test',''))
     w=PluginWindow(PluginConfigStore(tmp_path/'config.json'))
     assert 'auction' not in w.pages and 'auction' not in w.items
+    assert 'fengdu_auction' not in w.pages and 'fengdu_auction' not in w.items
     w.deleteLater();app.processEvents()
     class Dummy:pass
     try:asyncio.run(PluginTransport.auction_call(Dummy(),'status'))
@@ -73,3 +74,45 @@ def test_audit_persists_once(caplog):
     for kind in ['list-send','list-reply','matched','buy-send','buy-reply','complete']:
         assert any(kind in message for message in messages)
     panel.timer.stop();panel.deleteLater();app.processEvents()
+
+
+def test_fengdu_root_switch_is_independent_and_dispatches_theater(tmp_path):
+    from package.plugin_manager.auction import AuctionFeature
+    from types import SimpleNamespace
+    app=QApplication.instance() or QApplication([])
+    store=PluginConfigStore(tmp_path/'config.json')
+    window=PluginWindow(store)
+    panel=window.pages['fengdu_auction']
+    assert window.items['fengdu_auction'].text(0)=='酆都拍卖'
+    assert not store.snapshot()['ui']['fengdu_auction_poll']
+    panel.fengdu_auction_poll.setChecked(True)
+    assert store.snapshot()['ui']['fengdu_auction_poll']
+    assert not store.snapshot()['ui']['auction_poll']
+    calls=[]
+    async def call(op,args,*,kind='war'):
+        calls.append((op,kind));return dict(visible=False,rows=[],jobs=[],now=0)
+    feature=AuctionFeature(SimpleNamespace(auction_call=call),SimpleNamespace(installed='s',closing=False),panel)
+    async def run():
+        await feature.poll()
+        panel.fengdu_auction_poll.setChecked(False)
+        await feature.poll();await feature.poll()
+        assert calls==[('status','theater'),('stop','theater')]
+        assert not panel.timer.isActive()
+    asyncio.run(run())
+    window.deleteLater();app.processEvents()
+
+
+def test_fengdu_douyin_transport_routes_kind_and_rejects_invalid_operations(monkeypatch):
+    from package.plugin_manager.douyin import DouyinTransport
+    from types import SimpleNamespace
+    import pytest
+    calls=[]
+    async def rpc(op,args,**kwargs):calls.append((op,args));return {'ok':True}
+    async def run():
+        fake=SimpleNamespace(_rpc=rpc)
+        await DouyinTransport.auction_call(fake,'arm',{'keys':['7:0']},kind='theater')
+        assert calls==[('auction-call',{'op':'arm','keys':['7:0'],'kind':'theater'})]
+        with pytest.raises(ValueError):await DouyinTransport.auction_call(fake,'other',kind='theater')
+        monkeypatch.setattr(build_info,'_CACHED',build_info.BuildInfo('release','test',''))
+        with pytest.raises(RuntimeError,match='发行版'):await DouyinTransport.auction_call(fake,'status',kind='theater')
+    asyncio.run(run())

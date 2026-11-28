@@ -188,3 +188,34 @@ def test_history_refresh_queues_rank_read(app,tmp_path):
         for _ in range(20):await asyncio.sleep(0)
         assert [op for op,args in t.calls]==['history','ranks']
     asyncio.run(run())
+
+
+@pytest.mark.parametrize('order',[Qt.SortOrder.AscendingOrder,Qt.SortOrder.DescendingOrder])
+def test_member_power_sort_uses_raw_numbers_and_preserves_display_and_row_mapping(app,tmp_path,order):
+    from PySide6.QtWidgets import QStyleOptionViewItem, QTableWidgetItem
+    from package.plugin_manager.season_insight import ROLES
+    from package.plugin_manager.power_format import format_power
+    p=panel(tmp_path);p.accept_history(history())
+    powers=[90000000,100000000,123456790,123456789,'99000000',9,100,0,None]
+    rows=[dict(id=100001+i,rank=i+1,name=str(i),fightPower=value) for i,value in enumerate(powers)]
+    data=dict(warId='a',legions=[],roles=rows)
+    col=next(i for i,(key,_) in enumerate(ROLES) if key=='fightPower')
+    for refresh in range(2):
+        p.show_ranks(data,save=False)
+        p.roles.sortItems(col,order)
+        expected=sorted([int(v) for v in powers if v is not None],reverse=order==Qt.SortOrder.DescendingOrder)
+        actual=[p.roles.item(r,col).data(Qt.ItemDataRole.UserRole) for r in range(p.roles.rowCount())]
+        assert [int(v) for v in actual if v is not None]==expected
+        for r,value in enumerate(actual):
+            item=p.roles.item(r,col)
+            assert type(item) is QTableWidgetItem
+            if value is not None:assert item.data(Qt.ItemDataRole.DisplayRole)==int(value)
+            option=QStyleOptionViewItem()
+            p.roles.itemDelegateForColumn(col).initStyleOption(option,p.roles.model().index(r,col))
+            assert option.text==format_power(value)
+            source=p.roles.item(r,0).data(Qt.ItemDataRole.UserRole+1)
+            assert source['fightPower']==value
+        events=[];p.requested.connect(lambda op,args:events.append((op,args)))
+        p._open_player(0,0)
+        assert events[-1][1]['roleId']==p.roles.item(0,0).data(Qt.ItemDataRole.UserRole+1)['id']
+    p.close()

@@ -32,7 +32,11 @@ def test_release_collects_grpc_and_generated_stubs():
     assert release[release.index('--collect-submodules')+1]=='google.protobuf'
     assert 'package.plugin_manager.grpc_stub.plugin_pb2_grpc' in release
     debug=build.build_command(**kwargs,exclude_grpc=True)
-    assert '--collect-all' not in debug
+    collected = [debug[i+1] for i, value in enumerate(debug) if value == '--collect-all']
+    assert 'grpc' not in collected
+    assert {'sounddevice', 'miniaudio', 'edge_tts', 'certifi', 'av'} <= set(collected)
+    resources = [debug[i+1] for i, value in enumerate(debug) if value == '--add-data']
+    assert any('voice_windows.ps1' in item for item in resources)
     assert debug[debug.index('grpc')-1]=='--exclude-module'
 
 

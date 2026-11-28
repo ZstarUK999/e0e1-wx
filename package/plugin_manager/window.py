@@ -27,6 +27,7 @@ from .season_insight import SeasonInsightPanel
 from .flag_upgrade import FlagUpgradePanel
 from .auction import AuctionPanel
 from .battle_assist import create_battle_assist_panel, create_zhongkui_panel
+from .voice_panel import VoicePanel
 
 PAGE_TASKS = {
     "energy": ("energy", "offline_reward", "free_summon"),
@@ -133,6 +134,7 @@ class PluginWindow(QMainWindow):
         self._add_page("control_chain", create_battle_assist_panel(self.store))
         self._add_page("zhongkui", create_zhongkui_panel(self.store))
         self._add_page("bloodmoon", BloodmoonPanel(self.store))
+        self._add_page("voice", VoicePanel(self.store))
         self._add_page("season_insight", SeasonInsightPanel(self.store))
         self._add_page("flag_upgrade", FlagUpgradePanel(self.store))
         self._add_page("player", PlayerPanel(self.store))
@@ -140,13 +142,14 @@ class PluginWindow(QMainWindow):
         self._add_page("legion", LegionPanel(self.store))
         if not build_info().is_release:
             self._add_page("auction", AuctionPanel(self.store))
+            self._add_page("fengdu_auction", AuctionPanel(self.store,kind="theater"))
         self._add_page("damage", DamagePanel(self.store))
         self._add_page("desire", DesirePanel(self.store))
         self._add_page("debug", DebugPanel())
         from .polling_controls import install_switches
         install_switches(self.pages, self.store)
-        for key, title in (("global", "全局设置"), ("daily", "日常自动化"), ("battle_assist", "PVE辅助"), ("bloodmoon", "血月战场"), ("season_insight", "血月数据透视"), ("flag_upgrade", "战旗升级"), ("player", "玩家信息透视"), ("treasure", "摸金地图"), ("legion", "阴司透视"), ("auction", "拍卖助手"), ("damage", "PVP伤害分析"), ("desire", "三尸合成"), ("debug", "调试信息")):
-            if key == "auction" and build_info().is_release:
+        for key, title in (("global", "全局设置"), ("daily", "日常自动化"), ("battle_assist", "PVE辅助"), ("bloodmoon", "血月战场"), ("voice", "语音配置"), ("season_insight", "血月数据透视"), ("flag_upgrade", "战旗升级"), ("player", "玩家信息透视"), ("treasure", "摸金地图"), ("legion", "阴司透视"), ("auction", "拍卖助手"), ("fengdu_auction", "酆都拍卖"), ("damage", "PVP伤害分析"), ("desire", "三尸合成"), ("debug", "调试信息")):
+            if key in ("auction", "fengdu_auction") and build_info().is_release:
                 continue
             if not panel_enabled(key):
                 continue
@@ -199,6 +202,7 @@ class PluginWindow(QMainWindow):
         damage.open_report_requested.connect(self._open_damage_report)
         desire = self.pages["desire"]
         desire.start_requested.connect(lambda: self.desire_requested.emit("start", {}))
+        desire.native_requested.connect(lambda: self.desire_requested.emit("native_preview", {}))
         desire.stop_requested.connect(lambda: self.desire_requested.emit("stop", {}))
         desire.report_requested.connect(lambda: self.desire_requested.emit("report", {}))
         desire.probe_requested.connect(lambda: self.desire_requested.emit("probe", {}))

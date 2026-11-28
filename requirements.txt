@@ -21,3 +21,7 @@ websockets==15.0.1
 pyautogui==0.9.54
 opencv-python>=4.10,<6
 Pillow>=11,<14
+edge-tts==7.3.1
+sounddevice==0.5.6
+miniaudio==1.73
+av==18.1.0

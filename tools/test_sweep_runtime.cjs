@@ -642,7 +642,7 @@ test('sweep waits for delayed reward load and close before returning',async()=>{
       let opened,closed;
       const view={ui:null,waitAfterOpen:new Promise(r=>opened=r),waitAfterClose:new Promise(r=>closed=r)};
       views.push(view);
-      setTimeout(()=>{const reward={closeSelf(){f.windows.delete(f.cfg.Congrats);setTimeout(()=>{fullyClosed=true;views.shift();closed();},5);}};reward.view={button_close:f.inputButton('close-reward',()=>reward.closeSelf())};view.ui=reward;f.windows.set(f.cfg.Congrats,reward);opened(reward);},5);
+      setTimeout(()=>{const reward={finishAni:true,closeSelf(){f.windows.delete(f.cfg.Congrats);setTimeout(()=>{fullyClosed=true;views.shift();closed();},5);}};reward.view={button_close:f.inputButton('close-reward',()=>reward.closeSelf())};view.ui=reward;f.windows.set(f.cfg.Congrats,reward);opened(reward);},5);
       receipt.resp.items=[{id:1,num:1}];
     }
     return receipt;
@@ -1080,4 +1080,90 @@ test('hall recovery releases a native close-animation Promise without running it
   assert.equal((await f.runtime.dispatch('tomb_fill',{kind:'sanshi',id:11})).recovered_home,true);
   await closePromise;assert.equal(nativeCalls,1);
   release();assert.equal(finished,0);
+});
+const testReward = (f, {finishAni=false, canJump=false, skip=()=>{}, close=true}={}) => {
+  const reward={finishAni,canJump,showTime:0.001,view:{}};
+  reward.view.btn_close=f.inputButton('reward:touch',()=>{
+    if(reward.finishAni){if(close)f.windows.delete(f.cfg.Congrats);}
+    else if(reward.canJump){reward.showTime=0;skip(reward);}
+    else assert.fail('must wait until skip is allowed');
+  });
+  f.windows.set(f.cfg.Congrats,reward);
+  return reward;
+};
+
+test('reward popup skips once after it is allowed and closes only after animation completion',async()=>{
+  const f=fixture();
+  const reward=testReward(f,{skip:screen=>setTimeout(()=>{screen.finishAni=true;},5)});
+  setTimeout(()=>{reward.canJump=true;},5);
+  const result=await f.runtime.dispatch('home');
+  assert.equal(result.status,'ok');
+  assert.equal(f.inputs.filter(i=>i==='reward:touch').length,2);
+  assert.match(result.ui_diagnostics.join('\n'),/点击跳过.*"finishAni":false[\s\S]*点击关闭.*"finishAni":true[\s\S]*已关闭/);
+  assert.equal(f.requests.length,0);
+});
+
+test('already finished reward popup receives only one close click',async()=>{
+  const f=fixture();testReward(f,{finishAni:true,canJump:true});
+  const result=await f.runtime.dispatch('home');
+  assert.equal(result.status,'ok');
+  assert.equal(f.inputs.filter(i=>i==='reward:touch').length,1);
+  assert.doesNotMatch(result.ui_diagnostics.join('\n'),/点击跳过/);
+});
+
+for(const [options,stage] of [[{canJump:true},'等待跳过后动画完成'],[{finishAni:true,close:false},'等待弹窗消失'],[{},'等待允许跳过或动画完成']]){
+  test('reward popup timeout identifies phase: '+stage,async()=>{
+    const f=fixture();testReward(f,options);
+    const result=await f.runtime.dispatch('home');
+    assert.equal(result.status,'uncertain');
+    assert.match(result.message,new RegExp(stage));
+    assert.match(result.ui_diagnostics.join('\n'),new RegExp(stage+'失败.*"showing":true'));
+    assert.equal(f.inputs.filter(i=>i==='reward:touch').length,options.canJump||options.finishAni?1:0);
+    assert.equal(f.requests.length,0);
+  });
+}
+
+
+function arenaNavigation({entry=true,startAtEntry=false,startAtPeak=false}={}) {
+  const f=fixture(),{cfg,windows}=f;
+  cfg.ArenaUI={id:'ArenaUI'};
+  if(entry)cfg.CrossArenaEntryUI={id:'CrossArenaEntryUI'};
+  cfg.CrossArenaUI={id:'CrossArenaUI'};
+  const arena={view:{},opponents:[]};
+  const method={view:{}},selector={view:{}};
+  const main=windows.get(cfg.MainUI);
+  main.view.button_method=f.inputButton('玩法',()=>windows.set(cfg.GameMethod,method));
+  method.view.btn_arena=f.inputButton('斗法入口',()=>windows.set(entry?cfg.CrossArenaEntryUI:cfg.ArenaUI,entry?selector:arena));
+  selector.view.btn_arena=f.inputButton('普通斗法',()=>{
+    windows.set(cfg.ArenaUI,arena);
+    setTimeout(()=>windows.delete(cfg.CrossArenaEntryUI),4);
+  });
+  selector.view.btn_cross=f.inputButton('巅峰斗法',()=>assert.fail('scheduled task must never touch the peak arena button'));
+  if(startAtEntry)windows.set(cfg.CrossArenaEntryUI,selector);
+  if(startAtPeak)windows.set(cfg.CrossArenaUI,{view:{}});
+  f.g.__e0e1PluginRuntime={features:{daily:(_g,h)=>({dispatch:async()=>{
+    assert.equal(await h.open(cfg.ArenaUI),arena);
+    assert(!cfg.CrossArenaEntryUI || !windows.has(cfg.CrossArenaEntryUI),'must finish closing the selector before inspecting opponents');
+    return {tickets:2};
+  }})}};
+  return f;
+}
+
+test('arena task chooses the ordinary button in the new two-mode selector',async()=>{
+  const f=arenaNavigation();const r=await f.runtime.dispatch('arena_state');
+  assert.equal(r.status,'ok',r.message);
+  assert.deepEqual(f.inputs,['玩法','斗法入口','普通斗法']);
+  assert.match(r.ui_diagnostics.join(' '),/点击普通斗法/);
+});
+
+test('arena task retains direct entry on older or peak-locked accounts',async()=>{
+  const f=arenaNavigation({entry:false});const r=await f.runtime.dispatch('arena_state');
+  assert.equal(r.status,'ok',r.message);assert.deepEqual(f.inputs,['玩法','斗法入口']);
+});
+
+test('arena task can reuse an open selector, but never navigates a peak session',async()=>{
+  const f=arenaNavigation({startAtEntry:true});const r=await f.runtime.dispatch('arena_state');
+  assert.equal(r.status,'ok',r.message);assert.deepEqual(f.inputs,['普通斗法']);
+  const peak=arenaNavigation({startAtPeak:true});const blocked=await peak.runtime.dispatch('arena_state');
+  assert.equal(blocked.status,'unavailable');assert.match(blocked.message,/CrossArenaUI/);assert.deepEqual(peak.inputs,[]);
 });

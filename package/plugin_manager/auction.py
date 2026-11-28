@@ -11,14 +11,20 @@ LOG=logging.getLogger('plugin_manager')
 
 class AuctionPanel(QWidget):
     requested = Signal(str, object)
-    def __init__(self, store=None):
+    def __init__(self, store=None, *, kind='war'):
         super().__init__()
+        self.kind=kind
+        self.poll_key='fengdu_auction_poll' if kind=='theater' else 'auction_poll'
+        self.title='酆都拍卖' if kind=='theater' else '拍卖助手'
+        self.location='阴司 → 拍卖行 → 酆都战场' if kind=='theater' else '阴司 → 拍卖行'
         self.store=store
         self.rows=[];self.checked=set();self.stamp=0;self.server_now=0;self.running=False;self.ready=False
         layout=QVBoxLayout(self)
-        title=QLabel('拍卖助手');title.setObjectName('panelTitle');layout.addWidget(title)
+        title=QLabel(self.title);title.setObjectName('panelTitle');layout.addWidget(title)
         note=QLabel('进入游戏「阴司 → 拍卖行」后读取拍品。勾选多件拍品，点击开始后，在开拍前500ms起每100ms刷新真实列表，拿到真实列表后停止刷新，固定ID并按50ms间隔每件最多发送3次一口价请求；成功或竞拍已结束即停止。离开拍卖行或断开连接会停止。')
         note.setWordWrap(True);layout.addWidget(note)
+        if kind=='theater':
+            note.setText('进入游戏「阴司 → 拍卖行 → 酆都战场」后读取真实拍品。勾选拍品并开始后，按服务器开拍时间执行一口价购买，每件最多3次、间隔50ms。支持已开拍且未结束的拍品；达到月限购、切换页签或断开连接时停止。')
         self.message=QLabel('等待连接游戏并进入拍卖行');self.message.setWordWrap(True);layout.addWidget(self.message)
         self.table=QTableWidget(0,7);self.table.setHorizontalHeaderLabels(['选择','拍品','一口价','开拍倒计时','数据','拍品ID','状态'])
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers);self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
@@ -42,7 +48,7 @@ class AuctionPanel(QWidget):
         if not keys:self.message.setText('请先勾选要一口价购买的拍品');return
         self.requested.emit('arm',{'keys':keys})
     def set_ready(self,ready):
-        enabled=self.store is not None and self.store.snapshot()['ui'].get('auction_poll', False)
+        enabled=self.store is not None and self.store.snapshot()['ui'].get(self.poll_key, False)
         self.ready=bool(ready) and enabled
         if self.ready:self.timer.start()
         else:self.timer.stop()
@@ -68,8 +74,10 @@ class AuctionPanel(QWidget):
             for col,text in enumerate(values,1):self.table.setItem(i,col,QTableWidgetItem(text))
         self.table.blockSignals(False);self._countdown();self.set_ready(self.ready)
         if data.get('visible'):
-            self.message.setText('正在等待/查询真实拍品；每件最多3次购买请求' if self.running else '勾选拍品后点击开始。预览ID不会用于购买。')
-        else:self.message.setText('请在游戏中进入「阴司 → 拍卖行」；离开后自动停止')
+            if self.kind=='theater':
+                self.message.setText('正在等待开拍或执行购买；每件最多3次请求' if self.running else '勾选酆都拍品后点击开始。使用真实拍品ID，按服务器开拍时间购买。')
+            else:self.message.setText('正在等待/查询真实拍品；每件最多3次购买请求' if self.running else '勾选拍品后点击开始。预览ID不会用于购买。')
+        else:self.message.setText(f'请在游戏中进入「{self.location}」；离开后自动停止')
     def _countdown(self):
         now=self.server_now+(time.monotonic()-self.stamp)*1000
         for i,r in enumerate(self.rows):
@@ -84,59 +92,63 @@ class AuctionFeature:
         self._job_signature=None;self._audit_cursor={};self._last_poll_error=None
         self._touched=False
         panel.requested.connect(self.request)
+    async def _call(self,op,args):
+        if self.panel.kind=='theater':
+            return await self.transport.auction_call(op,args,kind='theater')
+        return await self.transport.auction_call(op,args)
     def request(self,op,args):
-        if op!='stop' and not self.panel.store.snapshot()['ui'].get('auction_poll', False):
-            self.panel.message.setText('请先开启拍卖助手');return
+        if op!='stop' and not self.panel.store.snapshot()['ui'].get(self.panel.poll_key, False):
+            self.panel.message.setText('请先开启'+self.panel.title);return
         if not self.state.installed or self.state.closing:
             self.panel.message.setText('请先连接游戏');return
         if self.job and not self.job.done():return
-        LOG.info('拍卖助手操作：%s %s',op,json.dumps(args,ensure_ascii=False))
+        LOG.info('%s操作：%s %s',self.panel.title,op,json.dumps(args,ensure_ascii=False))
         self.job=asyncio.create_task(self.command(op,args))
     def _accept(self,result):
         # Persist VM audit events even on transports without console forwarding.
         for entry in result.get('audit',[]):
             trace=entry.get('traceId','legacy');seq=entry.get('seq',0)
             if seq>self._audit_cursor.get(trace,0):
-                LOG.info('拍卖助手事件：%s',json.dumps(entry,ensure_ascii=False,sort_keys=True))
+                LOG.info('%s事件：%s',self.panel.title,json.dumps(entry,ensure_ascii=False,sort_keys=True))
                 self._audit_cursor[trace]=seq
         if len(self._audit_cursor)>20:
             self._audit_cursor={trace:self._audit_cursor[trace]}
         signature=json.dumps(result.get('jobs',[]),ensure_ascii=False,sort_keys=True)
         if signature!=self._job_signature:
             self._job_signature=signature
-            if result.get('jobs'):LOG.info('拍卖助手状态：%s',signature)
+            if result.get('jobs'):LOG.info('%s状态：%s',self.panel.title,signature)
         self.panel.show_status(result)
     async def command(self,op,args):
-        if op!='stop' and not self.panel.store.snapshot()['ui'].get('auction_poll', False):return
+        if op!='stop' and not self.panel.store.snapshot()['ui'].get(self.panel.poll_key, False):return
         self._touched=True
         self.panel.start.setEnabled(False)
         try:
-            result=await self.transport.auction_call(op,args)
+            result=await self._call(op,args)
             if result is None:raise RuntimeError('游戏未连接')
-            if op!='stop' and not self.panel.store.snapshot()['ui'].get('auction_poll', False):
-                await self.transport.auction_call('stop',{})
+            if op!='stop' and not self.panel.store.snapshot()['ui'].get(self.panel.poll_key, False):
+                await self._call('stop',{})
                 self._touched=False
                 return
             if not self.state.closing:self._accept(result)
         except Exception as exc:
-            LOG.exception('拍卖助手操作失败：%s',op)
-            self.panel.message.setText(f'拍卖助手：{exc}')
+            LOG.exception('%s操作失败：%s',self.panel.title,op)
+            self.panel.message.setText(f'{self.panel.title}：{exc}')
         finally:self.panel.set_ready(bool(self.state.installed) and not self.state.closing)
     async def poll(self):
         ready=bool(self.state.installed) and not self.state.closing;self.panel.set_ready(ready)
-        if not self.panel.store.snapshot()['ui'].get('auction_poll', False):
+        if not self.panel.store.snapshot()['ui'].get(self.panel.poll_key, False):
             if ready and self._touched:
                 try:
-                    await self.transport.auction_call('stop',{})
+                    await self._call('stop',{})
                     self._touched=False
                     self.panel.running=False
                 except Exception as exc:
-                    LOG.warning('停止拍卖助手未确认，下次继续清理：%s',exc)
+                    LOG.warning('停止%s未确认，下次继续清理：%s',self.panel.title,exc)
             return
         if not ready or (self.job and not self.job.done()):return
         self._touched=True
         try:
-            result=await self.transport.auction_call('status',{})
+            result=await self._call('status',{})
             if result is None:raise RuntimeError('游戏未连接')
             if not self.state.closing:self._accept(result)
             self._last_poll_error=None
@@ -148,6 +160,6 @@ class AuctionFeature:
     async def close(self):
         try:
             if self.state.installed and self._touched:
-                result=await self.transport.auction_call('stop',{})
+                result=await self._call('stop',{})
                 if result:self._accept(result)
-        except Exception as exc:LOG.warning('拍卖助手退出停止未确认：%s',exc)
+        except Exception as exc:LOG.warning('%s退出停止未确认：%s',self.panel.title,exc)

@@ -146,6 +146,10 @@ function fixture(options = {}) {
     'date-util.ts':{default:{get serverTime(){return options.noClock ? 0 : now;}}}
   };
   mods['season-map-signal.ts'].SeasonMapInnerSignal.mySeasonRoleExitedBattle = exitSignal;
+  function updateSignal(){const fns=new Set();return {on(fn){fns.add(fn);},off(fn){fns.delete(fn);},emit(){for(const fn of [...fns])fn();},get size(){return fns.size;}};}
+  const signals=mods['season-map-signal.ts'].SeasonMapInnerSignal;
+  signals.buildingUpdated=updateSignal();signals.roleUpdated=updateSignal();
+  signals.marchUpdated=updateSignal();signals.mySeasonRoleStateChanged=updateSignal();signals.mySeasonRoleEnteredBattle=updateSignal();
   const context = {console:{info:(...v)=>logs.push(v)}, ROLE:me, seasonModule:module,
     System:{import:async name=>mods[name.replace('chunks:///_virtual/','')]},
     UIManager:{ins:{findOpen(cfg){assert.equal(typeof cfg,'object','UIManager requires configuration object');const name=cfg.id;assert.equal(cfg,uiConfig[name]);return name==='SeasonMapUI'?{view:{op}}:name==='SeasonQueueDetailUI'?queue:name==='SeasonMarchSpeedUpUI'?dialog:null;},
@@ -178,11 +182,79 @@ function fixture(options = {}) {
     scene._dirtyMarch=false;
     return scene._flyFishManager.rows;
   }
-  return {api:context.e0e1Season,me,enemy,move,data,op,sent,rpc,logs,run,manager,row,cell,module,ui:context.UIManager.ins,uiConfig,context,exitSignal,listeners,helper,originalHide,scene,renderMarches,intervals};
+  return {api:context.e0e1Season,me,enemy,move,data,op,sent,rpc,logs,run,manager,row,cell,module,ui:context.UIManager.ins,uiConfig,context,exitSignal,listeners,helper,originalHide,scene,renderMarches,intervals,signals};
 }
 
 async function test(name, fn) { await fn(); console.log('PASS',name); }
 (async()=>{
+  function voiceFixture(){
+    const f=fixture();f.me.state=1;f.enemy.state=2;f.enemy.flagId=7;f.enemy.ext=new Map([[4,1]]);
+    f.enemy.power=999999999;f.enemy.planPower=[25000000,30000000];
+    f.data.moveInfos.set(2,{from:{x:9,y:9},to:{x:1,y:1},start:90000,arrive:200000});
+    f.module.seasonBattleFlagData={getFlagConfig:id=>({name:id===7?'水旗':'火旗'})};
+    f.module.buildingNameMap=new Map([['1_1',['镇魂鼎',12]]]);
+    f.module.getBuildingDisplayNameAt=()=> '镇魂鼎 12';
+    return f;
+  }
+  await test('water stealth snapshot uses native building numbering and excludes flag power',async()=>{
+    const f=voiceFixture();const s=await f.run(f.api.voiceSnapshot());
+    assert.equal(s.events.length,1);assert.equal(s.events[0].power,25000000);
+    assert.equal(s.events[0].place_name,'镇魂鼎');assert.equal(s.events[0].place_number,12);
+    assert.deepEqual(Array.from(s.events[0].members,m=>m.id),[1]);assert.equal(f.sent.length,0);
+    assert.equal(s.diagnostics.matched,1);assert.equal(s.diagnostics.stealth_water,1);
+  });
+  await test('voice requires an open visible bloodmoon map even when battle data remains cached',async()=>{
+    const f=voiceFixture(),find=f.ui.findOpen;
+    assert.equal((await f.run(f.api.voiceSnapshot())).map_ui,true);
+    for(const map of [null,{node:{active:false}},{node:{activeInHierarchy:false}},{node:{isValid:false}}]){
+      f.ui.findOpen=function(cfg){return cfg.id==='SeasonMapUI'?map:find.call(this,cfg);};
+      const snapshot=await f.run(f.api.voiceSnapshot());
+      assert.equal(snapshot.map_ui,false);assert.equal(snapshot.events.length,0);assert.equal(snapshot.scope,'');
+    }
+    f.ui.findOpen=find;assert.equal((await f.run(f.api.voiceSnapshot())).events.length,1);
+  });
+  for(const reason of ['fire','notStealth','friendly','noGarrison','arrived','notMarching','unknownFlag','unknownPlace']){
+    await test('voice snapshot excludes '+reason,async()=>{
+      const f=voiceFixture();
+      if(reason==='fire')f.enemy.flagId=8;
+      if(reason==='notStealth')f.enemy.ext=new Map();
+      if(reason==='friendly')f.enemy.lId=f.me.lId;
+      if(reason==='noGarrison')f.data.buildings.get('1_1').members=new Set([2]);
+      if(reason==='arrived')f.data.moveInfos.get(2).arrive=99999;
+      if(reason==='notMarching')f.enemy.state=1;
+      if(reason==='unknownFlag')delete f.module.seasonBattleFlagData;
+      if(reason==='unknownPlace'){f.module.buildingNameMap.clear();f.module.getBuildingDisplayNameAt=()=> '目标建筑 00';}
+      const s=await f.run(f.api.voiceSnapshot());assert.equal(s.events.length,0);assert.equal(f.sent.length,0);
+    });
+  }
+  await test('accelerated march keeps voice identity while genuine reentry gets a new one',async()=>{
+    const f=voiceFixture();const first=(await f.run(f.api.voiceSnapshot())).events[0].key;
+    const move=f.data.moveInfos.get(2);move.start=100000;move.arrive=180000;move.from={x:5,y:5};
+    assert.equal((await f.run(f.api.voiceSnapshot())).events[0].key,first);
+    f.enemy.ext=new Map();let snapshot=await f.run(f.api.voiceSnapshot());
+    assert.equal(snapshot.events.length,0);assert(snapshot.march_keys.includes(first));
+    f.enemy.ext=new Map([[4,1]]);f.enemy.state=1;await f.run(f.api.voiceSnapshot());
+    f.enemy.state=2;assert.notEqual((await f.run(f.api.voiceSnapshot())).events[0].key,first);
+  });
+  await test('voice roster uses complete own-legion information and verifies current identity',async()=>{
+    const f=voiceFixture();await f.run(f.api.flags());f.me.legion={legionId:10};
+    const configs=await f.context.System.import('chunks:///_virtual/configs.ts');
+    configs.SeasonBuildingCfg={list:[{buildingName:'金鼎'},{buildingName:'石鼎'}]};
+    const original=f.context.System.import;let queried;
+    f.context.System.import=async name=>{
+      if(name.endsWith('module-manager.ts'))return {GET_MODULE:()=>({sendGetLegionInfo:async id=>{
+        queried=id;return {id:10,memberNum:2,members:new Map([[1,{id:1,name:'甲'}],[2,{id:2,name:'乙'}]])};
+      }})};
+      if(name.endsWith('base-module.ts'))return {ModuleLocalType:{LEGION:1}};
+      return original(name);
+    };
+    const s=await f.run(f.api.voiceRoster());assert.equal(s.ok,true);assert.equal(queried,10);
+    assert.deepEqual(Array.from(s.members,m=>m.id),['1','2']);assert.equal(s.places.length,2);
+    const success=f.context.System.import;
+    f.context.System.import=async name=>name.endsWith('module-manager.ts')?
+      {GET_MODULE:()=>({sendGetLegionInfo:async()=>({id:11,members:new Map()})})}:success(name);
+    const mismatch=await f.run(f.api.voiceRoster());assert.equal(mismatch.ok,false);
+  });
   await test('flag power queries public player preview with verified target ID',async()=>{
     const f=fixture();let params;
     f.context.System.import=async name=>name.endsWith('define-index.ts')?{GameService:{getRolePreviewInfo:async p=>{
@@ -334,7 +406,7 @@ async function test(name, fn) { await fn(); console.log('PASS',name); }
     f.api.version='old-fixture';
     await f.run(vm.runInNewContext('(async()=>{'+source+'})()',f.context));
     const updated=f.context.e0e1Season;
-    assert.equal(updated.version,'2026-11-07-bloodmoon-player-power-v27');assert.notEqual(updated,f.api);
+    assert.equal(updated.version,'2026-11-21-bloodmoon-event-v33');assert.notEqual(updated,f.api);
     assert.equal((await f.run(updated.march())).speed_up.times,1);
     assert.equal((await f.run(updated.speedUp({max_times:1}))).ok,false);
     assert.equal(f.sent.length,1);
@@ -776,9 +848,186 @@ async function test(name, fn) { await fn(); console.log('PASS',name); }
 
 
   function autoConfig(attack={},speed_up={},extra={}) {
-    return {enabled:true,attack:{enabled:true,lead_ms:400,interval_ms:200,...attack},
+    return {enabled:true,attack:{enabled:true,mode:'predictive',lead_ms:400,interval_ms:200,...attack},
       speed_up:{enabled:false,...speed_up},...extra};
   }
+  await test('event mode never predicts self arrival, target arrival or battle completion',async()=>{
+    for(const phase of ['selfArrival','targetArrival','battleEnd']){
+      const f=controlledFixture();
+      if(phase==='selfArrival'){
+        f.me.state=2;f.move.arrive=100001;
+        f.data.buildings.set('2_2',{members:new Set([2])});
+      }else if(phase==='targetArrival'){
+        f.enemy.state=2;f.data.buildings.get('1_1').members.delete(2);
+        f.data.moveInfos.set(2,{to:{x:1,y:1},arrive:100001});
+      }else{
+        f.me.state=3;f.module.getTimerByRole=()=>({startTime:90000,endTime:100001});
+      }
+      const config=autoConfig({lead_ms:10000,dynamic_lead:true,interval_ms:1});
+      delete config.attack.mode;
+      await f.run(f.api.automationConfigure(config));
+      await advance(f,1000);assert.equal(f.packets.length,0,phase);
+      assert.equal((await f.run(f.api.automationEvents())).effective_lead_ms,0);
+      f.me.state=1;f.me.position={x:1,y:1};f.enemy.state=1;
+      f.data.buildings.get('1_1').members.add(2);f.data.moveInfos.delete(2);
+      f.signals.buildingUpdated.emit();f.signals.roleUpdated.emit();
+      await advance(f,0);assert.equal(f.packets.length,1,phase);
+      await advance(f,1000);assert.equal(f.packets.length,1,'no periodic event-mode packets');
+    }
+  });
+  await test('event mode coalesces refreshed members and never loops while RPC unresolved',async()=>{
+    const f=controlledFixture();f.data.buildings.get('1_1').members.delete(2);
+    await f.run(f.api.automationConfigure(autoConfig({mode:'event'})));
+    assert.equal(f.packets.length,0);
+    f.data.buildings.get('1_1').members.add(2);
+    for(let n=0;n<30;n++){f.signals.buildingUpdated.emit();f.signals.roleUpdated.emit();}
+    await advance(f,0);assert.equal(f.packets.length,1);
+    const other={id:3,state:1,lId:20,power:100,planPower:[100]};
+    f.data.roles.set(3,other);f.data.buildings.get('1_1').members.add(3);
+    f.signals.buildingUpdated.emit();await advance(f,9000);
+    assert.equal(f.packets.length,1,'membership refresh/timeout cannot duplicate an unconfirmed challenge');
+  });
+  await test('battle-end before idle sync waits for role refresh and ignores old RPCs in next battle',async()=>{
+    const f=controlledFixture();
+    await f.run(f.api.automationConfigure(autoConfig({mode:'event'})));assert.equal(f.packets.length,1);
+    f.me.state=3;f.module.getTimerByRole=()=>({startTime:100000,endTime:100010});
+    f.signals.roleUpdated.emit();await advance(f,0);
+    f.exitSignal.emit({buildingId:'1_1',isMeAtk:true,isRobot:false});await advance(f,100);
+    assert.equal(f.packets.length,1,'notification alone must not override battle state');
+    f.me.state=1;f.signals.roleUpdated.emit();await advance(f,0);
+    assert.equal(f.packets.length,2,'actual previous battle permits next challenge despite a delayed old RPC');
+    f.packets[0].resolve({err:{code:7},resp:{}});await advance(f,0);
+    f.exitSignal.emit({buildingId:'1_1'});await advance(f,0);
+    assert.equal(f.packets.length,2,'old receipt/end event cannot duplicate a current unresolved request');
+  });
+  await test('event mode uses fresh power/membership filters and ignores unrelated buildings',async()=>{
+    const f=controlledFixture();f.enemy.planPower=[2000];
+    await f.run(f.api.automationConfigure(autoConfig({mode:'event'})));assert.equal(f.packets.length,0);
+    f.data.buildings.set('9_9',{members:new Set([99])});f.signals.buildingUpdated.emit();
+    await advance(f,0);assert.equal(f.packets.length,0);
+    f.enemy.planPower=[500];f.signals.roleUpdated.emit();await advance(f,0);assert.equal(f.packets.length,1);
+  });
+  await test('event-mode listeners detach on disable and mode switching never duplicates them',async()=>{
+    const f=controlledFixture();f.enemy.planPower=[2000];
+    await f.run(f.api.automationConfigure(autoConfig({mode:'event'})));
+    assert.equal(f.signals.buildingUpdated.size,1);assert.equal(f.signals.roleUpdated.size,1);assert.equal(f.listeners.size,1);
+    await f.run(f.api.automationConfigure(autoConfig({mode:'event'},{},{revision:2})));
+    assert.equal(f.signals.buildingUpdated.size,1);assert.equal(f.listeners.size,1);
+    f.enemy.planPower=[500];f.signals.roleUpdated.emit();
+    await f.run(f.api.automationConfigure(autoConfig({enabled:false,mode:'event'},{},{revision:3})));
+    await advance(f,1000);assert.equal(f.packets.length,0);
+    assert.equal(f.signals.buildingUpdated.size,0);assert.equal(f.listeners.size,0);
+    await f.run(f.api.automationConfigure(autoConfig({mode:'predictive'},{},{revision:4})));
+    assert.equal(f.listeners.size,0);assert.equal(f.packets.length,1);
+    await advance(f,200);assert.equal(f.packets.length,2);
+  });
+  await test('event mode requires supported signals and an open map',async()=>{
+    const f=controlledFixture();delete f.signals.buildingUpdated;
+    await f.run(f.api.automationConfigure(autoConfig({mode:'event'})));
+    await advance(f,400);assert.equal(f.packets.length,0);assert.equal(f.listeners.size,0);
+    assert.match((await f.run(f.api.automationEvents())).attack_status,/事件监听不可用/);
+    const h=controlledFixture(),find=h.ui.findOpen;
+    h.ui.findOpen=function(cfg){return cfg.id==='SeasonMapUI'?null:find.call(this,cfg);};
+    await h.run(h.api.automationConfigure(autoConfig({mode:'event'})));
+    h.signals.roleUpdated.emit();await advance(h,200);assert.equal(h.packets.length,0);
+  });
+  await test('accepted or rejected responses do not cause event-mode resend loops',async()=>{
+    for(const err of [null,{code:7,error:'denied'}]){
+      const f=controlledFixture();await f.run(f.api.automationConfigure(autoConfig({mode:'event'})));
+      f.packets[0].resolve({err,resp:{}});await advance(f,1000);assert.equal(f.packets.length,1);
+      if(err===null){f.exitSignal.emit({buildingId:'1_1'});await advance(f,0);
+        assert.equal(f.packets.length,1,'late end notices cannot unlock an accepted challenge');}
+      for(let n=0;n<5;n++)f.signals.buildingUpdated.emit();await advance(f,0);
+      assert.equal(f.packets.length,1,'unchanged node data does not generate repeat attacks');
+    }
+  });
+
+  await test('own arrival requires both idle and confirmed node membership, never elapsed ETA',async()=>{
+    const f=controlledFixture();f.me.state=2;f.move.arrive=100010;
+    f.data.buildings.set('2_2',{members:new Set([2])});
+    await f.run(f.api.automationConfigure(autoConfig({mode:'event',lead_ms:10000})));
+    await advance(f,500);assert.equal(f.packets.length,0);
+    f.me.state=1;f.me.position={x:2,y:2};f.signals.mySeasonRoleStateChanged.emit();
+    await advance(f,0);assert.equal(f.packets.length,0,'idle alone is not arrival');
+    f.data.buildings.get('2_2').members.add(1);f.signals.buildingUpdated.emit();
+    await advance(f,0);assert.equal(f.packets.length,1);assert.equal(f.packets[0].params.targetId,2);
+    f.signals.marchUpdated.emit();await advance(f,1000);assert.equal(f.packets.length,1);
+  });
+  await test('enemy arrival split across membership, idle and march cleanup eventually attacks',async()=>{
+    const f=controlledFixture();f.enemy.state=2;f.data.buildings.get('1_1').members.delete(2);
+    f.data.moveInfos.set(2,{to:{x:1,y:1},arrive:200000});
+    f.module.getBuildingOpSnapshot=()=>({attackQueue:[{role:f.enemy,arriveAt:f.data.moveInfos.get(2)?.arrive || 0}],defenseQueue:[]});
+    await f.run(f.api.automationConfigure(autoConfig({mode:'event',lead_ms:10000})));
+    f.data.buildings.get('1_1').members.add(2);f.signals.buildingUpdated.emit();
+    await advance(f,0);assert.equal(f.packets.length,0,'membership alone does not bypass marching state');
+    f.enemy.state=1;f.signals.roleUpdated.emit();await advance(f,0);
+    assert.equal(f.packets.length,0,'stale arrival queue still blocks selection');
+    f.data.moveInfos.delete(2);f.signals.marchUpdated.emit();await advance(f,0);
+    assert.equal(f.packets.length,1);
+  });
+  await test('resident enemies become attackable only after actual idle/native eligibility refresh',async()=>{
+    const f=controlledFixture();f.enemy.state=3;
+    const native=f.module.canAttack;let permitted=false;
+    f.module.canAttack=function(...args){return permitted && native.apply(this,args);};
+    await f.run(f.api.automationConfigure(autoConfig({mode:'event'})));
+    permitted=true;f.signals.roleUpdated.emit();await advance(f,0);
+    assert.equal(f.packets.length,0,'an enemy still in battle is not selected');
+    permitted=false;f.enemy.state=1;f.signals.roleUpdated.emit();await advance(f,0);
+    assert.equal(f.packets.length,0,'native eligibility must also permit the challenge');
+    permitted=true;f.signals.buildingUpdated.emit();await advance(f,0);
+    assert.equal(f.packets.length,1,'native eligibility changes wake selection even with unchanged member IDs');
+  });
+  await test('same-turn battle start and end retain phase evidence while selection is coalesced',async()=>{
+    const f=controlledFixture();await f.run(f.api.automationConfigure(autoConfig({mode:'event'})));
+    assert.equal(f.packets.length,1);
+    f.me.state=3;f.module.getTimerByRole=()=>({startTime:100000,endTime:100001});
+    f.signals.mySeasonRoleEnteredBattle.emit();
+    f.me.state=1;f.signals.mySeasonRoleStateChanged.emit();
+    f.exitSignal.emit({buildingId:'1_1',isMeAtk:true});
+    await advance(f,0);assert.equal(f.packets.length,2,'next battle need not wait for old RPC receipt');
+    assert.equal((await f.run(f.api.automationEvents())).battles,1);
+    await advance(f,1000);assert.equal(f.packets.length,2);
+  });
+  await test('enabling and changed power/order settings reselect immediately without waiting for events',async()=>{
+    const f=controlledFixture(),weak={id:3,lId:20,state:1,power:200,planPower:[200]};
+    f.data.roles.set(3,weak);f.data.buildings.get('1_1').members.add(3);
+    f.module.getBuildingOpSnapshot=()=>({attackQueue:[{role:f.enemy},{role:weak}],defenseQueue:[]});
+    await f.run(f.api.automationConfigure(autoConfig({mode:'event',power_limit:100})));
+    assert.equal(f.packets.length,0);
+    await f.run(f.api.automationConfigure(autoConfig({mode:'event',power_limit:600,lowest_power_first:true},{},{revision:1})));
+    assert.equal(f.packets.length,1);assert.equal(f.packets[0].params.targetId,3);
+    f.packets[0].resolve({err:{code:7},resp:{}});await advance(f,0);
+    await f.run(f.api.automationConfigure(autoConfig({mode:'event',power_limit:600,lowest_power_first:false},{},{revision:2})));
+    assert.equal(f.packets.length,2);assert.equal(f.packets[1].params.targetId,2);
+  });
+  await test('configuration changes and disable/enable retain accepted or unknown challenge deduplication',async()=>{
+    for(const receipt of ['pending','accepted','malformed']){
+      const f=controlledFixture();await f.run(f.api.automationConfigure(autoConfig({mode:'event'})));
+      if(receipt==='accepted')f.packets[0].resolve({err:null,resp:{}});
+      if(receipt==='malformed')f.packets[0].resolve({});
+      await advance(f,0);
+      await f.run(f.api.automationConfigure(autoConfig({mode:'event',lowest_power_first:true},{},{revision:1})));
+      assert.equal(f.packets.length,1,receipt+' selection setting change');
+      await f.run(f.api.automationConfigure(autoConfig({mode:'event',enabled:false},{},{revision:2})));
+      await f.run(f.api.automationConfigure(autoConfig({mode:'event'},{},{revision:3})));
+      assert.equal(f.packets.length,1,receipt+' disable/enable');
+    }
+  });
+  await test('unrelated node/role refreshes do not wake selection and hook failures do not escape into game',async()=>{
+    const f=controlledFixture();f.enemy.planPower=[2000];
+    await f.run(f.api.automationConfigure(autoConfig({mode:'event'})));
+    let reads=0;const snapshot=f.module.getBuildingOpSnapshot;
+    f.module.getBuildingOpSnapshot=(...args)=>{reads++;return snapshot(...args);};
+    f.data.roles.set(99,{id:99,state:1,lId:20,power:10});
+    f.data.buildings.set('9_9',{members:new Set([99])});
+    f.signals.roleUpdated.emit();f.signals.buildingUpdated.emit();f.signals.marchUpdated.emit();
+    await advance(f,0);assert.equal(reads,0);
+    const native=f.module.canAttack;f.module.canAttack=()=>{throw Error('temporary unavailable');};
+    assert.doesNotThrow(()=>f.signals.roleUpdated.emit());
+    f.module.canAttack=native;f.enemy.planPower=[500];f.signals.roleUpdated.emit();
+    await advance(f,0);assert.equal(f.packets.length,1);
+  });
+
   await test('autonomous JS sends repeatedly with one configure call and unresolved replies',async()=>{
     const f=controlledFixture();let reads=0;const original=f.module.getBuildingOpSnapshot;
     f.module.getBuildingOpSnapshot=(...args)=>{reads++;return original(...args);};
@@ -837,18 +1086,19 @@ async function test(name, fn) { await fn(); console.log('PASS',name); }
     f.packets[1].reject(new Error('old failure'));
     await advance(f,200);assert.equal(f.packets.length,4);
   });
-  await test('autonomous limits resume on config change and stale config cannot restart a stopped loop',async()=>{
+  await test('legacy battle count limits no longer stop attacks and stale config cannot restart a stopped loop',async()=>{
     const f=controlledFixture();await f.run(f.api.automationConfigure(autoConfig({}, {}, {revision:1})));
     f.me.state=3;f.module.getTimerByRole=()=>({startTime:100000,endTime:100500});
     await advance(f,100);
     await f.run(f.api.automationConfigure(autoConfig({max_battles:1},{},{revision:2})));
-    await advance(f,400);assert.equal(f.packets.length,1);
+    await advance(f,400);assert(f.packets.length>1,'legacy max_battles must not stop later challenges');
+    const continued=f.packets.length;
     await f.run(f.api.automationConfigure(autoConfig({max_battles:2},{},{revision:3})));
-    assert.equal(f.packets.length,2);
+    assert.equal(f.packets.length,continued);
     await f.run(f.api.automationConfigure(autoConfig({}, {}, {enabled:false,revision:4})));
     await f.run(f.api.automationConfigure(autoConfig({}, {}, {revision:2})));
-    await advance(f,1000);assert.equal(f.packets.length,2);
-    await f.run(f.api.stop());await advance(f,500);assert.equal(f.packets.length,2);
+    await advance(f,1000);assert.equal(f.packets.length,continued);
+    await f.run(f.api.stop());await advance(f,500);assert.equal(f.packets.length,continued);
   });
   await test('autonomous speed uses fractional interval and needs no per-operation bridge calls',async()=>{
     const f=fixture(),times=[];const service=f.manager.service;
@@ -1035,10 +1285,10 @@ async function test(name, fn) { await fn(); console.log('PASS',name); }
   function overlayFixture(){
     const f=retreatFixture();
     class Transform{setContentSize(w,h){this.width=w;this.height=h;}}
-    class Graphics{clear(){}roundRect(){}fill(){}}
+    class Graphics{clear(){}roundRect(){}circle(){}fill(){}}
     class Label{static Overflow={CLAMP:1};static CacheMode={CHAR:1};}
     class Node{
-      static EventType={TOUCH_MOVE:'move',TOUCH_END:'end'};
+      static EventType={TOUCH_START:'start',TOUCH_MOVE:'move',TOUCH_END:'end'};
       constructor(name){this.name=name;this.children=[];this.parts=new Map();this.handlers={};this.isValid=true;this.layer=1;}
       addComponent(Type){if(Type===Graphics || Type===Label){assert(!this.renderer,'one renderer per Cocos node');this.renderer=Type;}const c=new Type();c.node=this;this.parts.set(Type,c);return c;}
       getComponent(Type){return this.parts.get(Type);}
@@ -1081,6 +1331,45 @@ async function test(name, fn) { await fn(); console.log('PASS',name); }
     assert(f.find('e0e1_bloodmoon_overlay'));
     await f.run(f.api.automationConfigure(autoConfig({enabled:false},{},{enabled:false,revision:2,control_ack:999})));
     assert(!f.find('e0e1_bloodmoon_overlay'));assert.equal(f.intervals.size,0);
+  });
+  await test('bloodmoon minimizes to draggable ball, restores controls and keeps automation running',async()=>{
+    const f=overlayFixture();await f.run(f.api.automationConfigure(autoConfig()));
+    const before=f.packets.length,original=f.find('e0e1_bloodmoon_overlay');
+    f.find('bloodmoon_collapse').handlers.end({});
+    assert.equal(original.isValid,false);assert(f.find('bloodmoon_ball'));
+    assert(!f.find('bloodmoon_attack'));assert.equal(f.intervals.size,1);
+    await advance(f,400);assert(f.packets.length>before,'minimizing must not pause automation');
+    let status=await f.run(f.api.automationEvents());
+    assert.equal(status.overlay_controls.seq,0);
+    const ball=f.find('bloodmoon_ball');ball.handlers.start({});
+    ball.handlers.move({getUIDelta:()=>({x:1000,y:1000})});ball.handlers.end({});
+    assert(f.find('bloodmoon_ball'),'dragging must not expand the panel');
+    const compact=f.find('e0e1_bloodmoon_overlay');
+    assert(compact.position.x<=414 && compact.position.y<=314);
+    ball.handlers.start({});ball.handlers.end({});
+    assert(!f.find('bloodmoon_ball'));assert(f.find('bloodmoon_attack'));
+    const restored=f.find('e0e1_bloodmoon_overlay');assert(restored.position.x<=295 && restored.position.y<=225);
+    f.find('bloodmoon_attack').handlers.end({});await f.run(Promise.resolve());
+    status=await f.run(f.api.automationEvents());assert.equal(status.overlay_controls.patch.attack.enabled,false);
+    for(let i=0;i<5;i++){
+      f.find('bloodmoon_collapse').handlers.end({});f.find('bloodmoon_ball').handlers.end({});
+      assert.equal(f.host.children.filter(n=>n.name==='e0e1_bloodmoon_overlay').length,1);
+    }
+    await f.run(f.api.stop());assert(!f.find('e0e1_bloodmoon_overlay'));assert.equal(f.intervals.size,0);
+  });
+  await test('minimized bloodmoon ball survives temporary hiding and stays within resized viewport',async()=>{
+    const f=overlayFixture();await f.run(f.api.automationConfigure(autoConfig({enabled:false})));
+    f.find('bloodmoon_collapse').handlers.end({});
+    f.context.__e0e1GameOverlaysEnabled=false;for(const fn of f.intervals.values())fn();
+    assert(!f.find('e0e1_bloodmoon_overlay'));
+    f.context.__e0e1GameOverlaysEnabled=true;for(const fn of f.intervals.values())fn();
+    assert(f.find('bloodmoon_ball'));assert(!f.find('bloodmoon_attack'));
+    f.host.getComponent(f.cc.UITransform).setContentSize(400,300);
+    for(const fn of f.intervals.values())fn();
+    const panel=f.find('e0e1_bloodmoon_overlay');assert(panel.position.x<=164 && panel.position.y<=114);
+    f.me.state=0;for(const fn of f.intervals.values())fn();assert(!f.find('bloodmoon_ball'));
+    f.me.state=1;for(const fn of f.intervals.values())fn();assert(f.find('bloodmoon_ball'));
+    await f.run(f.api.stop());assert.equal(f.intervals.size,0);
   });
   await test('overlay can mount after master is reenabled with both automatic actions off',async()=>{
     const f=overlayFixture();await f.run(f.api.automationConfigure(autoConfig({enabled:false},{},{enabled:false,revision:1})));

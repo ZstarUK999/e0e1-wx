@@ -21,7 +21,7 @@ from package.daily_tasks.scheduler import ExecutionUncertain, RetryableTaskError
 
 from ..resident import ResidentGame
 
-from ..desire_report import write_outputs
+from ..desire_report import TYPE_NAMES, write_outputs
 
 LOG = logging.getLogger('plugin_manager')
 
@@ -29,10 +29,8 @@ REPORT_DIR = Path('logs')
 LOG_PATH = REPORT_DIR / 'desire_compose.csv'
 COLUMNS = ('seq', 'batch', 'time', 'type', 'quality', 'quality_name', 'success', 'ratio', 'same_uuid')
 
-# 种类（贪/嗔/痴）→ DesireType 的组内两个子类型；canDoCompose 要求 type 完全相同，心与凡不能互合。
-KIND_TYPES = {1: (1, 4), 2: (2, 5), 3: (3, 6)}
-KIND_NAMES = {1: '贪', 2: '嗔', 3: '痴'}
-TYPE_NAMES = {1: '贪·心', 2: '嗔·心', 3: '痴·心', 4: '贪·凡', 5: '嗔·凡', 6: '痴·凡'}
+# 普通种类按（心、凡）排列。每种法器三尸只有一个 DesireType。
+KIND_TYPES = {1: (1, 4), 2: (2, 5), 3: (3, 6), 4: (7,), 5: (8,), 6: (9,)}
 # 仅在拿不到游戏内名称时兜底；日志里写的是运行时从 roleHelper.getRareName 取到的真名。
 QUALITY_FALLBACK = {1: '白', 2: '蓝', 3: '紫', 4: '橙', 5: '红', 6: '黑金', 7: '幻彩', 8: '轮回'}
 
@@ -54,6 +52,7 @@ class DesireFeature:
         self.panel = panel
         self.store = store
         self._running = False
+        self._opening_native = False
         self._stop = False
         self._job = None
         self._seq = 0
@@ -85,7 +84,7 @@ class DesireFeature:
         if self.state.closing or not self.state.installed:
             self.panel.set_message('三尸合成需要游戏与插件就绪')
             return
-        if op == 'start' and self._running:
+        if op in ('start', 'probe', 'native_preview') and (self._running or self._opening_native):
             self.panel.set_message('已经在合成中')
             return
         asyncio.create_task(self.handle(op, args or {}))
@@ -94,6 +93,19 @@ class DesireFeature:
         try:
             if op == 'start':
                 await self.run_batch()
+            elif op == 'native_preview':
+                if self._running or self._opening_native:
+                    return
+                self._opening_native = True
+                self._job = asyncio.current_task()
+                try:
+                    result = await self.transport.call('desire_compose_preview_all')
+                    if not isinstance(result, dict) or result.get('confirmed') is not True:
+                        raise RuntimeError('游戏一键合成预览未确认打开')
+                    self.panel.set_message('已打开游戏一键合成预览，请在游戏内核对材料并确认')
+                finally:
+                    self._opening_native = False
+                    self._job = None
             elif op == 'report':
                 self.write_report()
             elif op == 'probe':
@@ -104,7 +116,7 @@ class DesireFeature:
                 except Exception as exc:
                     LOG.warning('诊断前打开三尸界面未成功：%s', exc)
                 await self.refresh_stats()
-                await self._diagnose()
+                await self._diagnose(kind)
             elif op == 'refresh':
                 await self.refresh_stats()
         except Exception as exc:
@@ -203,13 +215,16 @@ class DesireFeature:
     # ── 批次 ──
 
     async def run_batch(self) -> None:
+        if self._running or self._opening_native:
+            return
         self._running = True
         self._stop = False
         self.panel.set_running(True)
         self._job = asyncio.current_task()
         self._seq, self._batch = self._load_counters()
         config = (self.store.snapshot().get('desire') or {})
-        kinds = KIND_TYPES.get(int(config.get('kind') or 1), KIND_TYPES[1])
+        kind = int(config.get('kind') or 1)
+        kinds = KIND_TYPES.get(kind, ())
         start = int(config.get('start_quality') or 1)
         ceiling = int(config.get('max_material_quality') or 4)
         limits = {int(k): int(v) for k, v in (config.get('fail_limits') or {}).items()}
@@ -232,9 +247,9 @@ class DesireFeature:
             if not self._anything_to_compose(groups, kinds, start, ceiling):
                 self.panel.set_status('没有可合成的三尸：' + self._nothing_reason(groups, kinds, start, ceiling))
                 return
-            await self.game.desire_compose_open(int(config.get('kind') or 1))
-            # kinds = (心, 凡)。心更值钱：先用凡，只有本档最后一次机会才动心。
-            heart, ordinary = kinds
+            await self.game.desire_compose_open(kind)
+            heart = kinds[0] if len(kinds) == 2 else None
+            ordinary = kinds[-1]
             while True:
                 if self._halted:
                     break
@@ -246,7 +261,6 @@ class DesireFeature:
                 if quality is None:
                     break
                 streak = 0
-                escalated = False
                 before_round = done
                 while quality <= ceiling:
                     if self._halted:
@@ -257,11 +271,12 @@ class DesireFeature:
                     limit = limits.get(quality, 4)
                     last_chance = streak >= limit - 1
                     # 本档最后一次机会时，有心就用心；其余时候先用凡。
-                    if last_chance and self._available(groups, heart, quality) >= 2:
+                    heart_available = heart is not None and self._available(groups, heart, quality) >= 2
+                    if last_chance and heart_available:
                         type_id = heart
                     elif self._available(groups, ordinary, quality) >= 2:
                         type_id = ordinary
-                    elif self._available(groups, heart, quality) >= 2:
+                    elif heart_available:
                         # 凡不够但心还有：直接跳到最后一次机会，别把心白白留到升档
                         streak = limit - 1
                         continue
@@ -281,21 +296,21 @@ class DesireFeature:
                         halt_reason = f'结果未知，已停止：{exc}'
                         self.panel.set_message(halt_reason)
                         LOG.error('三尸合成结果未知，终止本批：%s', exc)
-                        await self._diagnose()
+                        await self._diagnose(kind)
                         break
                     except RetryableTaskError as exc:
                         soft_errors += 1
                         LOG.warning('三尸合成未获准（第%d次）：%s', soft_errors, exc)
                         if soft_errors == 1:
                             self.panel.set_message(f'合成未获准：{exc}')
-                            await self._diagnose()
+                            await self._diagnose(kind)
                         if soft_errors >= MAX_SOFT_ERRORS:
                             self._stop = True
                             halt_reason = f'连续{soft_errors}次未获准，停止本批：{exc}'
                             break
                         # 重新开一次合成页（已开着就立刻返回，不会回主界面）。
                         try:
-                            await self.game.desire_compose_open(int(config.get('kind') or 1))
+                            await self.game.desire_compose_open(kind)
                         except Exception as open_exc:
                             LOG.warning('合成页重开失败：%s', open_exc)
                         groups = await self._regroup()
@@ -309,7 +324,7 @@ class DesireFeature:
                     if won:
                         success += 1
                         streak = 0
-                        break_round = escalated
+                        break_round = True
                         if threshold > 0 and previous_failures >= threshold:
                             pause_failures = previous_failures
                             self._stop = True
@@ -320,7 +335,6 @@ class DesireFeature:
                         if streak >= limit:
                             quality += 1
                             streak = 0
-                            escalated = True
                             break_round = quality > ceiling
                     self._append({'seq': self._seq, 'batch': self._batch,
                                   'time': datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
@@ -375,10 +389,10 @@ class DesireFeature:
                 continue
         return stats
 
-    async def _diagnose(self) -> None:
+    async def _diagnose(self, kind: int) -> None:
         """第一次失败就把现场抓出来：面板和日志都能直接看出断在哪一环。"""
         try:
-            probe = await self.game.desire_compose_probe()
+            probe = await self.game.desire_compose_probe(kind)
         except Exception as exc:
             LOG.error('三尸合成诊断失败：%s', exc)
             return
@@ -393,7 +407,8 @@ class DesireFeature:
         cfg = probe.get('cfg') or {}
         lines.append(f"界面配置  三尸页={cfg.get('DesireUI')} 确认框={cfg.get('CommonConfirm')} 奖励页={cfg.get('Congrats')}")
         defs = probe.get('defs') or {}
-        lines.append(f"协议入口  DesireService={defs.get('DesireService')} composeGem={defs.get('composeGem')}")
+        service = 'MagicService' if defs.get('artifact') else 'DesireService'
+        lines.append(f"协议入口  {service}={defs.get(service)} 合成={defs.get('composeGem')}")
         lines.append(f"三尸模块  {probe.get('module')}{('（' + str(probe.get('moduleError')) + '）') if probe.get('moduleError') else ''}")
         api = probe.get('moduleApi')
         if api:

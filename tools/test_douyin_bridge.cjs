@@ -47,6 +47,11 @@ function command(id,action,args={},extra={}){files.set(base+'command.json',JSON.
   assert.equal(response().value.enabled,true);
   command('season-events','season-call',{name:'automationEvents'});await tick();
   assert.deepEqual(JSON.parse(JSON.stringify(response().value.events)),[]);
+  for(const name of ['voiceSnapshot','voiceRoster','playerPower']){
+    context.e0e1Season[name]=()=>({ok:true,method:name});
+    command('voice-'+name,'season-call',{name});await tick();
+    assert.equal(response().value.method,name,'read-only voice/power commands must cross the static bridge');
+  }
   command('one','call',{id:'resident',op:'count'});await tick();
   assert.equal(response().value.value,42);assert.equal(context.executed,1);
   await tick();assert.equal(context.executed,1,'same command never executes twice');

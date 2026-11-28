@@ -35,3 +35,11 @@ def test_dependency_mapping_and_factory_isolation():
     assert operation_features('desire_compose_once')==['ui','desire']
     assert 'createDesireRuntime' not in factory_source('daily')
     assert 'function createDailyRuntime' not in factory_source('ui')
+
+
+def test_battle_assist_factory_bakes_in_build_capability(monkeypatch):
+    from package.plugin_manager import build_info
+    monkeypatch.setattr(build_info,'_CACHED',build_info.BuildInfo('release','1.0',''))
+    assert 'createBattleAssistRuntime(g, false)' in factory_source('battle_assist')
+    monkeypatch.setattr(build_info,'_CACHED',build_info.BuildInfo('debug','1.0',''))
+    assert 'createBattleAssistRuntime(g, true)' in factory_source('battle_assist')

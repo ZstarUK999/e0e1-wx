@@ -1,6 +1,7 @@
 // Both transports embed this file. Casts always pass through the game's useSkill checks.
-function createBattleAssistRuntime(g) {
+function createBattleAssistRuntime(g, allowLanternAssist=false) {
   const SHIJUE=111100;
+  const LANTERN_SHOT=10006, LANTERN_PET_LEAD=.5, GENGGUI=407, WANXIANG=341500;
   const noPosition=new Set([110400,110800,110900,111000,111200]);
   const supported=new Set([110100,110200,110300,110400,110500,110600,110800,110900,111000,111200,111300,111400,111500,111600,111700]);
   let config={enabled:false,shijue:false,books:{}}, modules=null, loading=null, timer=null;
@@ -28,6 +29,7 @@ function createBattleAssistRuntime(g) {
         scale:t && number(t.timeScale),baseScale:t && number(t.baseTimeScale),
         overlays:g.__e0e1GameOverlaysEnabled!==false,autoSpeed:!!config.auto_speed,
         shijue:b && {enabled:b.shijue,count:b.shijueCount,first:b.shijueFirst,last:b.shijueLast,due:b.shijueDue},
+        lanternPet:b?.lanternPetLast,
         chains:b && [...b.chains].map(([id,s])=>({id,active:s.active,count:s.count,due:s.due})),
         overlay:o && {tab:o.tab,expanded:o.expanded,nodeCount:o.nodeCount,visibleNodeCount:o.visibleNodeCount,monsterCount:o.monsters.length}}));
     }catch(e){console.error('[对战诊断]',e);}
@@ -157,12 +159,12 @@ function createBattleAssistRuntime(g) {
     }
     return result;
   }
-  function metrics(bookId,skillId,world) {
+  function metrics(bookId,skillId,{world,heroIndex}) {
     const cfg=modules.cfg,book=row(cfg.SkillBookCfg,bookId),root=row(cfg.SkillCfg,skillId);
     if(!book || !root || root.bookId!==bookId)return null;
-    const level=modules.helper.getAllRequireSkillLevels(world).get(bookId);
+    const level=modules.helper.getAllRequireSkillLevels(world,heroIndex).get(bookId);
     // Validate against the same per-battle awakening selector used by drag-and-drop.
-    if(!(level>0) || modules.helper.getEvolutionSkillId(bookId,level,world)!==skillId)return null;
+    if(!(level>0) || modules.helper.getEvolutionSkillId(bookId,level,world,heroIndex)!==skillId)return null;
     const child=summonedSkill(root),period=number(child && child.cd);
     if(!(period>0))return null;
     const bullets=skillBullets(child),buffs=buffsFor(bullets);
@@ -248,7 +250,7 @@ function createBattleAssistRuntime(g) {
     if(b.sending || manual!==true || !supported.has(bookId) || !enabled(bookId))return;
     const existing=b.chains.get(bookId);
     if(existing && existing.active){finish(existing,'玩家手动释放，控制链已停止');renderOverlay();return;}
-    const timing=metrics(bookId,skillId,b.world);
+    const timing=metrics(bookId,skillId,b);
     if(!timing){const state={active:false,skillId,bookId,count:1};finish(state,'无法解析本场技能，未接管');b.chains.set(bookId,state);renderOverlay();return;}
     const time=now(b.world), setting=config.books[String(bookId)], card=b.logic.specialCardList.find(c=>c.cardId===bookId);
     const target=targetCount(setting,timing);
@@ -269,14 +271,21 @@ function createBattleAssistRuntime(g) {
     }
     if(!b.logic.canUseSpecialCard(state.bookId,state.skillId,end))return false;
     const before=b.logic.useSpecialCardNum;
+    const signal=b.world.battleSignal, hero=b.heroIndex;
     b.sending=true;
-    try {b.world.battleSignal.useSkill.emit(state.skillId,start,end,false,state.bookId);}
+    try {
+      if(hero===undefined)signal.useSkill.emit(state.skillId,start,end,false,state.bookId);
+      else signal.useSkill.emit(hero,state.skillId,start,end,false,state.bookId,0);
+    }
     finally {b.sending=false;}
     const accepted=b.logic.useSpecialCardNum>before;
     // useSkill performs the battle-side work only. The official card component
     // separately creates the top countdown and refreshes energy on this signal.
     // Do not send playerManualUseCard: it would cast a second time and toggle us off.
-    if(accepted)b.world.battleSignal.playerAutoUseCard.dispatch(state.bookId,undefined,end);
+    if(accepted) {
+      if(hero===undefined)signal.playerAutoUseCard.dispatch(state.bookId,undefined,end);
+      else signal.playerAutoUseCard.dispatch(hero,state.bookId,0,end);
+    }
     return accepted;
   }
   function toggleShijue(b,value) {
@@ -296,9 +305,103 @@ function createBattleAssistRuntime(g) {
     }
     diagnostic('shijue-success',b);
   }
-  function tick(b) {
+  const isZhongkui=b=>[10,11].includes(b.world.options.battleData.type) && !!config.zhongkui?.enabled;
+  const lanternPetEnabled=b=>allowLanternAssist===true && isZhongkui(b) && (b.lanternPetOverride ?? config.zhongkui.lantern_auto_pet)===true;
+  function toggleLanternPet(b,value) {
+    if(allowLanternAssist===true && isZhongkui(b))b.lanternPetOverride=!!value;
+  }
+  function controlled(e) {
+    const tags=e.compBuffTags;
+    return !!(tags?.isFrozen || tags?.isStun || tags?.isWeak || modules.helper.isTimeFrozen?.(e));
+  }
+  function nextLanternShot(b,dt) {
+    const setting=config.zhongkui.lantern_pet_lead;
+    const lead=Number.isFinite(setting) && setting>=.3 && setting<=1.5?setting:LANTERN_PET_LEAD;
+    const phases=b.world.options.stageConfig?.phase;
+    if(!phases?.length || !modules.context)return null;
+    if(b.lanternPhases!==phases){
+      b.lanternPhases=phases;
+      b.lanternWaves=new Map(phases.map((phase,index)=>[Number(phase),index+1]));
+    }
+    const monsters=b.world.sceneEntity?.getComponent(modules.context.CompBattleContext)?.pickupMonsters;
+    const prepare=row(modules.cfg.EmitterCfg,LANTERN_SHOT)?.prepare;
+    if(!monsters || typeof prepare!=='number' || !Number.isFinite(prepare) || prepare<0)return null;
+    const window=Math.max(.025,Math.min(.12,number(dt)||0));
+    let wave=Infinity, next=null;
+    for(const e of monsters){
+      const m=e.compMonster, life=e.compLife;
+      if(!m || !life || e.isValid===false || e.compDead || e.compWaitDead || e.compDestroy || !(number(life.current)>0) || controlled(e))continue;
+      const w=b.lanternWaves.get(Number(m.phase));
+      if(!w || w>wave)continue;
+      const recipe=e.compSkillAssistant?.allSkills?.get(LANTERN_SHOT);
+      if(!recipe && !String(m.config?.name || e.name || '').includes('提灯人') && !m.config?.skill?.includes?.(LANTERN_SHOT))continue;
+      if(w<wave){wave=w;next=null;}
+      if(!recipe?.executing)continue;
+      for(const context of recipe.skillContexts?.values?.() || []){
+        if(context.shareData?.skillEmitted)continue;
+        for(const command of context.activeSkillEntity?.compBehaviors?.behaviors || []){
+          if(command.skillContext!==context || command.isCancel || command.isFinish)continue;
+          for(const action of command.timeLine?.actions || []){
+            if(action.emitterId!==LANTERN_SHOT || action.isStart || action.isEnd || action.isCancel || b.lanternPetAttempts.has(action))continue;
+            if(!Number.isFinite(action.startTime) || !Number.isFinite(action.time) || action.time>=action.startTime)continue;
+            // The active-skill timeline starts the emitter after the chant;
+            // its prepare stage runs before both SELF_BUFF and createBullet.
+            const remaining=action.startTime-action.time+prepare;
+            if(remaining>lead+1e-7 || remaining<lead-window-1e-7)continue;
+            if(!next || remaining<next.remaining)next={action,wave:w,remaining};
+          }
+        }
+      }
+    }
+    return next;
+  }
+  function tryLanternPet(b,dt,time) {
+    const pending=b.lanternPetPending;
+    if(pending){
+      if(pending.energy.petEnergySkillCastCount>pending.before || time>pending.until){
+        b.lanternPetLast={...b.lanternPetLast,status:pending.energy.petEnergySkillCastCount>pending.before?'已释放':'未确认释放'};
+        b.lanternPetPending=null;
+        diagnostic('lantern-pet-result',b);
+      }
+      return false;
+    }
+    if(!lanternPetEnabled(b) || !(number(b.world.battleTime.timeScale)>0) || !modules.petButton || !modules.petEnergy)return false;
+    const ui=g.UIManager?.ins;
+    if(['dialog','popup'].some(key=>ui?.[key]?.children?.some(n=>valid(n) && n.active!==false && n.activeInHierarchy!==false)))return false;
+    const pet=b.world.getFightPet?.();
+    if(!pet || pet.isValid===false || pet.compDead || pet.compWaitDead || pet.compDestroy || controlled(pet) || pet.compPet?.config?.id!==GENGGUI)return false;
+    const assistant=pet.compSkillAssistant, energy=pet.getComponent?.(modules.petEnergy);
+    if(!energy || energy.active || energy.auto || !energy.checkCanUseEnergy?.())return false;
+    const recipe=assistant?.typeSkills?.get(modules.cfg.SkillType?.ENERGY)?.[0];
+    if(!recipe || recipe.cfg?.bookId!==340600 || recipe.executing || assistant.activeExecuting)return false;
+    if(![0,1,2,3,4].some(i=>assistant.allSkills?.has(WANXIANG+i)))return false;
+    const cooldown=recipe.preCond?.cond?.find(c=>typeof c.getCooldown==='function');
+    if(!cooldown || !Number.isFinite(recipe.cdTimer) || !Number.isFinite(recipe.cd) || cooldown.holdTime>0)return false;
+    const period=cooldown.getCooldown();
+    if(!Number.isFinite(period) || recipe.cd>0 && recipe.cdTimer<period)return false;
+    const shot=nextLanternShot(b,dt);
+    if(!shot)return false;
+    const usable=button=>button?.battleWorld===b.world && valid(button.node) && button.node.activeInHierarchy!==false &&
+      button.enabledInHierarchy!==false && button.btn_skill?.interactable!==false && button.btn_skill?.node?.activeInHierarchy!==false &&
+      typeof button.onSkillButtonClick==='function' && button.resolvePetEntity?.()===pet;
+    const button=usable(b.lanternPetButton)?b.lanternPetButton:ui?.root?.getComponentsInChildren?.(modules.petButton)?.find(usable);
+    if(!button || button.isInComboFlow?.())return false;
+    b.lanternPetButton=button;
+    b.lanternPetAttempts.add(shot.action);
+    const before=energy.petEnergySkillCastCount;
+    // Use the native button handler; it submits the usual player action and
+    // leaves the real release, cooldown, energy and UI callbacks to the game.
+    button.onSkillButtonClick();
+    const cast=energy.petEnergySkillCastCount>before;
+    b.lanternPetLast={wave:shot.wave,lead:Number(shot.remaining.toFixed(3)),status:cast?'已释放':energy.active?'已请求释放':'按钮未激活'};
+    if(!cast && energy.active)b.lanternPetPending={energy,before,until:time+.7};
+    diagnostic('lantern-pet-request',b);
+    return cast || !!energy.active;
+  }
+  function tick(b,dt) {
     if(destroyed || !config.enabled || !running(b))return;
     const time=now(b.world);
+    if(tryLanternPet(b,dt,time))return;
     // Control-chain casts have priority over the optional energy-consuming Shijue loop.
     for(const [id,s] of b.chains) {
       const setting=config.books[String(id)];
@@ -338,30 +441,38 @@ function createBattleAssistRuntime(g) {
         b.shijueDue+=interval;
       }else {b.shijueDue=null;b.shijuePeriod=0;}
       const book=row(modules.cfg.SkillBookCfg,SHIJUE);
-      const levels=modules.helper.getAllRequireSkillLevels(b.world);
+      const levels=modules.helper.getAllRequireSkillLevels(b.world,b.heroIndex);
       const level=levels.get(SHIJUE);
       if(!book || !(level>0) || !book.skill[level-1])return;
-      const skillId=modules.helper.getEvolutionSkillId(SHIJUE,level,b.world);
+      const skillId=modules.helper.getEvolutionSkillId(SHIJUE,level,b.world,b.heroIndex);
       const previousCount=b.shijueCount;
       if(cast(b,{bookId:SHIJUE,skillId,end:{x:100,y:0}}) && b.shijueCount===previousCount)
         recordShijue(b,time); // Fallback for clients without the success signal.
     }
   }
   function bind(world) {
-    if(bindings.has(world) || !acceptable(world))return;
-    const logic=world.systemManager.getSystem(modules.card.SystemCardLogic);
-    if(!logic || typeof logic.canUseSpecialCard!=='function')return;
-    const b={world,logic,chains:new Map(),sending:false,shijue:false,shijueCount:0,shijueLast:null,shijueFirst:null,shijueDue:null,shijuePeriod:0,original:logic.onTick,wrapper:null};
-    b.onSuccess=(...args)=>success(b,...args);
-    b.wrapper=function(dt){b.original.call(this,dt);try{tick(b);}catch(e){b.shijue=false;for(const s of b.chains.values())s.active=false;console.error('[对战辅助]',e);}};
-    logic.onTick=b.wrapper;
+    if(!acceptable(world))return;
+    const system=world.systemManager.getSystem(modules.card.SystemCardLogic);
+    // New clients keep the release state per hero and tick it from the outer system.
+    const perHero=Array.isArray(system?.cardLogics);
+    const heroIndex=perHero?(modules.helper.getLocalHeroIndex?.(world) ?? world.options.localHeroIndex ?? 0):undefined;
+    const logic=perHero?system.cardLogics.find(card=>card?.heroIndex===heroIndex):system;
+    const current=bindings.get(world);
+    if(current && current.system===system && current.logic===logic && current.heroIndex===heroIndex)return;
+    if(current)unbind(current);
+    if(typeof system?.onTick!=='function' || typeof logic?.canUseSpecialCard!=='function')return;
+    const b={world,system,logic,heroIndex,chains:new Map(),sending:false,shijue:false,shijueCount:0,shijueLast:null,shijueFirst:null,shijueDue:null,shijuePeriod:0,original:system.onTick,wrapper:null,lanternPetAttempts:new WeakSet()};
+    b.onSuccess=perHero?(sourceHero,...args)=>{if(sourceHero===heroIndex)success(b,...args);}
+      :(...args)=>success(b,...args);
+    b.wrapper=function(dt){b.original.call(this,dt);try{tick(b,dt);}catch(e){b.shijue=false;for(const s of b.chains.values())s.active=false;console.error('[对战辅助]',e);}};
+    system.onTick=b.wrapper;
     world.battleSignal.battleUseSkill.on(b.onSuccess,b);
     bindings.set(world,b);
     diagnostic('battle-bound',b);
   }
   function unbind(b) {
     diagnostic('battle-unbind',b);
-    if(b.logic.onTick===b.wrapper)b.logic.onTick=b.original;
+    if(b.system.onTick===b.wrapper)b.system.onTick=b.original;
     try{b.world.battleSignal.battleUseSkill.off(b.onSuccess,b);}catch(_){}
     b.chains.clear();b.shijue=false;bindings.delete(b.world);
   }
@@ -370,7 +481,7 @@ function createBattleAssistRuntime(g) {
     if(typeof createPveAssistOverlay==='function' && cc && modules) {
       if(!pveOverlay)pveOverlay=createPveAssistOverlay(g,cc,modules);
       const b=[...bindings.values()].find(b=>acceptable(b.world) && b.world.getFightHero && b.world.getFightHero());
-      pveOverlay.update(b,config,{running,now,blockedReason,toggleShijue,render:renderOverlay});return;
+      pveOverlay.update(b,config,{running,now,blockedReason,toggleShijue,allowLanternAssist,lanternPetEnabled,toggleLanternPet,render:renderOverlay});return;
     }
     const candidates=[...bindings.values()].filter(b=>acceptable(b.world));
     const b=candidates.find(b=>b.world.getFightHero && b.world.getFightHero());
@@ -478,7 +589,9 @@ function createBattleAssistRuntime(g) {
   }
   const api={
     async configure(value) {
+      const previousLantern=config.zhongkui?.lantern_auto_pet;
       config=value || {enabled:false,shijue:false,books:{}};
+      if(previousLantern!==config.zhongkui?.lantern_auto_pet)for(const b of bindings.values())b.lanternPetOverride=undefined;
       if(!config.enabled){syncSpeed([]);for(const b of [...bindings.values()])unbind(b);removePanel();if(pveOverlay){pveOverlay.destroy();pveOverlay=null;}if(timer!==null){clearInterval(timer);timer=null;}return;}
       await load();if(destroyed || !config.enabled)return;
       if(!cc)cc=await g.System.import('cc');
@@ -486,6 +599,12 @@ function createBattleAssistRuntime(g) {
       if(typeof createPveAssistOverlay==='function' && !modules.context) {
         const [context,subdue]=await Promise.all(['comp-battle-context.ts','ui-subdue-battle.ts'].map(n=>g.System.import('chunks:///_virtual/'+n)));
         modules.context=context;modules.subdue=subdue;
+      }
+      if(allowLanternAssist===true && config.zhongkui?.enabled && !modules.petButton){
+        try {
+          const [ui,pet]=await Promise.all(['pet-skill-button.ts','comp-hero.ts'].map(n=>g.System.import('chunks:///_virtual/'+n)));
+          modules.petButton=ui?.PetSkillButton;modules.petEnergy=pet?.CompSkillEnergy;
+        }catch(e){console.warn('[提灯减疗] 无法加载鬼仆按钮',e);}
       }
       for(const b of bindings.values()){
         if(!config.shijue)b.shijue=false;
@@ -501,10 +620,10 @@ function createBattleAssistRuntime(g) {
       const result=[];
       for(const b of bindings.values()) {
         if(!acceptable(b.world))continue;
-        const levels=modules.helper.getAllRequireSkillLevels(b.world);
+        const levels=modules.helper.getAllRequireSkillLevels(b.world,b.heroIndex);
         for(const id of supported) {
           const level=levels.get(id);if(!(level>0))continue;
-          const skill=modules.helper.getEvolutionSkillId(id,level,b.world),timing=metrics(id,skill,b.world);
+          const skill=modules.helper.getEvolutionSkillId(id,level,b.world,b.heroIndex),timing=metrics(id,skill,b);
           if(!timing)continue;
           const setting=config.books[String(id)] || {count:0},target=targetCount(setting,timing);
           const automatic=Math.min(timing.duration,timing.period/target);

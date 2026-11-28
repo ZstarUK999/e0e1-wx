@@ -194,7 +194,10 @@ class SeasonFeature:
         ready = self.state.installed and not self.state.closing
         _decision('poll', {'config': bloodmoon, 'installed': bool(self.state.installed), 'closing': self.state.closing, 'injected': self._injected, 'probing': self._probing, 'probe_due': time.monotonic() >= self._next_probe})
         self.panel.set_ready(ready)
+        voice = getattr(self, 'voice', None)
         if not ready or not bloodmoon.get('enabled'):
+            if voice is not None:
+                voice.poll(config)
             if not bloodmoon.get('enabled') and self._probing:
                 LOG.info('血月总开关关闭：停止战旗探测，保留子功能设置')
                 self.set_probing(False)
@@ -214,6 +217,10 @@ class SeasonFeature:
             return
         try:
             await self._ensure_injected()
+            if config_epoch != self._config_epoch or self.state.closing:
+                return
+            if voice is not None:
+                voice.poll(config)
             if self._lock.locked():
                 return
             async with self._lock:
@@ -229,6 +236,8 @@ class SeasonFeature:
                 self._next_probe = time.monotonic() + interval
                 await self.probe_once()
         except Exception as exc:
+            if voice is not None:
+                voice.reset()
             LOG.exception('血月轮询失败：%s', exc)
 
     async def _sync_marks(self, bloodmoon: dict) -> None:
@@ -387,7 +396,7 @@ class SeasonFeature:
                    'speed_up': dict(bloodmoon.get('speed_up') or {})}
         # Legacy display-only fields are not sent to the game loop.
         payload['attack'] = {k: payload['attack'][k] for k in
-            ('enabled','lead_ms','dynamic_lead','interval_ms','power_limit','max_battles','lowest_power_first')
+            ('enabled','mode','lead_ms','dynamic_lead','interval_ms','power_limit','max_battles','lowest_power_first')
             if k in payload['attack']}
         payload['speed_up'] = {k: payload['speed_up'][k] for k in
             ('enabled','interval_seconds','max_times') if k in payload['speed_up']}

@@ -55,7 +55,7 @@ def test_store_defaults_independent_and_only_configuration(app, tmp_path):
     s, _ = modules()
     store = s.PluginConfigStore(tmp_path / "plugins.json")
     state = store.snapshot()
-    assert set(state) == {"version", "daily", "player", "ui", "treasure", "damage", "desire", "bloodmoon", "battle_assist"}
+    assert set(state) == {"version", "daily", "player", "ui", "treasure", "damage", "desire", "bloodmoon", "battle_assist", "voice"}
     assert state["ui"]["delay_ms"] == 500
     assert state["treasure"] == {"enabled": False, "auto_dump": False, "overlay": False, "refresh_seconds": 30}
     assert state["damage"] == {"enabled": False, "auto_csv": True}
@@ -115,10 +115,10 @@ def test_invalid_saved_config_is_not_overwritten(app, tmp_path):
 
 def test_tree_navigation_and_truthful_unconnected_state(window):
     tree = window.tree
-    assert [tree.topLevelItem(i).text(0) for i in range(tree.topLevelItemCount())] == ["全局设置", "日常自动化", "PVE辅助", "血月战场", "血月数据透视", "战旗升级", "玩家信息透视", "摸金地图", "阴司透视", "拍卖助手", "PVP伤害分析", "三尸合成", "调试信息"]
+    assert [tree.topLevelItem(i).text(0) for i in range(tree.topLevelItemCount())] == ["全局设置", "日常自动化", "PVE辅助", "血月战场", "语音配置", "血月数据透视", "战旗升级", "玩家信息透视", "摸金地图", "阴司透视", "拍卖助手", "酆都拍卖", "PVP伤害分析", "三尸合成", "调试信息"]
     root = tree.topLevelItem(1)
     assert [root.child(i).text(0) for i in range(root.childCount())] == ["日常扫荡", "鬼仆", "阴墟墓葬", "定时斗法"]
-    assert set(window.pages) == {"global", "daily", "energy", "pet_hatch", "mines", "arena", "battle_assist", "control_chain", "zhongkui", "bloodmoon", "season_insight", "flag_upgrade", "player", "treasure", "legion", "auction", "damage", "desire", "debug"}
+    assert set(window.pages) == {"global", "daily", "energy", "pet_hatch", "mines", "arena", "battle_assist", "control_chain", "zhongkui", "bloodmoon", "voice", "season_insight", "flag_upgrade", "player", "treasure", "legion", "auction", "fengdu_auction", "damage", "desire", "debug"}
     assert "未接入" in window.connection_label.text()
     assert not window.game_connected
     # 血月页已接入：有开关，但游戏与插件未就绪时按钮一律不可用。

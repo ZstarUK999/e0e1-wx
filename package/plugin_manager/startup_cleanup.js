@@ -21,7 +21,7 @@ function dismissStartupPage(g) {
   // 主流程已核对的宣传、签到及特权弹窗；陌生页和战斗/引导交给用户。
   const allowed=/FirstFaceUI$/.test(id) || new Set(['SeasonFaceUI','SeasonStyxFaceUI','SeasonHonorRankLegionRoleListUI','SignDays','FirstCharge','PrivilegeGiftUI','PrivilegeGivingUI','NoticeUI','LimitPackUI']).has(id);
   if(param.loading || !screen || !screen.view)return {ready:false,pendingStartup:allowed,message:'等待开屏页加载：'+id};
-  if(!allowed || screen.battleWorld || screen.battleWorldOther)return {ready:false,message:'待手动关闭的开屏页面：'+id};
+  if(!allowed || screen.battleWorld || screen.battleWorldOther)return {ready:false,pendingStartup:false,message:'保留当前页面并结束开屏检查：'+id};
   const view=screen.view;
   const button=[view.btn_close,view.button_close,view.btn_Close,view.btnClose,screen.closeBtn].find(b=>
     b && b.node && b.node.isValid!==false && b.node.activeInHierarchy!==false &&

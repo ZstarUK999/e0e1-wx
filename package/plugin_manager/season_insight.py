@@ -5,6 +5,7 @@ import asyncio
 import csv
 import json
 import logging
+import math
 import os
 import tempfile
 import time
@@ -14,7 +15,7 @@ from package.daily_tasks.scheduler import BEIJING
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
-    QComboBox, QTabWidget, QTableWidget, QTableWidgetItem, QHeaderView, QAbstractItemView, QFileDialog)
+    QComboBox, QTabWidget, QTableWidget, QTableWidgetItem, QHeaderView, QAbstractItemView, QFileDialog, QStyledItemDelegate)
 
 from .legion import NumericItem
 from .power_format import format_power
@@ -53,6 +54,21 @@ def report_row(report, role_id):
         'energy':mine_info.get('energy'), 'other_energy':other_info.get('energy'),
         'power':mine.get('fightPower'), 'other_power':other.get('fightPower'),
         'battleId':report.get('battleId')}
+
+
+class _PowerDelegate(QStyledItemDelegate):
+    def displayText(self,value,locale):
+        return format_power(value)
+
+
+def _power_sort_value(value):
+    if isinstance(value,str):
+        try:value=int(value)
+        except ValueError:
+            try:value=float(value)
+            except ValueError:return None
+    if isinstance(value,(int,float)) and math.isfinite(value):return value
+    return None
 
 
 class SeasonInsightPanel(QWidget):
@@ -94,6 +110,8 @@ class SeasonInsightPanel(QWidget):
         self.tabs=QTabWidget();layout.addWidget(self.tabs,1)
         self.legions=self._table(LEGIONS,'阴司列表')
         self.roles=self._table(ROLES,'个人排名')
+        self.roles.setItemDelegateForColumn(
+            next(i for i,(key,_) in enumerate(ROLES) if key=='fightPower'),_PowerDelegate(self.roles))
         self.reports=self._table(REPORTS,'个人战报')
         self.refresh.clicked.connect(self.refresh_history)
         self.selector.activated.connect(self._select)
@@ -248,7 +266,11 @@ class SeasonInsightPanel(QWidget):
                 # Bulk member refreshes use Qt's native comparator. Avoid virtual
                 # Python __lt__ callbacks while Qt replaces and sorts these items.
                 item=QTableWidgetItem() if table is self.roles else NumericItem(text)
-                if table is self.roles and isinstance(value,(int,float)) and key not in ('fightPower',):
+                if table is self.roles and key=='fightPower':
+                    # Sort the unrounded power with Qt; the delegate adds display units.
+                    sort_value=_power_sort_value(value)
+                    item.setData(Qt.ItemDataRole.DisplayRole,'' if sort_value is None else sort_value)
+                elif table is self.roles and isinstance(value,(int,float)):
                     item.setData(Qt.ItemDataRole.DisplayRole,value)
                 elif table is self.roles:item.setText(text)
                 item.setData(Qt.ItemDataRole.UserRole,value)

@@ -523,15 +523,29 @@ function createDailyRuntime(g,h) {
     const resultOpen=()=>h.ui().findOpen(cfg.UINewPet) || h.ui().findOpen(cfg.Congrats);
     // inClaim is an animation/UI flag, not server state. A stale flag must not
     // prevent closing results after the server has already confirmed the claim.
-    const result=await h.observe([batch?defs.PetService.getBornPetAll:defs.PetService.getBornPet],
-      ()=>h.click(batch?page.btn_recive_all:item.btn_claim,{waitCompletion:false}),
-      ()=>completed()<before || resultOpen());
-    if(!batch || (result.items || []).length) {
-      await h.wait(resultOpen,'解封结果尚未显示');
-      await closeNewPets(cfg);
-      await h.dismissRewards(!!batch);
+    const mode=batch?'一键领取/getBornPetAll':'单槽领取/getBornPet';
+    const trace=message=>h.diagnostic?.('阴契领取 '+mode+'，槽位='+slot+'：'+message);
+    trace('准备点击，已完成数量='+before);
+    let confirmed=false;
+    try {
+      const result=await h.observe([batch?defs.PetService.getBornPetAll:defs.PetService.getBornPet],
+        ()=>h.click(batch?page.btn_recive_all:item.btn_claim,{waitCompletion:false}),
+        ()=>completed()<before || resultOpen());
+      confirmed=true;
+      trace('领取回执已确认，奖励条目='+((result.items || []).length));
+      if(!batch || (result.items || []).length) {
+        const screen=await h.wait(resultOpen,'解封结果尚未显示');
+        trace(screen===h.ui().findOpen(cfg.UINewPet)?'已显示鬼仆展示':'已显示通用奖励');
+        await closeNewPets(cfg);
+        await h.dismissRewards(!!batch);
+      }
+      await h.wait(()=>completed()<before,'解封领取后数量尚未同步，禁止重复领取');
+      trace('收尾完成，剩余已完成数量='+completed());
+    } catch(e) {
+      trace((confirmed?'领取已确认，收尾失败：':'领取尚未确认：')+String(e.message || e));
+      if(confirmed && e.status!=='uncertain')throw fail(String(e.message || e),'uncertain');
+      throw e;
     }
-    await h.wait(()=>completed()<before,'解封领取后数量尚未同步，禁止重复领取');
     return {confirmed:true};
   }
   async function fodderPets() {

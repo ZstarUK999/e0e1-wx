@@ -27,11 +27,12 @@ const world={options:{battleData:{type:11},stageConfig:{phase:[7110201,7110202,7
 const ui={system:host,root:{getComponentsInChildren:()=>views},camera:{camera:{screenToWorld(out,p){Object.assign(out,p);}}}};
 const native=new NativeUI(world);views=[native];
 const g={UIManager:{ins:ui}};
-const mods={context:{CompBattleContext:class{}},subdue:{UISubdueBattle:NativeUI},cfg:{SkillBookCfg:{getById:id=>({name:'测试天书'})}}};
+const mods={context:{CompBattleContext:class{}},subdue:{UISubdueBattle:NativeUI},cfg:{SkillCastCondType:{TARGET:1},SkillBookCfg:{getById:id=>({name:'测试天书'})}}};
 const ctx={Date:{now:()=>now}};vm.createContext(ctx);vm.runInContext(source+';this.factory=createPveAssistOverlay',ctx);
 const api=ctx.factory(g,cc,mods),b={world,chains:new Map(),shijue:false};
 let config={enabled:true,shijue:true,zhongkui:{enabled:true,show_monsters:true,monster_count:5,unlock_speed:true}};
-const helpers={now:()=>0,running:()=>true,blockedReason:()=>''};
+let lanternPet=false;
+const helpers={now:()=>0,running:()=>true,blockedReason:()=>'',allowLanternAssist:true,lanternPetEnabled:()=>lanternPet,toggleLanternPet:(_b,on)=>{lanternPet=on;}};
 function update(){api.update(b,config,helpers);}
 function find(name){function walk(n){if(n.name===name && n.isValid)return n;for(const c of n.children){const r=walk(c);if(r)return r;}}return walk(host);}
 function click(name){const n=find(name);assert(n && n.active,name);n.handlers.start({});n.handlers.end({});}
@@ -41,6 +42,11 @@ update();assert(native.speedUpNode.active,'native icon must be visible before 15
 assert.equal(world.battleTime.timeScale,1,'unlock must not auto-switch speed');
 assert.equal(api.snapshot().monsters.length,5);assert(api.snapshot().monsters.every(m=>m.wave===2));
 click('pve.tab.zhongkui');
+assert.match(find('pve.lantern.auto').children[0].Label.string,/关/);
+click('pve.lantern.auto');assert(lanternPet);assert.match(find('pve.lantern.auto').children[0].Label.string,/开/);
+click('pve.lantern.auto');assert(!lanternPet);
+helpers.allowLanternAssist=false;update();assert(!find('pve.lantern.auto').active);
+assert(find('pve.speed').active);helpers.allowLanternAssist=true;update();
 const paints=paintCount,activations=activationCount;
 update();assert.equal(activationCount,activations,'stable refresh must not disable/re-enable Cocos nodes');
 assert(paintCount-paints<=5,'only visible arrow geometry needs repainting');
@@ -80,5 +86,50 @@ config={...config,zhongkui:{...config.zhongkui,show_monsters:false}};update();
 assert(api.snapshot().monsters.length,'GUI scanning remains independent of in-game marker visibility');
 assert.equal(api.snapshot().nodeCount,0);
 g.__e0e1GameOverlaysEnabled=true;update();assert(find('pve.panel'));
+// Lanterns are independent of the lowest-wave HP list and its count limit.
+function lantern(id,phase,{elapsed=0,cd=14,target=true,tags={},executing=false}={}){
+  const e=monster(id,phase);e.compMonster.config={name:'精英·提灯人',skill:[10006]};e.compBuffTags=tags;
+  const recipe={cdTimer:elapsed,preCond:{cond:[{getCooldown:()=>cd}]},getActiveSkillCfg:()=>({castType:1}),
+    executing,skillContexts:new Map([[1,{shareData:{skillEmitted:false}}]])};
+  e.compSkillAssistant={allSkills:new Map([[10006,recipe]]),activeExecuting:executing,getTakeAim(context,active){
+    assert.equal(context.shareData.source,e);assert.equal(active.castType,1);return target?{isValid:true}:null;
+  }};
+  return {e,recipe};
+}
+world.options.stageConfig.phase=[7110206,7110204,7110202];
+config={...config,zhongkui:{...config.zhongkui,show_monsters:true,monster_count:1}};
+const l1=lantern(34,5,{elapsed:14,cd:14,target:false}),l2=lantern(31,3,{elapsed:11.5,cd:14});
+const l3=lantern(30,1,{executing:true}),frozen=lantern(28,5,{tags:{isFrozen:true}}),stunned=lantern(27,3,{tags:{isStun:true}}),weak=lantern(26,1,{tags:{isWeak:true}});
+const deadLantern=lantern(25,5);deadLantern.e.compDead={};
+context.pickupMonsters=[l3.e,stunned.e,l2.e,weak.e,l1.e,deadLantern.e,frozen.e];update();click('pve.list.lanterns');
+const label=name=>find(name).children[0].Label.string;
+assert.deepEqual(Array.from(api.snapshot().lanterns,x=>x.wave),[1,2,3]);
+assert.match(label('pve.monster.0'),/第1波\n50%  100\/200 · 冷却完毕 · 等待目标/);
+assert.doesNotMatch(label('pve.monster.0'),/！/);
+assert.match(label('pve.monster.1'),/第2波[\s\S]*出手 2\.5秒/);
+assert.match(label('pve.monster.2'),/！.*第3波[\s\S]*蓄力中/);
+assert.equal(label('pve.arrow.3'),'3！');
+world.battleTime.timeScale=3;update();
+assert.match(label('pve.monster.1'),/！.*第2波[\s\S]*出手 0\.8秒/,'warning uses playable seconds at 3x');
+assert.equal(l2.recipe.cdTimer,11.5,'overlay must never advance a skill clock');
+l3.recipe.skillContexts.get(1).shareData.skillEmitted=true;update();
+assert.match(label('pve.monster.2'),/施放中/);assert.doesNotMatch(label('pve.monster.2'),/！/);
+l2.e.compBuffTags.isStun=true;update();assert.deepEqual(Array.from(api.snapshot().lanterns,x=>x.wave),[1,3]);
+world.battleTime.timeScale=1;
+context.pickupMonsters=Array.from({length:20},(_,i)=>lantern(100+i,[5,3,1][i%3]).e);update();
+assert.equal(api.snapshot().lanterns.length,20);assert(find('pve.next').active);click('pve.next');
+assert.match(label('pve.monster.0'),/第2波/);
+click('pve.list.monsters');assert.match(label('pve.monsters.title'),/最低存活波次/);
+config={...config,zhongkui:{...config.zhongkui,show_monsters:false}};update();
+assert.match(label('pve.monsters.title'),/未受控提灯/);
+assert(!find('pve.list.monsters').active);
+// The release capability gates the preview model as well as its controls.
+helpers.allowLanternAssist=false;
+for(const e of context.pickupMonsters)Object.defineProperty(e,'compSkillAssistant',{get(){throw Error('release must not read a lantern countdown');}});
+update();assert.equal(api.snapshot().lanterns.length,0);
+assert(!find('pve.monsters.title').active,'no replacement list when ordinary monsters are disabled');
+config={...config,zhongkui:{...config.zhongkui,show_monsters:true}};update();
+assert.match(label('pve.monsters.title'),/最低存活波次/);assert(find('pve.speed').active);
+assert(!find('pve.list.lanterns').active);assert(!find('pve.lantern.auto').active);
 world.options.battleData.type=26;update();assert(!find('pve.panel'));assert.equal(NativeUI.prototype.isSpeedUpVisible,original);
 api.destroy();console.log('PASS PvE-only ball/menu/animation, native 3x unlock/restore, lowest-wave selection, HP, projected outlined arrows, death 2s retention, count, cleanup; no network/game actions');

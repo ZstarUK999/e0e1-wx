@@ -167,7 +167,6 @@ function e0e1ClearLabels() {
 function e0e1Update() {
   var game = e0e1ResolveGameWindow();
   if (!game) return;
-  if (!e0e1FindClasses(game)) return;
 
   var ui = e0e1FindMapUi();
   var root = ui && ui.view && ui.view.node_room_root;
@@ -175,6 +174,7 @@ function e0e1Update() {
     if (Object.keys(E0E1_LABEL_NODES).length) e0e1ClearLabels();
     return;
   }
+  if (!e0e1FindClasses(game)) return;
 
   var alive = {};
   var children = root.children || [];
@@ -225,7 +225,6 @@ function e0e1Tick() {
 function e0e1Start() {
   var game = e0e1ResolveGameWindow();
   if (!game) return "未找到 gameContext";
-  if (!e0e1FindClasses(game)) return "没拿到 Node/Label 类（游戏还没加载完）";
   if (E0E1_TIMER) return "已在运行";
   E0E1_TIMER = game.setInterval(e0e1Tick, 300);
   e0e1Tick();

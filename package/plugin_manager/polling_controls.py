@@ -2,7 +2,7 @@
 from PySide6.QtCore import QSignalBlocker
 from PySide6.QtWidgets import QCheckBox
 
-DEFAULTS = dict(legion_poll=False, auction_poll=False, desire_poll=False,
+DEFAULTS = dict(legion_poll=False, auction_poll=False, fengdu_auction_poll=False, desire_poll=False,
                 memory_poll=False, blank_recovery=True, automation_overlay=False, legion_scan_enabled=False)
 
 
@@ -30,6 +30,7 @@ def install_switches(pages, store):
     for page, key, label in (
         ('legion', 'legion_poll', '自动读取当前阴司（关闭后仍可手动查询）'),
         ('auction', 'auction_poll', '启用拍卖助手与自动读取（关闭即停止购买）'),
+        ('fengdu_auction', 'fengdu_auction_poll', '启用酆都拍卖与自动读取（关闭即停止购买）'),
         ('desire', 'desire_poll', '自动读取三尸库存（关闭后仍可手动操作）'),
         ('debug', 'memory_poll', '定期采集运行内存诊断（每5分钟）'),
         ('global', 'blank_recovery', '检测持续白屏／黑屏或无响应并自动重开（仅微信）'),

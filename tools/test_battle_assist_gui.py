@@ -148,12 +148,16 @@ def test_default_timing_matches_game_config():
 
 def test_zhongkui_defaults_validation_and_gui_persistence(tmp_path):
     defaults=default_battle_assist()
-    assert defaults['zhongkui']=={'enabled':False,'show_monsters':True,'monster_count':5,'unlock_speed':True}
+    assert defaults['zhongkui']=={'enabled':False,'show_monsters':True,'monster_count':5,'unlock_speed':True,'lantern_auto_pet':False,'lantern_pet_lead':0.5}
     old=default_battle_assist();old.pop('zhongkui')
     assert validate_battle_assist(old)['zhongkui']==defaults['zhongkui']
     for bad in [0,21,True,'5']:
         data=default_battle_assist();data['zhongkui']['monster_count']=bad
         with pytest.raises(ValueError):validate_battle_assist(data)
+    for bad in [0.29,1.51,True,'0.5',float('nan')]:
+        data=default_battle_assist();data['zhongkui']['lantern_pet_lead']=bad
+        with pytest.raises(ValueError):validate_battle_assist(data)
+    from PySide6.QtWidgets import QDoubleSpinBox
     app=QApplication.instance() or QApplication([])
     store=PluginConfigStore(tmp_path/'zk.json');window=PluginWindow(store)
     assert window.items['zhongkui'].text(0)=='钟馗伏魔'
@@ -161,10 +165,13 @@ def test_zhongkui_defaults_validation_and_gui_persistence(tmp_path):
     panel=window.pages['zhongkui']
     panel.findChild(QCheckBox,'zhongkui.enabled').setChecked(True)
     panel.findChild(QSpinBox,'zhongkui.monster_count').setValue(7)
+    panel.findChild(QCheckBox,'zhongkui.lantern_auto_pet').setChecked(True)
+    panel.findChild(QDoubleSpinBox,'zhongkui.lantern_pet_lead').setValue(0.75)
     # Saving the old control-chain page must preserve the new module settings.
     window.pages['control_chain'].findChild(QSpinBox,'battle_assist.110300.count').setValue(4)
     saved=PluginConfigStore(store.path).snapshot()['battle_assist']['zhongkui']
     assert saved['enabled'] and saved['monster_count']==7 and saved['unlock_speed']
+    assert saved['lantern_auto_pet'] and saved['lantern_pet_lead']==0.75
     window.deleteLater();app.processEvents()
 
 
@@ -185,3 +192,20 @@ def test_zhongkui_gui_live_monsters_and_stale_snapshot(tmp_path):
     panel.set_monster_status(None)
     assert table.rowCount()==0 and '等待' in status.text()
     window.deleteLater();app.processEvents()
+
+
+def test_release_zhongkui_hides_auto_pet_without_hiding_base_controls(tmp_path, monkeypatch):
+    from package.plugin_manager import build_info
+    from package.plugin_manager.battle_assist import create_zhongkui_panel
+    from PySide6.QtWidgets import QDoubleSpinBox
+    monkeypatch.setattr(build_info,'_CACHED',build_info.BuildInfo('release','1.0',''))
+    app=QApplication.instance() or QApplication([])
+    store=PluginConfigStore(tmp_path/'release.json')
+    data=default_battle_assist();data['zhongkui']['lantern_auto_pet']=True
+    store.set_battle_assist(data)
+    panel=create_zhongkui_panel(store)
+    assert panel.findChild(QCheckBox,'zhongkui.lantern_auto_pet') is None
+    assert panel.findChild(QDoubleSpinBox,'zhongkui.lantern_pet_lead') is None
+    panel.findChild(QSpinBox,'zhongkui.monster_count').setValue(7)
+    assert store.snapshot()['battle_assist']['zhongkui']['monster_count']==7
+    panel.deleteLater();app.processEvents()

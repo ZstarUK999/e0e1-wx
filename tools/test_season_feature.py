@@ -1,5 +1,6 @@
 """血月战场功能的测试：假 transport + 真面板，不连接微信与 CDP。"""
 import asyncio
+import json
 import os
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -166,9 +167,48 @@ def test_power_limit_supports_real_game_scale_and_integer_roundtrip(app, tmp_pat
     value = 12345678901
     feature.store.set_bloodmoon({'attack': {'power_limit': value}})
     feature.panel.sync(feature.store.snapshot())
-    assert feature.panel.attack_limit.value() == value
+    assert feature.panel.attack_limit.value() == value / 10000
     assert feature.panel._attack_patch()['attack']['power_limit'] == value
     assert type(feature.panel._attack_patch()['attack']['power_limit']) is int
+
+
+def test_attack_limit_wan_input_and_legacy_battle_cap_retired(app,tmp_path):
+    feature=build(FakeTransport(),tmp_path)
+    feature.panel.attack_limit.setValue(1650.5)
+    patch=feature.panel._attack_patch()
+    assert patch['attack']['power_limit']==16505000
+    assert patch['attack']['max_battles']==0
+    feature.store.set_bloodmoon(dict(attack=dict(power_limit=16500000,max_battles=3)))
+    assert feature.panel.attack_limit.value()==1650
+    assert feature.store.snapshot()['bloodmoon']['attack']['max_battles']==0
+    assert not hasattr(feature.panel,'attack_max')
+
+
+def test_bloodmoon_master_preserves_explicitly_disabled_voice(app,tmp_path):
+    feature=build(FakeTransport(),tmp_path)
+    feature.store.set_bloodmoon({'enabled':True,'voice_assist':{'enabled':True}})
+    feature.panel.sub_switches['voice_assist'].setChecked(False)
+    for on in (False,True,False,True):
+        feature.panel.enabled.setChecked(on)
+        assert feature.store.snapshot()['bloodmoon']['voice_assist']['enabled'] is False
+        assert not feature.panel.sub_switches['voice_assist'].isChecked()
+
+
+def test_season_poll_starts_voice_after_injection_and_propagates_disabled_state(app,tmp_path):
+    feature=build(FakeTransport(),tmp_path);calls=[]
+    class Voice:
+        def poll(self,config):
+            calls.append((feature._injected,config['bloodmoon']['enabled']))
+        def reset(self):calls.append('reset')
+    feature.voice=Voice();feature._schedule_power_query=lambda:None
+    feature.store.set_bloodmoon({'enabled':True,'voice_assist':{'enabled':True}})
+    async def scenario():
+        await feature.poll(feature.store.snapshot())
+        assert calls[-1]==(True,True)
+        feature.store.set_bloodmoon({'enabled':False})
+        await feature.poll(feature.store.snapshot())
+        assert calls[-1][1] is False
+    asyncio.run(scenario())
 
 
 def test_member_summary_honours_top_members_setting(app, tmp_path):
@@ -237,7 +277,8 @@ def test_new_config_defaults_to_fifteen_speedups(app, tmp_path):
     feature = build(FakeTransport(), tmp_path)
     assert feature.store.snapshot()['bloodmoon']['speed_up']['max_times'] == 15
     assert feature.panel.speed_times.value() == 15
-    assert feature.panel.attack_max.value() == 20
+    assert not hasattr(feature.panel,'attack_max')
+    assert feature.store.snapshot()['bloodmoon']['attack']['max_battles'] == 0
     assert feature.panel.speed_interval.value() == 0
     feature.panel.speed_interval.setValue(7)
     feature.store.set_bloodmoon(feature.panel._speed_patch())
@@ -328,7 +369,7 @@ def test_speed_interval_rejects_invalid_numeric_values(app, tmp_path, invalid):
 
 def test_shared_attack_lead_config_saves_and_restores(app, tmp_path):
     feature = build(FakeTransport(), tmp_path)
-    assert feature.panel.attack_lead.value() == 400
+    assert feature.panel.attack_lead.value() == 200
     feature.panel.attack_lead.setValue(750)
     feature.store.set_bloodmoon(feature.panel._attack_patch())
     restored = PluginConfigStore(feature.store.path)
@@ -611,3 +652,43 @@ def test_player_power_inflight_stop_reset_and_failure_are_isolated(app, tmp_path
         assert not feature._power_cache
         assert not feature._probing
     asyncio.run(run())
+
+
+def test_event_attack_mode_defaults_persists_and_disables_predictive_controls(app, tmp_path):
+    feature = build(FakeTransport(), tmp_path)
+    panel = feature.panel
+    assert feature.store.snapshot()['bloodmoon']['attack']['mode'] == 'event'
+    assert panel.attack_mode.currentData() == 'event'
+    assert not panel.attack_lead.isEnabled()
+    assert not panel.attack_dynamic_lead.isEnabled()
+    assert not panel.attack_interval.isEnabled()
+    assert panel._attack_patch()['attack']['mode'] == 'event'
+
+    panel.attack_mode.setCurrentIndex(panel.attack_mode.findData('predictive'))
+    assert panel.attack_lead.isEnabled()
+    assert PluginConfigStore(feature.store.path).snapshot()['bloodmoon']['attack']['mode'] == 'predictive'
+
+    legacy = feature.store.snapshot()
+    del legacy['bloodmoon']['attack']['mode']
+    feature.store.path.write_text(json.dumps(legacy), encoding='utf-8')
+    restored = PluginConfigStore(feature.store.path)
+    assert restored.snapshot()['bloodmoon']['attack']['mode'] == 'event'
+    assert BloodmoonPanel(restored).attack_mode.currentData() == 'event'
+
+
+@pytest.mark.parametrize('mode', ['invalid', '', None, 1, True, [], {}])
+def test_event_attack_mode_rejects_invalid_values(app, tmp_path, mode):
+    feature = build(FakeTransport(), tmp_path)
+    with pytest.raises(ValueError, match='attack.mode'):
+        feature.store.set_bloodmoon({'attack': {'mode': mode}})
+
+
+def test_event_attack_mode_sent_to_game_configuration(app, tmp_path):
+    transport = FakeTransport()
+    feature = build(transport, tmp_path)
+    settings = feature.store.snapshot()['bloodmoon']
+    settings['enabled'] = True
+    settings['attack'].update(enabled=True, mode='event')
+    asyncio.run(feature._sync_automation(settings))
+    calls = [call[1] for call in transport.calls if isinstance(call, tuple) and call[0] == 'automationConfigure']
+    assert calls and calls[-1]['attack']['mode'] == 'event'

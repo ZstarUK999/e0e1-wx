@@ -1,6 +1,6 @@
 const assert=require('node:assert/strict');
 const fs=require('node:fs'),vm=require('node:vm'),path=require('node:path');
-const source=(process.env.BATTLE_ASSIST_CASE==='pve-integration'?fs.readFileSync(path.join(__dirname,'../package/plugin_manager/pve_assist_overlay.js'),'utf8')+'\n':'')+fs.readFileSync(process.env.BATTLE_ASSIST_SOURCE || path.join(__dirname,'../package/plugin_manager/battle_assist_runtime.js'),'utf8');
+const source=(['pve-integration','per-hero','lantern-pet','lantern-pet-release'].includes(process.env.BATTLE_ASSIST_CASE)?fs.readFileSync(path.join(__dirname,'../package/plugin_manager/pve_assist_overlay.js'),'utf8')+'\n':'')+fs.readFileSync(process.env.BATTLE_ASSIST_SOURCE || path.join(__dirname,'../package/plugin_manager/battle_assist_runtime.js'),'utf8');
 class Signal {
   constructor(){this.listeners=[];}
   on(f,c){this.listeners.push([f,c]);}
@@ -8,7 +8,7 @@ class Signal {
   emit(...args){for(const [f,c] of [...this.listeners])f.apply(c,args);}
   dispatch(...args){this.emit(...args);}
 }
-async function setup({cd=0,period=20,positionless=false,overlay=false,awakened=false,fixtureCase=null,fixture=null}={}) {
+async function setup({cd=0,period=20,positionless=false,overlay=false,awakened=false,fixtureCase=null,fixture=null,lanternTest=false,perHero=false}={}) {
   let energy=true,interval=null,worlds=[],casts=[],countdowns=[],spawned=[],diagnostics=[];
   const id=fixtureCase?fixtureCase.book:positionless?111200:110300;
   const rootSkill=fixtureCase?fixtureCase.root:awakened?111220:id;
@@ -45,39 +45,128 @@ async function setup({cd=0,period=20,positionless=false,overlay=false,awakened=f
   const logic={checkSpecialCardEnergy:()=>energy,specialCardList:[{cardId:id,cd:0},{cardId:111100,cd:0}],useSpecialCardNum:0,
     onTick(dt){for(const c of this.specialCardList)c.cd=Math.max(0,c.cd-dt);},
     canUseSpecialCard(k){return energy && this.specialCardList.find(c=>c.cardId===k).cd<=0;}};
-  const world={options:{battleData:{id:'test',type:1}},battleState:{curState:1},battleTime:{battleTime:0,isSkipping:false},
-    systemManager:{getSystem:()=>logic},battleSignal:{useSkill:new Signal(),battleUseSkill:new Signal(),playerAutoUseCard:new Signal()},getFightHero:()=>({})};
+  const localHeroIndex=perHero?1:undefined;
+  const otherLogic={...logic,heroIndex:0,specialCardList:logic.specialCardList.map(card=>({...card}))};
+  if(perHero)logic.heroIndex=localHeroIndex;
+  const system=perHero?{cardLogics:[otherLogic,logic],onTick(dt){for(const l of this.cardLogics)l.onTick(dt);}}:logic;
+  const nativeTick=system.onTick;
+  const world={options:{battleData:{id:'test',type:perHero?27:lanternTest?10:1},localHeroIndex},battleState:{curState:1},battleTime:{battleTime:0,isSkipping:false,timeScale:1},
+    systemManager:{getSystem:()=>system},battleSignal:{useSkill:new Signal(),battleUseSkill:new Signal(),playerAutoUseCard:new Signal()},getFightHero:()=>({})};
   // Battle work and card UI are independent subscribers in the real client.
-  world.battleSignal.battleUseSkill.on((skill,start,end)=>spawned.push({skill,end}));
-  world.battleSignal.playerAutoUseCard.on((book,uid,end)=>countdowns.push({book,uid,end}));
-  world.battleSignal.useSkill.on((skill,start,end,manual,key)=>{
-    if(!logic.canUseSpecialCard(key))return;
-    logic.specialCardList.find(c=>c.cardId===key).cd=cd;logic.useSpecialCardNum++;
-    casts.push({key,skill,start,time:world.battleTime.battleTime,end,manual});
-    world.battleSignal.battleUseSkill.emit(skill,start,end,manual,key);
+  const skillArgs=(...args)=>perHero?args.slice(1):args;
+  world.battleSignal.battleUseSkill.on((...args)=>{const [skill,,end]=skillArgs(...args);spawned.push({skill,end});});
+  world.battleSignal.playerAutoUseCard.on((...args)=>{
+    const [book,uid,end]=skillArgs(...args);
+    countdowns.push(perHero?{heroIndex:args[0],book,uid,end}:{book,uid,end});
+  });
+  world.battleSignal.useSkill.on((...args)=>{
+    const [skill,start,end,manual,key]=skillArgs(...args),heroIndex=perHero?args[0]:undefined;
+    const target=perHero?system.cardLogics.find(card=>card.heroIndex===heroIndex):logic;
+    if(!target || !target.canUseSpecialCard(key))return;
+    target.specialCardList.find(c=>c.cardId===key).cd=cd;target.useSpecialCardNum++;
+    casts.push({key,skill,start,time:world.battleTime.battleTime,end,manual,...(perHero?{heroIndex}:{})});
+    world.battleSignal.battleUseSkill.emit(...args);
   });
   worlds=[world];
   const helper={isFrameSyncType:k=>k===99,isServerResultPvpType:k=>k===98,
+    getLocalHeroIndex:w=>w.options.localHeroIndex,
     battleSkillViewIndicatorFixBattlePos:p=>p,getAllRequireSkillLevels:()=>new Map([[111100,1],[id,fixtureCase?fixtureCase.level:awakened?8:1]]),
     getEvolutionSkillId:k=>fixtureCase && k===id?rootSkill:k===111100?111108:rootSkill};
   const modules={'battle-manager.ts':{BattleManager:{ins:{getBattles:()=>worlds}}},'system-card-logic.ts':{SystemCardLogic:class {}},
     'configs.ts':cfg,'battle-helper.ts':{battleHelper:helper},'types-battle.ts':{BattleState:{Running:1}},'vector2.ts':{Vector2:class {constructor(x,y){this.x=x;this.y=y;}}},
     'battle-const.ts':{BattleConst:{HERO_INIT_POS:{clone:()=>({x:0,y:168})}}}};
+  if(lanternTest || perHero){modules['comp-battle-context.ts']={CompBattleContext:class{}};modules['ui-subdue-battle.ts']={};}
   const g={console:{info:(tag,value)=>diagnostics.push({tag,...JSON.parse(value)})},System:{import:async name=>name==='cc'?cc:modules[name.split('/').pop()]},UIManager:{ins:{system:host}}};
   let clock=0;
   const ctx={console,Date:{now:()=>clock},setInterval:f=>(interval=f,1),clearInterval:()=>{interval=null;}};
   vm.createContext(ctx);vm.runInContext(source+'\nthis.create=createBattleAssistRuntime;',ctx);
-  const api=ctx.create(g),config={enabled:true,shijue:overlay,books:{[id]:{enabled:true,count:5}}};
+  const api=ctx.create(g,process.env.BATTLE_ASSIST_CASE!=='lantern-pet-release'),config={enabled:true,shijue:overlay,books:{[id]:{enabled:true,count:5}}};
   await api.configure(config);
   const resources=api.resourceStatus();
   assert.equal(typeof resources.worlds,'number');
   assert.equal(typeof resources.speedWorlds,'number');
-  return {api,config,id,logic,world,casts,host,countdowns,spawned,diagnostics,
-    manual(){world.battleSignal.useSkill.emit(rootSkill,{x:0,y:0},{x:432,y:10},true,id);},
-    tick(t){const dt=t-world.battleTime.battleTime;world.battleTime.battleTime=t;logic.onTick(dt);},
+  return {api,config,id,logic,world,casts,host,countdowns,spawned,diagnostics,g,cfg,modules,system,nativeTick,
+    manual(hero=localHeroIndex){const args=[rootSkill,{x:0,y:0},{x:432,y:10},true,id];world.battleSignal.useSkill.emit(...(perHero?[hero,...args,0]:args));},
+    tick(t){const dt=t-world.battleTime.battleTime;world.battleTime.battleTime=t;system.onTick(dt);},
     clock(t){clock=t;},discover(){interval && interval();},energy(v){energy=v;},clearWorlds(){worlds=[];}};
 }
 (async()=>{
+  if(process.env.BATTLE_ASSIST_CASE==='per-hero') {
+    const f=await setup({perHero:true});
+    assert.equal(f.api.resourceStatus().worlds,1);
+    assert.ok(f.api.pveStatus().visibleNodeCount>0,'新版卡牌系统仍挂载悬浮窗');
+    f.manual(0);
+    assert.equal(f.api.snapshot()[0].chains.length,0,'不接管另一角色的卡牌');
+    f.manual();
+    const [chain]=f.api.snapshot()[0].chains;
+    assert.equal(chain.count,1);
+    f.tick(chain.due);
+    assert.equal(f.api.snapshot()[0].chains[0].count,2);
+    assert.equal(f.casts.at(-1).heroIndex,1);
+    assert.equal(f.casts.at(-1).manual,false);
+    assert.equal(f.countdowns.length,1);
+    const {heroIndex,book,uid,end}=f.countdowns[0];
+    assert.deepEqual({heroIndex,book,uid,x:end.x,y:end.y},{heroIndex:1,book:f.id,uid:0,x:432,y:10});
+    f.clearWorlds();f.discover();
+    assert.equal(f.api.pveStatus().nodeCount,0);
+    assert.equal(f.system.onTick,f.nativeTick);
+    f.api.destroy();
+    console.log('PASS per-hero card binding, overlay, local casts, countdown and cleanup');return;
+  }
+  if(['lantern-pet','lantern-pet-release'].includes(process.env.BATTLE_ASSIST_CASE)) {
+    const f=await setup({lanternTest:true});
+    const {world,modules,cfg,g}=f;
+    const context={pickupMonsters:[]};world.sceneEntity={getComponent:()=>context};
+    world.options.stageConfig={phase:[111,99]}; // configured order, not numeric ID
+    class PetSkillButton{}; class CompSkillEnergy{};
+    modules['pet-skill-button.ts']={PetSkillButton};modules['comp-hero.ts']={CompSkillEnergy};
+    cfg.SkillType={ENERGY:5};cfg.EmitterCfg={getById:id=>id===10006?{prepare:.2}:null};
+    let energyReady=true,presses=0;
+    const energy={active:false,auto:false,petEnergySkillCastCount:0,checkCanUseEnergy:()=>energyReady};
+    const petSkill={cfg:{bookId:340600},cd:10,cdTimer:10,preCond:{cond:[{getCooldown:()=>10}]}};
+    const passive=new Map([[341504,{}]]);
+    const pet={compPet:{config:{id:407}},compSkillAssistant:{typeSkills:new Map([[5,[petSkill]]]),allSkills:passive},getComponent:()=>energy};
+    world.getFightPet=()=>pet;
+    const button={node:{isValid:true,activeInHierarchy:true},battleWorld:world,resolvePetEntity:()=>pet,isInComboFlow:()=>false,
+      onSkillButtonClick(){presses++;energy.active=true;}};
+    g.UIManager.ins.root={getComponentsInChildren:Type=>Type===PetSkillButton?[button]:[]};
+    function lantern(phase,elapsed,executing=true){
+      const action={emitterId:10006,startTime:2,time:elapsed,isStart:false};
+      const context={shareData:{skillEmitted:false},activeSkillEntity:{compBehaviors:{behaviors:[]}}};
+      context.activeSkillEntity.compBehaviors.behaviors.push({skillContext:context,timeLine:{actions:[action]}});
+      const recipe={executing,skillContexts:new Map([[1,context]])};
+      return {e:{compMonster:{phase,config:{skill:[10006],name:'精英·提灯人'}},compLife:{current:100},
+        compSkillAssistant:{allSkills:new Map([[10006,recipe]])}},recipe,action,context};
+    }
+    const higher=lantern(99,1.7),lower=lantern(111,1.7,false);
+    context.pickupMonsters=[higher.e,lower.e];
+    const enable=(on,lead=.5)=>f.api.configure({...f.config,zhongkui:{enabled:true,lantern_auto_pet:on,lantern_pet_lead:lead}});
+    if(process.env.BATTLE_ASSIST_CASE==='lantern-pet-release'){
+      lower.e.compBuffTags={isStun:true};
+      const gameImport=g.System.import;
+      g.System.import=async name=>{
+        assert(!name.endsWith('pet-skill-button.ts'),'release must not load the auto release feature');
+        return await gameImport(name);
+      };
+      await enable(true);f.tick(.05);assert.equal(presses,0,'saved development settings cannot activate release build');
+      f.api.destroy();console.log('PASS release build ignores enabled auto-pet settings');return;
+    }
+    await enable(false);f.tick(.05);assert.equal(presses,0);
+    await enable(true);f.tick(.1);assert.equal(presses,0,'must wait for the lowest uncontrolled wave');
+    lower.e.compBuffTags={isStun:true};higher.action.time=1.6;f.tick(.15);assert.equal(presses,0,'.6 seconds until emission is too early');
+    higher.action.time=1.7;energyReady=false;f.tick(.2);assert.equal(presses,0,'insufficient energy');energyReady=true;
+    passive.clear();f.tick(.25);assert.equal(presses,0,'no Wanxiang anti-heal');passive.set(341504,{});
+    petSkill.cdTimer=9.9;f.tick(.3);assert.equal(presses,0,'native CD');petSkill.cdTimer=10;
+    higher.context.shareData.skillEmitted=true;f.tick(.35);assert.equal(presses,0,'shot already emitted');higher.context.shareData.skillEmitted=false;
+    g.UIManager.ins.popup={children:[{active:true}]};f.tick(.4);assert.equal(presses,0,'no action over modal');g.UIManager.ins.popup.children=[];
+    f.tick(.45);assert.equal(presses,1);assert.equal(higher.action.time,1.7);assert.equal(f.diagnostics.at(-1).lanternPet.lead,.5);
+    energy.active=false;energy.petEnergySkillCastCount++;f.tick(.5);f.tick(.55);assert.equal(presses,1,'no repeat for same emitter action');
+    assert.equal(f.diagnostics.at(-1).lanternPet.status,'已释放');
+    const next=lantern(99,1.45);context.pickupMonsters=[next.e];
+    await enable(true,.75);f.tick(.6);assert.equal(presses,2,'uses GUI-configured lead');
+    assert.equal(f.diagnostics.at(-1).lanternPet.lead,.75);
+    f.api.destroy();console.log('PASS configured pre-projectile timing, lowest-wave targeting, native energy/CD/anti-heal checks, one input per shot');return;
+  }
   if(process.env.BATTLE_ASSIST_CASE==='diagnostics') {
     const x=await setup({overlay:true});
     assert.deepEqual(x.diagnostics.map(d=>d.stage),['battle-bound','overlay-before-first-render','overlay-after-first-render','heartbeat']);

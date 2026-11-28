@@ -108,6 +108,66 @@ async def ready(controller, service):
     await controller.poll()
 
 
+def test_treasure_overlay_reloads_for_new_wechat_session(app, tmp_path):
+    async def run():
+        controller, service, transport, window = make_controller(tmp_path)
+        calls = []
+
+        async def inject():
+            calls.append(('inject', transport.session_id))
+
+        async def overlay(on):
+            calls.append((on, transport.session_id))
+
+        transport.treasure_inject = inject
+        transport.treasure_overlay = overlay
+        try:
+            window.store.set_treasure({'enabled': True, 'overlay': True})
+            await ready(controller, service)
+            assert calls == [('inject', 'one'), (False, 'one'), (True, 'one')]
+
+            transport.session_id = 'two'
+            service.update(miniapp_epoch=2)
+            controller._next_full_poll = 0
+            await controller.poll()
+            assert calls[3:] == [('inject', 'two'), (False, 'two'), (True, 'two')]
+        finally:
+            await controller.shutdown()
+            window.close()
+    asyncio.run(run())
+
+
+def test_bloodmoon_reloads_after_engine_clears_previous_session(app, tmp_path):
+    async def run():
+        controller, service, transport, window = make_controller(tmp_path)
+        injections = []
+
+        async def inject():
+            injections.append(transport.session_id)
+
+        async def season_call(op, payload=None):
+            return {'ok': True}
+
+        transport.season_inject = inject
+        transport.season_call = season_call
+        try:
+            window.store.set_bloodmoon({'enabled': True})
+            await ready(controller, service)
+            assert injections == ['one']
+
+            transport.session_id = 'two'
+            service.update(miniapp_epoch=2)
+            assert controller.state.installed is None
+            controller._next_full_poll = 0
+            await controller.poll()
+            assert controller.state.installed == 'two'
+            assert injections == ['one', 'two']
+        finally:
+            await controller.shutdown()
+            window.close()
+    asyncio.run(run())
+
+
 def test_bloodmoon_fast_poll_does_not_refresh_other_features(app, tmp_path):
     async def run():
         c, s, t, w = make_controller(tmp_path)
@@ -133,6 +193,46 @@ def test_bloodmoon_fast_poll_does_not_refresh_other_features(app, tmp_path):
     asyncio.run(run())
 
 
+def test_insight_refresh_recovers_when_reconnected_resident_id_is_unchanged(app, tmp_path):
+    async def run():
+        c, s, t, w = make_controller(tmp_path)
+        try:
+            await ready(c, s)
+            panel = w.pages['season_insight']
+            assert panel.refresh.isEnabled()
+            s.update(miniapp=False)
+            assert not panel.refresh.isEnabled()
+            # Reattaching to the surviving runtime may return the same resident ID.
+            s.update(miniapp=True, miniapp_epoch=2)
+            await c.poll()
+            assert c.state.installed == t.session_id
+            assert panel.refresh.isEnabled()
+            assert w.pages['flag_upgrade'].pull.isEnabled()
+        finally:
+            await c.shutdown(); w.close()
+    asyncio.run(run())
+
+
+def test_insight_refresh_does_not_wait_for_unrelated_feature_poll(app, tmp_path):
+    async def run():
+        c, s, t, w = make_controller(tmp_path)
+        entered, release = asyncio.Event(), asyncio.Event()
+        async def slow_poll(config):
+            entered.set()
+            await release.wait()
+        c.treasure.poll = slow_poll
+        job = asyncio.create_task(ready(c, s))
+        try:
+            await asyncio.wait_for(entered.wait(), 2)
+            assert c.state.installed
+            assert w.pages['season_insight'].refresh.isEnabled()
+        finally:
+            release.set()
+            await job
+            await c.shutdown(); w.close()
+    asyncio.run(run())
+
+
 def test_shutdown_stops_game_collectors_before_disconnecting(app, tmp_path):
     async def run():
         c, s, t, w = make_controller(tmp_path)
@@ -151,7 +251,7 @@ def test_shutdown_stops_game_collectors_before_disconnecting(app, tmp_path):
     asyncio.run(run())
 
 
-def test_startup_activity_cleanup_gates_feature_configuration(app, tmp_path):
+def test_startup_activity_cleanup_never_gates_feature_configuration(app, tmp_path):
     async def run():
         controller, service, transport, window = make_controller(tmp_path)
         cleared = [False]
@@ -162,8 +262,9 @@ def test_startup_activity_cleanup_gates_feature_configuration(app, tmp_path):
             service.update(status='running', worker_alive=True, miniapp=True, frida=True, cdp_port=62000, miniapp_epoch=1)
             await controller.poll()
             assert controller.state.installed
-            assert not any(op == 'configure' for op, _ in transport.calls)
-            assert '开屏活动' in window.action_label.text()
+            assert any(op == 'configure' for op, _ in transport.calls)
+            assert controller._feature_ready_session == controller.state.installed
+            assert '等待开屏' not in window.action_label.text()
             cleared[0] = True
             await controller.poll()
             assert any(op == 'configure' for op, _ in transport.calls)
@@ -173,10 +274,50 @@ def test_startup_activity_cleanup_gates_feature_configuration(app, tmp_path):
     asyncio.run(run())
 
 
-def test_late_startup_page_checked_after_initial_hall_handoff(app, tmp_path):
+def test_slow_startup_cleanup_does_not_delay_ready_and_is_cancelled_on_shutdown(app,tmp_path):
+    async def run():
+        c,s,t,w=make_controller(tmp_path);entered=asyncio.Event();cancelled=[]
+        async def cleanup():
+            entered.set()
+            try:await asyncio.sleep(60)
+            finally:cancelled.append(True)
+        t.dismiss_startup=cleanup
+        try:
+            await asyncio.wait_for(ready(c,s),2)
+            await asyncio.wait_for(entered.wait(),1)
+            assert c._feature_ready_session==c.state.installed
+            assert any(op=='configure' for op,_ in t.calls)
+            original=c._startup_cleanup_job;c._next_full_poll=0
+            await asyncio.wait_for(c.poll(),2)
+            assert c._startup_cleanup_job is original
+        finally:
+            await c.shutdown();w.close()
+        assert cancelled
+    asyncio.run(run())
+
+
+def test_startup_cleanup_error_does_not_revoke_feature_ready(app,tmp_path):
+    async def run():
+        c,s,t,w=make_controller(tmp_path)
+        async def cleanup():raise RuntimeError('SeasonFaceUI close button missing')
+        t.dismiss_startup=cleanup
+        try:
+            await ready(c,s);await asyncio.sleep(0)
+            assert c._feature_ready_session==c.state.installed
+            assert any(op=='configure' for op,_ in t.calls)
+        finally:
+            await c.shutdown();w.close()
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize('terminal', [
+    {'ready': True, 'message': '确认大厅稳定'},
+    {'ready': False, 'pendingStartup': False, 'message': '保留当前页面并结束开屏检查：Shop'},
+])
+def test_startup_cleanup_stops_at_stable_hall_or_manual_page(app, tmp_path, terminal):
     async def run():
         controller, service, transport, window = make_controller(tmp_path)
-        response = [{'ready': True}]
+        response = [{'ready': False, 'pendingStartup': True}]
         calls = []
         async def cleanup():
             calls.append(True)
@@ -184,22 +325,34 @@ def test_late_startup_page_checked_after_initial_hall_handoff(app, tmp_path):
         transport.dismiss_startup = cleanup
         try:
             await ready(controller, service)
+            await asyncio.sleep(0)
             initial = len(calls)
             controller._next_full_poll = 0
             response[0] = {'ready': False, 'pendingStartup': True, 'message': '已点击开屏页关闭按钮：LateFirstFaceUI'}
             await controller.poll()
+            await asyncio.sleep(0)
             assert len(calls) > initial
-            assert 'LateFirstFaceUI' in window.action_label.text()
-            response[0] = {'ready': False, 'message': '待手动关闭的开屏页面：LegionUI'}
+            assert 'LateFirstFaceUI' not in window.action_label.text()
+            assert controller._feature_ready_session == controller.state.installed
+            response[0] = terminal
             controller._next_full_poll = 0
             controller._feature_ready_session = None
             await controller.poll()
+            await asyncio.sleep(0)
             assert controller._feature_ready_session == controller.state.installed
-            controller._startup_watch_until = 0
+            assert controller._startup_watch_until == 0
             controller._next_full_poll = 0
             before = len(calls)
+            response[0] = {'ready': False, 'pendingStartup': True, 'message': 'SignDays'}
             await controller.poll()
+            await asyncio.sleep(0)
             assert len(calls) == before
+            # A new connection epoch gets its own cleanup even if the resident survived.
+            service.update(miniapp_epoch=2)
+            controller._next_full_poll = 0
+            await controller.poll()
+            await asyncio.sleep(0)
+            assert len(calls) > before
         finally:
             await controller.shutdown()
             window.close()
@@ -499,7 +652,7 @@ class FakeCdp:
         expression=params['expression']
         if expression==m.LOCATION_PROBE:value=f'https://servicewechat.com/{self.appid}/65/page-frame.html'
         elif expression==m.GAME_PROBE:
-            value={'game':params.get('contextId')==self.context,'hall':self.hall,'resident_id':self.resident}
+            value={'game':params.get('contextId')==self.context,'hall':self.hall,'ready_ui':getattr(self,'runtime_ui',False),'resident_id':self.resident}
         elif 'createPluginRuntime' in expression:
             self.resident='injected';value={'resident_id':'injected','capabilities':['lazy-v1']}
         elif 'r.register(' in expression:value=True
@@ -507,6 +660,18 @@ class FakeCdp:
             value={'status':'ok','value':{'energy':30,'maximum':100,'safe':True}}
         else:raise AssertionError(expression)
         return {'result':{'result':{'value':value}}}
+
+
+def test_transport_mounts_when_game_ready_even_without_main_hall():
+    async def run():
+        m=importlib.import_module('package.plugin_manager.transport')
+        fake=FakeCdp();fake.hall=False;fake.runtime_ui=True
+        transport=m.PluginTransport(cdp=fake)
+        await transport.connect(62000);transport.session_id='injected'
+        probe=await transport.probe();assert probe['ready']
+        assert await transport.install()=='injected'
+        await transport.close()
+    asyncio.run(run())
 
 
 def test_transport_dynamic_context_once_injection_then_small_calls_no_http():

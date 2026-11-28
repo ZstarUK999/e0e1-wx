@@ -64,6 +64,8 @@ class TreasureFeature:
         """会话结束后丢弃注入标记，下次进入摸金重新注入。"""
         self._injected = False
         self._overlay = None
+        self._snapshot = None
+        self._next_dump = 0.0
 
     @staticmethod
     def render(dump) -> tuple[str, str]:

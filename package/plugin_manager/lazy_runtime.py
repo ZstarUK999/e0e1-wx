@@ -1,6 +1,8 @@
 """Shared lazy factory definitions for CDP and the statically compiled Douyin bridge."""
 from pathlib import Path
 
+from .build_info import current as build_info
+
 ROOT=Path(__file__).resolve().parent
 SOURCES={
     'ui': [('daily_tasks','sweep_runtime.js')],
@@ -14,7 +16,7 @@ RETURNS={
     'ui': 'createEnergyRuntime(g)',
     'daily': 'createDailyRuntime',
     'desire': 'createDesireRuntime',
-    'battle_assist': '(g.__e0e1BattleAssist=createBattleAssistRuntime(g))',
+    'battle_assist': '(g.__e0e1BattleAssist=createBattleAssistRuntime(g, {allow_lantern_assist}))',
     'automation_overlay': '(g.__e0e1AutomationOverlay=createAutomationOverlay(g))',
     'startup': '()=>dismissStartupPage(g)',
 }
@@ -22,7 +24,10 @@ RETURNS={
 
 def factory_source(name):
     source='\n'.join((ROOT.parent/folder/file).read_text(encoding='utf-8-sig') for folder,file in SOURCES[name])
-    return 'function(g,resident){\n'+source+'\nreturn '+RETURNS[name]+';}'
+    result=RETURNS[name]
+    if name=='battle_assist':
+        result=result.format(allow_lantern_assist='false' if build_info().is_release else 'true')
+    return 'function(g,resident){\n'+source+'\nreturn '+result+';}'
 
 
 def operation_features(op,payload=None):

@@ -359,6 +359,10 @@
       case 'damage-stop': return stopDamage();
       case 'battle-assist-timing': return g.__e0e1BattleAssist ? g.__e0e1BattleAssist.timingPreview() : [];
       case 'dismiss-startup': return staticScripts.dismissStartup();
+      case 'auction-call': {
+        if(typeof staticScripts.auctionCall!=='function')throw Error('发行版不开放拍卖助手');
+        return staticScripts.auctionCall(args.op,args.keys || [],args.kind || 'war');
+      }
       case 'season-insight': {
         if(!['history','ranks','reports','replay','replay_status','statistics','legion_roster','guard_count'].includes(args.op))throw Error('未知血月数据操作');
         return staticScripts.seasonInsight(args.op,args.args || {});
@@ -381,7 +385,7 @@
       case 'treasure-status': return typeof g.treasureMapOverlayStatus === 'function' ? String(g.treasureMapOverlayStatus()) : '摸金脚本尚未注入';
       case 'season-inject': return staticScripts.season();
       case 'season-call': {
-        const allowed = ['reset','diagnose','stop','marks','flags','march','speedUp','candidates','attack','automationConfigure','automationEvents'];
+        const allowed = ['reset','diagnose','stop','marks','flags','playerPower','voiceSnapshot','voiceRoster','march','speedUp','candidates','attack','automationConfigure','automationEvents'];
         if (!allowed.includes(args.name)) throw new Error('不支持的血月命令');
         const api = g.e0e1Season;
         return api && typeof api[args.name] === 'function' ? api[args.name](args.payload || {})

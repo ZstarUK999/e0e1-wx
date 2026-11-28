@@ -65,7 +65,7 @@ function createEnergyRuntime(g, timing) {
     return ['Debug','MoveDebug','TipsUI','PowerUp','FightPowerUp','TreasureActionSideTipUI'].some(key=>cfg[key] && view.cfg === cfg[key]);
   }
   function normalPages() {
-    return ['AttrUp','GameMethod','Hangup','DesireUI','MagicArtifactUI','PetUI','Draw','Setting','MineUI','MineOtherUI','MineOtherMagicArtifactUI','MineListUI','ArenaUI','ChatUI','ChatRecruitUI','MainMoreUI']
+    return ['AttrUp','GameMethod','Hangup','DesireUI','MagicArtifactUI','PetUI','Draw','Setting','MineUI','MineOtherUI','MineOtherMagicArtifactUI','MineListUI','ArenaUI','CrossArenaEntryUI','ChatUI','ChatRecruitUI','MainMoreUI']
       .map(key=>cfg[key]).filter(Boolean);
   }
   function blockedViews() {
@@ -123,10 +123,22 @@ function createEnergyRuntime(g, timing) {
     await pause();
     await wait(()=>!uiBusy() && button.clickInteractable!==false,'UI页面回调尚未收尾');
   }
+  async function openNormalArenaFromEntry(which) {
+    const entry=await waitPage(which,'斗法选择页尚未就绪',screen=>!!screen.view.btn_arena);
+    const retained=ui().find(which);
+    // btn_arena opens ArenaUI; btn_cross is the separate peak arena.
+    diagnostic('斗法入口：在斗法选择页点击普通斗法');
+    await retryUI(()=>click(entry.view.btn_arena),()=>ui().find(cfg.ArenaUI),'普通斗法页未打开');
+    if (retained?.waitAfterClose) await bounded(retained.waitAfterClose,'斗法选择页关闭动画未完成');
+    await wait(()=>!ui().find(which),'斗法选择页仍未关闭');
+    return await waitPage(cfg.ArenaUI,'普通斗法页尚未就绪');
+  }
   async function open(which) {
     if (!safe()) throw error('当前存在战斗或其他阻挡界面');
     const existing=ui().findOpen(which);
     if (existing) return await waitPage(which,'页面尚未就绪');
+    const arenaEntry=which===cfg.ArenaUI && cfg.CrossArenaEntryUI;
+    if (arenaEntry && ui().find(arenaEntry)) return await openNormalArenaFromEntry(arenaEntry);
     await home();
     const main=ui().findOpen(cfg.MainUI);
     const navigate=async(action,ready,message)=>{
@@ -155,7 +167,8 @@ function createEnergyRuntime(g, timing) {
       control=(item.getComponent && item.getComponent(Unlock)) || item.getComponentInChildren(Unlock);
     } else throw error('没有核实此页面的UI导航按钮');
     try {
-      await retryUI(()=>click(control),()=>ui().find(which),'UI导航未打开目标页面');
+      await retryUI(()=>click(control),()=>ui().find(which) || (arenaEntry && ui().find(arenaEntry)),'UI导航未打开目标页面');
+      if (arenaEntry && ui().find(arenaEntry) && !ui().find(which))return await openNormalArenaFromEntry(arenaEntry);
       return await waitPage(which,'页面打开动画未结束');
     } catch(e) {e.navigation=true;throw e;}
   }
@@ -359,18 +372,53 @@ function createEnergyRuntime(g, timing) {
   }
   async function dismissRewards(expectedItems) {
     let view = ui().find(cfg.Congrats);
-    if (expectedItems && !view) view=await wait(()=>ui().find(cfg.Congrats),'奖励界面未完成加载');
-    if (view) {
-      if (view.waitAfterOpen) await bounded(view.waitAfterOpen,'奖励界面未正常打开');
-      const reward = await wait(()=>view.ui || ui().findOpen(cfg.Congrats),'奖励实例未加载');
-      const closeButton=closeControl(reward,'closeSelf');
-      const end=Date.now()+timeoutMs;
-      while (ui().findOpen(cfg.Congrats)) {
-        if (Date.now()>end) throw error('奖励动画未正常关闭','uncertain');
-        await click(closeButton);
+    if (expectedItems || view) {
+      const started=Date.now();
+      let reward, stage='等待弹窗加载', button;
+      const closed=()=>ui().findOpen(cfg.Congrats)!==reward;
+      const state=()=>JSON.stringify({elapsed_ms:Date.now()-started,
+        showing:!!ui().findOpen(cfg.Congrats), finishAni:reward?.finishAni ?? null,
+        canJump:reward?.canJump ?? null, showTime:reward?.showTime ?? null,
+        closeTips:reward?.view?.node_closeTips?.active ?? null,
+        button:button ? {node:button.node?.name, active:button.node?.activeInHierarchy,
+          enabled:button.enabledInHierarchy, interactable:button.interactable,
+          clickInteractable:button.clickInteractable, continuous:button.continuous} : null});
+      const trace=message=>diagnostic('奖励弹窗 Congrats：'+message+' '+state());
+      try {
+        trace(stage);
+        if (!view) view=await wait(()=>ui().find(cfg.Congrats),'奖励界面未完成加载');
+        stage='等待弹窗打开';
+        if (view.waitAfterOpen) await bounded(view.waitAfterOpen,'奖励界面未正常打开');
+        reward=await wait(()=>ui().findOpen(cfg.Congrats),'奖励实例未加载');
+        stage='等待允许跳过或动画完成';
+        trace(stage);
+        await wait(()=>closed() || reward.finishAni===true || reward.canJump===true,'奖励动画尚不可跳过，也未完成');
+        if (!closed() && reward.finishAni!==true) {
+          stage='点击跳过';
+          button=closeControl(reward,'closeSelf');
+          trace(stage);
+          await click(button,{waitCompletion:false});
+          trace('跳过点击已发送');
+          stage='等待跳过后动画完成';
+          await wait(()=>closed() || reward.finishAni===true,'跳过后奖励动画仍未完成');
+        }
+        if (!closed()) {
+          stage='点击关闭';
+          button=closeControl(reward,'closeSelf');
+          trace(stage);
+          await click(button,{waitCompletion:false});
+          stage='等待弹窗消失';
+          await wait(closed,'关闭点击后奖励弹窗仍显示');
+        }
+        stage='等待关窗收尾';
+        if (view.waitAfterClose) await bounded(view.waitAfterClose,'奖励关闭动画未完成');
+        await pause();
+        if (ui().find(cfg.Congrats)) throw error('仍存在奖励弹窗，请核对页面');
+        trace('已关闭');
+      } catch (e) {
+        trace(stage+'失败：'+String(e.message || e));
+        throw error('奖励弹窗关闭失败（'+stage+'）：'+String(e.message || e),'uncertain');
       }
-      if (view.waitAfterClose) await bounded(view.waitAfterClose,'奖励关闭动画未完成');
-      await pause();
     }
     if (ui().find(cfg.HeroLevelUp)) throw error('升级界面需手动确认，暂停扫荡');
   }
@@ -1196,6 +1244,12 @@ function createEnergyRuntime(g, timing) {
     return {subject:'玩家信息（全量快照）',pvp_estimate:pvpEstimateInput(snapshot), text:head.concat(sections).join('\n')};
   }
   const log=message=>{ if (g.console) g.console.info('[plugin.ui]', String(message)); };
+  // Keep important UI steps in the receipt so both transports log them even
+  // when the game console is unavailable. Keep each command's trace bounded.
+  let activeDiagnostics=null;
+  function diagnostic(message) {
+    if (activeDiagnostics && activeDiagnostics.length<32) activeDiagnostics.push(String(message).slice(0,1000));
+  }
   // 战斗界面（MineBattleUI 等）在独立的 BattleUICfgId 里，不在 CommonUICfgId。
   let battleCfg=null;
   async function battleConfig() {
@@ -1206,7 +1260,7 @@ function createEnergyRuntime(g, timing) {
     return battleCfg;
   }
   const helpers={ui,uiClass,click,open,wait,waitPage,bounded,observe,dismissRewards,home,switchTab,closeControl,
-    configuration:()=>({cfg,data,defs,cc,Button}),listNode,log,battleCfg:battleConfig};
+    configuration:()=>({cfg,data,defs,cc,Button}),listNode,log,diagnostic,battleCfg:battleConfig};
   let extra=null,desire=null;
   function extraRuntime(){
     const factory=typeof createDailyRuntime==='function'?createDailyRuntime:
@@ -1222,7 +1276,7 @@ function createEnergyRuntime(g, timing) {
   }
   // 三尸合成是独立的运行时（package/plugin_manager/desire_runtime.js），
   // 只借用这里的通用UI辅助，不进日常任务的任何分支。
-  const DESIRE_OPS=['desire_bag_stats','desire_compose_probe','desire_compose_open','desire_compose_once','desire_compose_close'];
+  const DESIRE_OPS=['desire_bag_stats','desire_compose_probe','desire_compose_open','desire_compose_preview_all','desire_compose_once','desire_compose_close'];
   return {async dispatch(op, args) {
     args=args || {};
     const overlay=g.__e0e1AutomationOverlay;
@@ -1236,7 +1290,10 @@ function createEnergyRuntime(g, timing) {
     const readOnly=['inspect','capture','player_information','reward_info','desire_bag_stats','desire_compose_probe','identity','pet_fodder_state'].includes(op);
     if (guard.busy && !readOnly) return {status:'uncertain',message:'已有正常UI操作未完成'};
     if (guard.uncertain && !readOnly) return {status:'uncertain',message:'前次操作结果未知，需核对恢复记录'};
+    const diagnostics=[];
+    const resultWithDiagnostics=result=>diagnostics.length ? {...result,ui_diagnostics:diagnostics} : result;
     if (!readOnly) {
+      activeDiagnostics=diagnostics;
       guard.busy=true;guard.effect_started=false;guard.tomb_navigation=op.startsWith('tomb_');
       guard.tomb_target=Number(args.id) || 0;guard.tomb_kind=args.kind;
     }
@@ -1284,12 +1341,12 @@ function createEnergyRuntime(g, timing) {
         else if (extraRuntime()) value=await extraRuntime().dispatch(op,args);
         else throw error('未知操作');
       }
-      return {status:'ok',value:value===undefined?null:value};
+      return resultWithDiagnostics({status:'ok',value:value===undefined?null:value});
     } catch (e) {
       if (!readOnly && (e.navigation || op==='home' && e.status==='uncertain') && !guard.effect_started && idleCallbacks()) {
         try {
           await recoverHome();
-          return {status:'unavailable',recovered_home:true,message:String(e.message || e)+'；已返回大厅，本轮延后'};
+          return resultWithDiagnostics({status:'unavailable',recovered_home:true,message:String(e.message || e)+'；已返回大厅，本轮延后'});
         } catch(recoveryError) {
           e=error(String(e.message || e)+'；恢复大厅未完成：'+String(recoveryError.message || recoveryError),'uncertain');
         }
@@ -1297,9 +1354,9 @@ function createEnergyRuntime(g, timing) {
       const status=guard.pending || e.status==='uncertain'?'uncertain':e.status || 'unavailable';
       if (status==='uncertain') guard.uncertain=true;
       if (g.console) g.console.error('[plugin.error]',String(e.message || e));
-      return {status,message:String(e.message || e)};
+      return resultWithDiagnostics({status,message:String(e.message || e)});
     } finally {
-      if (!readOnly) {guard.busy=false;guard.tomb_navigation=false;}
+      if (!readOnly) {activeDiagnostics=null;guard.busy=false;guard.tomb_navigation=false;}
     }
   }};
 }

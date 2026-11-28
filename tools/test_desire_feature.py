@@ -12,6 +12,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from package.daily_tasks.scheduler import ExecutionUncertain, RetryableTaskError
+from package.plugin_manager.desire_report import load_records
 from package.plugin_manager.features import desire as mod
 
 
@@ -62,7 +63,7 @@ class Transport:
         if op == 'desire_bag_stats':
             return {'confirmed': True, 'groups': self.groups(), 'rates': [],
                     'qualityNames': {1: '白', 2: '蓝', 3: '紫'}, 'typeCodes': {}}
-        if op in ('desire_compose_open', 'desire_compose_close', 'home'):
+        if op in ('desire_compose_open', 'desire_compose_preview_all', 'desire_compose_close', 'home'):
             return {'confirmed': True}
         if op == 'desire_compose_probe':
             return {'confirmed': True}
@@ -116,6 +117,45 @@ def test_escalates_after_consecutive_failures(feature):
     asyncio.run(f.run_batch())
     assert t.composed()[0] == 1, '从最低档起步'
     assert len(t.composed()) >= 2, '连败到上限后升档，之后还要回最低档继续'
+
+
+def test_success_after_failure_limit_returns_to_lowest_tier(feature):
+    f, t = feature({(4, 1): 6, (4, 2): 4}, [False, True, True],
+                   fail_limits={'1': 1}, max_attempts=3)
+    asyncio.run(f.run_batch())
+    assert t.composed() == [1, 2, 1]
+
+
+def test_success_after_skipping_empty_tier_rechecks_lower_stock(feature):
+    f, t = feature({(9, 1): 2, (9, 2): 6}, [True, True, True], kind=6, max_attempts=3)
+
+    def sync_inventory(_):
+        if t.composed() == [1, 2]:
+            t.counts[(9, 1)] = 2
+
+    t.on_compose = sync_inventory
+    asyncio.run(f.run_batch())
+    assert t.composed() == [1, 2, 1]
+
+
+def test_native_action_opens_preview_without_auto_composing(feature):
+    f, t = feature({(9, 1): 6}, [], kind=6)
+    asyncio.run(f.handle('native_preview', {}))
+    assert t.calls == [('desire_compose_preview_all', None)]
+    assert '请在游戏内核对材料并确认' in f.panel.message
+
+
+@pytest.mark.parametrize(('kind', 'type_id'), [(4, 7), (5, 8), (6, 9)])
+def test_artifact_kind_reuses_quality_ladder_without_mixing_types(feature, tmp_path, kind, type_id):
+    other_type = 7 if type_id != 7 else 8
+    f, t = feature({(4, 1): 6, (other_type, 1): 4, (type_id, 1): 2, (type_id, 2): 2},
+                   [False, True], kind=kind, fail_limits={'1': 1, '2': 2})
+    asyncio.run(f.run_batch())
+    assert ('desire_compose_open', {'kind': kind}) in t.calls
+    assert [(payload['type'], payload['quality']) for op, payload in t.calls
+            if op == 'desire_compose_once'] == [(type_id, 1), (type_id, 2)]
+    records = load_records(tmp_path / 'desire_compose.csv')
+    assert [(row['kind'], row['type']) for row in records] == [(kind, type_id), (kind, type_id)]
 
 
 def test_success_resets_the_streak(feature):
@@ -248,17 +288,18 @@ def test_poll_does_not_query_the_bag_every_tick(feature):
     """库存不按秒轮询：就绪后只拉一次，免得日志每半分钟刷一行。"""
     f, t = feature({(4, 1): 4}, [True])
     for _ in range(5):
-        asyncio.run(f.poll({}))
+        asyncio.run(f.poll({'ui': {'desire_poll': True}}))
     assert sum(1 for op, _ in t.calls if op == 'desire_bag_stats') == 1
 
 
 def test_poll_refreshes_again_after_the_session_drops(feature):
     f, t = feature({(4, 1): 4}, [True])
-    asyncio.run(f.poll({}))
+    settings = {'ui': {'desire_poll': True}}
+    asyncio.run(f.poll(settings))
     f.state.installed = False
-    asyncio.run(f.poll({}))
+    asyncio.run(f.poll(settings))
     f.state.installed = True
-    asyncio.run(f.poll({}))
+    asyncio.run(f.poll(settings))
     assert sum(1 for op, _ in t.calls if op == 'desire_bag_stats') == 2, '新会话要重新拉一次'
 
 

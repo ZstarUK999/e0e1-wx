@@ -48,7 +48,9 @@ for(const cancelActive of [false,true]) {
   now+=2000;assert.equal(context.dismissStartupPage(g).ready,true);
   assert.equal(sideClosed,0);assert.equal(goto,0);
   ui.viewParams.unknown={showing:true,cfg:{id:'PaymentConfirm'},ui:side};
-  assert.match(context.dismissStartupPage(g).message,/手动关闭/);
+  const manual=context.dismissStartupPage(g);
+  assert.match(manual.message,/保留当前页面并结束开屏检查/);
+  assert.equal(manual.pendingStartup,false);
   assert.equal(sideClosed,0);assert.equal(goto,0);
 }
 console.log('PASS native close bindings, no repeat, no-first-face hall, persistent side-tip regression, unknown dialogs and startup queue');
