@@ -23,7 +23,8 @@ const gate=game.match(/r\.isSpeedUpVisible = (function\(\) \{[\s\S]*?)\}, r\.ref
 assert(gate,'actual native Zhongkui speed gate');
 NativeUI.prototype.isSpeedUpVisible=new Function('C','return ('+gate[1]+'});')({advSubdue:11});
 const original=NativeUI.prototype.isSpeedUpVisible,originalConfig=NativeUI.prototype.getSpeedUpConfig;
-const world={options:{battleData:{type:11},stageConfig:{phase:[7110201,7110202,7110203,7110204,7110205,7110206]}},battleTime:{timeScale:1,baseTimeScale:1},sceneEntity:{getComponent:()=>context},battleNode:{getComponentsInChildren:()=>[{camera:{worldToScreen(out,p){Object.assign(out,p);}},visibility:1}]} };
+let monsterScans=0,cameraReads=0;
+const world={options:{battleData:{type:11},stageConfig:{phase:[7110201,7110202,7110203,7110204,7110205,7110206]}},battleTime:{timeScale:1,baseTimeScale:1},sceneEntity:{getComponent(){monsterScans++;return context;}},battleNode:{getComponentsInChildren(){cameraReads++;return [{camera:{worldToScreen(out,p){Object.assign(out,p);}},visibility:1}];}}};
 const ui={system:host,root:{getComponentsInChildren:()=>views},camera:{camera:{screenToWorld(out,p){Object.assign(out,p);}}}};
 const native=new NativeUI(world);views=[native];
 const g={UIManager:{ins:ui}};
@@ -33,23 +34,26 @@ const api=ctx.factory(g,cc,mods),b={world,chains:new Map(),shijue:false};
 let config={enabled:true,shijue:true,zhongkui:{enabled:true,show_monsters:true,monster_count:5,unlock_speed:true}};
 let lanternPet=false;
 const helpers={now:()=>0,running:()=>true,blockedReason:()=>'',allowLanternAssist:true,lanternPetEnabled:()=>lanternPet,toggleLanternPet:(_b,on)=>{lanternPet=on;}};
-function update(){api.update(b,config,helpers);}
+function update(advance=true){if(advance)now+=250;api.update(b,config,helpers);}
 function find(name){function walk(n){if(n.name===name && n.isValid)return n;for(const c of n.children){const r=walk(c);if(r)return r;}}return walk(host);}
 function click(name){const n=find(name);assert(n && n.active,name);n.handlers.start({});n.handlers.end({});}
 function monster(id,phase){return {uuid:id,name:'monster',compMonster:{phase:7110201+phase,config:{name:'妖物'+id}},compLife:{current:100,max:200},compCharacterNodeView:{node:{isValid:true,layer:1,worldPosition:{x:600+id,y:400}}}};}
 context.pickupMonsters=[monster(1,3),...Array.from({length:7},(_,i)=>monster(i+2,1)),monster(20,5)];
 update();assert(native.speedUpNode.active,'native icon must be visible before 15 casts');assert.deepEqual(Array.from(native.getSpeedUpConfig()),[0,3]);
 assert.equal(world.battleTime.timeScale,1,'unlock must not auto-switch speed');
-assert.equal(api.snapshot().monsters.length,5);assert(api.snapshot().monsters.every(m=>m.wave===2));
+assert.equal(monsterScans,0);assert.equal(api.snapshot().monsters.length,0);
+assert.equal(api.readStatus().monsters.length,5);assert(api.snapshot().monsters.every(m=>m.wave===2));
+assert.equal(monsterScans,1);
 click('pve.tab.zhongkui');
 assert.match(find('pve.lantern.auto').children[0].Label.string,/关/);
 click('pve.lantern.auto');assert(lanternPet);assert.match(find('pve.lantern.auto').children[0].Label.string,/开/);
 click('pve.lantern.auto');assert(!lanternPet);
 helpers.allowLanternAssist=false;update();assert(!find('pve.lantern.auto').active);
 assert(find('pve.speed').active);helpers.allowLanternAssist=true;update();
-const paints=paintCount,activations=activationCount;
+const paints=paintCount,activations=activationCount,camerasBefore=cameraReads;
 update();assert.equal(activationCount,activations,'stable refresh must not disable/re-enable Cocos nodes');
-assert(paintCount-paints<=5,'only visible arrow geometry needs repainting');
+assert.equal(paintCount-paints,0,'stable arrow geometry needs no repaint');
+assert.equal(cameraReads-camerasBefore,1,'find projection cameras once for the whole list');
 assert(find('pve.monsters.title').active);
 const stableActivation=activationCount;
 for(let i=0;i<500;i++)update();
@@ -70,20 +74,22 @@ const arrow=find('pve.arrow.1');assert(arrow.Graphics.colors.some(c=>c.values[0]
 assert.equal(arrow.position.x,102,'arrow uses camera/UI projection rather than raw battle X');
 click('pve.speed');assert.equal(world.battleTime.timeScale,3);click('pve.speed');assert.equal(world.battleTime.timeScale,1);
 click('pve.collapse');assert(!api.snapshot().expanded);assert(find('pve.ball').active);assert(!find('pve.monsters.title').active);
+const scansBefore=monsterScans;update();update();assert.equal(monsterScans,scansBefore);
 click('pve.ball');assert(api.snapshot().expanded);assert(animations>0);
 click('pve.tab.chain');click('pve.shijue');assert(b.shijue);click('pve.tab.zhongkui');
 const dead=context.pickupMonsters.find(m=>m.uuid===2);dead.compDead={};dead.compLife.current=0;context.pickupMonsters=context.pickupMonsters.filter(e=>e!==dead);update();
-assert(api.snapshot().monsters.some(m=>m.id==='2' && m.deadUntil===2000));
-now=1999;update();assert(api.snapshot().monsters.some(m=>m.id==='2'));
-now=2000;update();assert(!api.snapshot().monsters.some(m=>m.id==='2'));assert.equal(api.snapshot().monsters.length,5);
+const deathUntil=now+2000;
+assert(api.snapshot().monsters.some(m=>m.id==='2' && m.deadUntil===deathUntil));
+now=deathUntil-250;update(false);assert(api.snapshot().monsters.some(m=>m.id==='2'));
+now=deathUntil;update(false);assert(!api.snapshot().monsters.some(m=>m.id==='2'));assert.equal(api.snapshot().monsters.length,5);
 config={...config,zhongkui:{...config.zhongkui,monster_count:2}};update();assert.equal(api.snapshot().monsters.length,2);
 world.options.stageConfig.phase=[7110206,7110202,7110204];update();
 assert.equal(api.snapshot().monsters.length,1);assert.equal(api.snapshot().monsters[0].id,'20');assert.equal(api.snapshot().monsters[0].wave,1,'wave ordering comes from stage config, not numeric ID');
 config={...config,zhongkui:{...config.zhongkui,unlock_speed:false}};update();assert.equal(NativeUI.prototype.isSpeedUpVisible,original);assert.equal(NativeUI.prototype.getSpeedUpConfig,originalConfig);assert(!native.speedUpNode.active);
 g.__e0e1GameOverlaysEnabled=false;update();assert(!find('pve.panel'),'isolation switch removes custom Cocos nodes');
-assert(api.snapshot().active && api.snapshot().monsters.length,'GUI data survives disabled in-game overlays');
+assert(api.readStatus().active && api.readStatus().monsters.length,'GUI data survives disabled in-game overlays');
 config={...config,zhongkui:{...config.zhongkui,show_monsters:false}};update();
-assert(api.snapshot().monsters.length,'GUI scanning remains independent of in-game marker visibility');
+assert(api.readStatus().monsters.length,'GUI scanning remains independent of in-game marker visibility');
 assert.equal(api.snapshot().nodeCount,0);
 g.__e0e1GameOverlaysEnabled=true;update();assert(find('pve.panel'));
 // Lanterns are independent of the lowest-wave HP list and its count limit.

@@ -23,6 +23,7 @@ from .voice_config import default_voice, validate_voice
 SECONDS_MAX = 604800
 PRIORITY_MAX = 1000000
 BLOODMOON_POWER_MAX = 9007199254740991  # JavaScript safe integer; independent from task priorities.
+ACTIVITY_AVERAGE_DROP_MAX = 2147483647  # QSpinBox integer range.
 RATIO_MIN = 0.01
 
 # 九个已定义任务；构建期开关关掉的那些不进配置（见 default_config）。
@@ -84,7 +85,7 @@ def default_config() -> dict:
     daily = {"version": 1, "enabled": False, "timezone": "Asia/Shanghai", "poll_seconds": 1,
              "summary_interval_seconds": 3600, "tasks": tasks}
     return {"version": 1, "daily": daily, "player": {"enabled": False},
-            "ui": {**POLLING_DEFAULTS, "delay_ms": 500, "game_overlays": True, "wechat_reconnect": False, "reconnect_seconds": 300, "legion_scan_auto_start": False},
+            "ui": {**POLLING_DEFAULTS, "delay_ms": 500, "game_overlays": True, "wechat_reconnect": False, "reconnect_seconds": 300, "legion_scan_auto_start": False, "activity_average_drop": 0, "activity_include_former_members": False},
             "treasure": {"enabled": False, "auto_dump": False, "overlay": False, "refresh_seconds": 30},
             "damage": {"enabled": False, "auto_csv": True},
             # 三尸自动合成：kind 1贪 2嗔 3痴；expected_rate 是报告里理论曲线的默认成功率（百分数）。
@@ -175,7 +176,7 @@ def validate_config(raw: dict) -> dict:
     if not isinstance(player, dict) or set(player) != {"enabled"} or type(player["enabled"]) is not bool:
         raise ValueError("player配置只接受enabled布尔开关")
     ui = raw.get("ui", {"delay_ms": 500})
-    if not isinstance(ui, dict) or set(ui) - (set(POLLING_DEFAULTS) | {"delay_ms", "auto_open_game", "game_overlays", "wechat_reconnect", "reconnect_seconds", "wechat_sidebar", "legion_scan_auto_start"}):
+    if not isinstance(ui, dict) or set(ui) - (set(POLLING_DEFAULTS) | {"delay_ms", "auto_open_game", "game_overlays", "wechat_reconnect", "reconnect_seconds", "wechat_sidebar", "legion_scan_auto_start", "activity_average_drop", "activity_include_former_members"}):
         # auto_open_game 已废弃（不再自动打开游戏），老配置里遇到就忽略。
         raise ValueError("ui配置只接受delay_ms/game_overlays")
     ui=dict(ui)
@@ -184,6 +185,12 @@ def validate_config(raw: dict) -> dict:
         if type(ui[key]) is not bool:
             raise ValueError(key + ' 必须是布尔开关')
     ui.pop("auto_open_game", None)
+    ui.setdefault('activity_average_drop', 0)
+    if type(ui['activity_average_drop']) is not int or not 0 <= ui['activity_average_drop'] <= ACTIVITY_AVERAGE_DROP_MAX:
+        raise ValueError('血月平均剔除场次须为非负整数，且不超过控件范围')
+    ui.setdefault('activity_include_former_members', False)
+    if type(ui['activity_include_former_members']) is not bool:
+        raise ValueError('血月考核历史成员设置须为布尔开关')
     ui.setdefault('legion_scan_auto_start', False)
     if type(ui['legion_scan_auto_start']) is not bool:
         raise ValueError('区段扫描自动启动须为布尔开关')
@@ -394,6 +401,16 @@ class PluginConfigStore(QObject):
     def set_ui_delay(self, delay_ms: int) -> None:
         raw = self.snapshot()
         raw["ui"]["delay_ms"] = delay_ms
+        self._commit(raw)
+
+    def set_activity_average_drop(self, count: int) -> None:
+        raw = self.snapshot()
+        raw['ui']['activity_average_drop'] = count
+        self._commit(raw)
+
+    def set_activity_include_former_members(self, enabled: bool) -> None:
+        raw = self.snapshot()
+        raw['ui']['activity_include_former_members'] = enabled
         self._commit(raw)
 
     def set_wechat_reconnect(self, enabled: bool, seconds: int) -> None:

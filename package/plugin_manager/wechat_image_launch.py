@@ -42,10 +42,16 @@ class WechatImageLauncher:
         self.cancel = cancel or threading.Event()
         self.templates = {}
         self._scaled_templates = {}
+
+    def _load_templates(self):
+        if self.templates:
+            return
         from PIL import Image
+        templates = {}
         for name in self.template_names:
             with Image.open(self.images / (name + '.png')) as image:
-                self.templates[name] = image.convert('RGB')
+                templates[name] = image.convert('RGB')
+        self.templates = templates
 
     def main_window(self):
         self.check_cancel()
@@ -64,6 +70,7 @@ class WechatImageLauncher:
 
     def prepare(self):
         self.main_window()
+        self._load_templates()
         LOG.info('微信图像重开预检查通过：普通及红点模板、桌面依赖已就绪')
 
     def game_windows(self):
@@ -108,6 +115,7 @@ class WechatImageLauncher:
 
     def locate_many(self, names, window):
         """Compare navigation states on one frame, at each DPI scale together."""
+        self._load_templates()
         self.focus(window)
         region = (window.left, window.top, window.width, window.height)
         shot = self.gui.screenshot(region=region)
@@ -267,11 +275,16 @@ def capture_desktop_client(region):
 
 def classify_blank(image):
     """客户区至少 99% 像素近白/近黑才算纯色；排除标题栏。"""
-    import numpy as np
-    pixels = np.asarray(image.convert('RGB'))
-    if (pixels.min(axis=2) >= 248).mean() >= .99:
+    from PIL import ImageChops
+    red, green, blue = image.convert('RGB').split()
+    required = image.width * image.height * .99
+    if required == 0:
+        return None
+    darkest = ImageChops.darker(ImageChops.darker(red, green), blue)
+    if sum(darkest.histogram()[248:]) >= required:
         return 'white'
-    if (pixels.max(axis=2) <= 7).mean() >= .99:
+    brightest = ImageChops.lighter(ImageChops.lighter(red, green), blue)
+    if sum(brightest.histogram()[:8]) >= required:
         return 'black'
     return None
 

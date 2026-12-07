@@ -100,7 +100,25 @@ def test_overlay_off_sends_one_cleanup_and_controls_bypass_busy(app, tmp_path):
             window.store.set_ui_flag('automation_overlay',True)
             controller._next_overlay_sync=0
             await controller._sync_automation_overlay()
+            assert calls == [], 'an idle overlay never starts background sync'
+            controller.automation.set_automation(True)
+            controller._next_overlay_sync=0
+            await controller._sync_automation_overlay()
+            assert calls[-1]['active'] is True
+            controller.automation.set_automation(False)
+            await controller.automation.operation
+            controller._next_overlay_sync=0
+            await controller._sync_automation_overlay()
+            assert calls[-1]['active'] is False
+            count=len(calls)
+            controller._next_overlay_sync=0
+            await controller._sync_automation_overlay()
+            assert len(calls)==count
+            controller.automation.set_automation(True)
+            controller._next_overlay_sync=0
+            await controller._sync_automation_overlay()
             window.store.set_ui_flag('automation_overlay',False)
+            controller._next_overlay_sync=0
             pending = asyncio.get_running_loop().create_future()
             controller.automation.operation = pending
             await controller._sync_optional_controls()

@@ -88,7 +88,7 @@ class VoiceFeature:
             self.reset()
             self._session = self.state.installed
         if self._monitor_task is None or self._monitor_task.done():
-            LOG.info('血月语音[启动] 开始监测水旗潜行；仅地图界面打开且目标有我方驻守时播报')
+            LOG.info('血月语音[启动] 等待血月地图；地图打开后读取战场并检查水旗潜行')
             self._auto_stop = threading.Event()
             self._monitor_task = self._track(self._monitor())
             self._speaker_task = self._track(self._speak_queue())
@@ -265,9 +265,13 @@ class VoiceFeature:
             while self.enabled():
                 try:
                     snapshot = await self._read()
-                    self._report('扫描', dict(map_ui=snapshot.get('map_ui'),scope=snapshot.get('scope'),
-                        candidates=len(snapshot.get('events') or []),queued=len(self._pending),spoken=len(self._spoken),
-                        diagnostics=snapshot.get('diagnostics') or {'reason':'游戏脚本未返回筛选统计，请确认已重载最新脚本'}), minimum=5, level=logging.DEBUG)
+                    diagnostics = snapshot.get('diagnostics') or {}
+                    if diagnostics.get('reason') == 'map_closed':
+                        self._report('等待地图', {'map_ui': False}, level=logging.DEBUG)
+                    else:
+                        self._report('扫描', dict(map_ui=snapshot.get('map_ui'),scope=snapshot.get('scope'),
+                            candidates=len(snapshot.get('events') or []),queued=len(self._pending),spoken=len(self._spoken),
+                            diagnostics=diagnostics or {'reason':'游戏脚本未返回筛选统计，请确认已重载最新脚本'}), minimum=5, level=logging.DEBUG)
                     scope = snapshot.get('scope')
                     if self._scope != scope:
                         LOG.info('血月语音[场景变化] %s -> %s；停止旧播报并清空队列', self._scope, scope)

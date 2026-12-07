@@ -90,7 +90,7 @@ class FakeFrida:
 
 def test_detect_wmpf_version_prefers_highest_directory(tmp_path, monkeypatch):
     engine, _ = modules()
-    runtime = tmp_path / "RadiumWMPF"
+    runtime = tmp_path / "Users" / "123" / "AppData" / "RadiumWMPF"
     (runtime / "25715").mkdir(parents=True)
     (runtime / "25799").mkdir()
     (runtime / "30000").mkdir()
@@ -106,10 +106,21 @@ def test_detect_wmpf_version_prefers_highest_directory(tmp_path, monkeypatch):
 
 def test_detect_wmpf_version_reads_directory_in_path(tmp_path, monkeypatch):
     engine, _ = modules()
-    target = tmp_path / "RadiumWMPF" / "25799"
+    runtime = tmp_path / "Users" / "123" / "AppData" / "radiumwmpf"
+    target = runtime / "25799" / "bin"
     target.mkdir(parents=True)
+    (runtime / "30000").mkdir()
     monkeypatch.setattr(engine, "tools_root", lambda: tmp_path / "tools")
     assert engine.DebugEngine._detect_wmpf_version(None, str(target / "WeChatAppEx.exe")) == 25799
+
+
+@pytest.mark.parametrize("runtime_folder", ["RadiumWMPF", "RadiumWMPF-backup"])
+def test_detect_wmpf_version_rejects_numeric_profile_without_version(tmp_path, runtime_folder):
+    engine, _ = modules()
+    runtime = tmp_path / "Users" / "123" / "AppData" / runtime_folder
+    runtime.mkdir(parents=True)
+    with pytest.raises(RuntimeError, match="cannot detect WMPF version from path"):
+        engine.DebugEngine._detect_wmpf_version(None, str(runtime / "WeChatAppEx.exe"))
 
 
 def test_normalize_detected_config_adds_version():

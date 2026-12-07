@@ -2,8 +2,10 @@
 function createPveAssistOverlay(g,cc,modules) {
   const ui=g.UIManager.ins,valid=n=>!!n && (typeof cc.isValid==='function'?cc.isValid(n,true):n.isValid!==false),num=v=>Number(v && v.toNumber?v.toNumber():v);
   const nodes=new Map(),tracked=new Map(),patches=[];
+  const supportedTypes=new Set([1,2,3,4,5,6,7,9,10,11,12,14,17,21,22,23,27]);
   let battle=null,config=null,helpers=null,host=null,expanded=true,tab='home',zList='monsters',page=0,position=null,model=[],lanterns=[],lastSpeedUi=null,previousHeight=0,waveUnavailable=false;
   const LANTERN_SKILL=10006, LANTERN_ALERT_SECONDS=1;
+  let lastMonsterScan=-Infinity;
   const zcfg=()=>config && config.zhongkui || {};
   const isZ=()=>battle && [10,11].includes(battle.world.options.battleData.type);
   const activeZ=()=>isZ() && zcfg().enabled;
@@ -34,13 +36,11 @@ function createPveAssistOverlay(g,cc,modules) {
       }
     }
   }
-  function project(entity) {
+  function project(entity,cameras,targetTransform) {
     const node=entity.compCharacterNodeView && entity.compCharacterNodeView.node;
-    if(!valid(node) || !node.worldPosition || !ui.camera || !battle.world.battleNode)return null;
-    const cameras=battle.world.battleNode.getComponentsInChildren(cc.Camera);
+    if(!valid(node) || !node.worldPosition || !targetTransform)return null;
     const camera=cameras.find(c=>c.enabledInHierarchy!==false && c.camera && (!c.visibility || (c.visibility & node.layer)!==0));
-    const targetTransform=host.getComponent(cc.UITransform);
-    if(!camera || !targetTransform || !ui.camera.camera)return null;
+    if(!camera)return null;
     const screen=new cc.Vec3(),world=new cc.Vec3(),out=new cc.Vec3();
     camera.camera.worldToScreen(screen,node.worldPosition);
     ui.camera.camera.screenToWorld(world,screen);targetTransform.convertToNodeSpaceAR(world,out);
@@ -114,6 +114,13 @@ function createPveAssistOverlay(g,cc,modules) {
     while(tracked.size>limit)tracked.delete([...tracked.keys()].at(-1));
     model=[...tracked.values()];
   }
+  function refreshMonsters(){
+    const now=Date.now();
+    if(!activeZ() || now-lastMonsterScan<250)return;
+    lastMonsterScan=now;
+    if(g.e0e1Perf)g.e0e1Perf.measure('pve.monsters.scan.sync',scanMonsters,null,[]);
+    else scanMonsters();
+  }
   function animate(node){if(!valid(node))return;if(cc.tween && cc.Vec3){if(cc.Tween)cc.Tween.stopAllByTarget(node);cc.tween(node).to(.09,{scale:new cc.Vec3(.96,.96,1)}).to(.13,{scale:new cc.Vec3(1,1,1)}).start();}}
   function widget(key,parent,width,height,options={}) {
     let x=nodes.get(key);
@@ -141,9 +148,15 @@ function createPveAssistOverlay(g,cc,modules) {
       }
     }
     x.options=options;x.seen=true;
-    if(x.width!==width || x.height!==height){x.width=width;x.height=height;x.transform.setContentSize(width,height);x.tt.setContentSize(width-10,height-4);}
-    if(!x.node.active)x.node.active=true;x.label.string=options.text || '';const units=Math.max(1,...x.label.string.split('\n').map(line=>[...line].reduce((n,c)=>n+(c.charCodeAt(0)>255?1:.6),0)));
-    x.label.fontSize=Math.min(options.font || 17,Math.max(11,Math.floor((width-12)/units)));paint(x);return x;
+    const resized=x.width!==width || x.height!==height,text=options.text || '',font=options.font || 17;
+    if(resized){x.width=width;x.height=height;x.transform.setContentSize(width,height);x.tt.setContentSize(width-10,height-4);}
+    if(!x.node.active)x.node.active=true;
+    if(resized || x.label.string!==text || x.baseFont!==font){
+      if(x.label.string!==text)x.label.string=text;
+      const units=Math.max(1,...text.split('\n').map(line=>[...line].reduce((n,c)=>n+(c.charCodeAt(0)>255?1:.6),0)));
+      x.label.fontSize=Math.min(font,Math.max(11,Math.floor((width-12)/units)));x.baseFont=font;
+    }
+    paint(x);return x;
   }
   function paint(x) {
     if(!valid(x.node))return;
@@ -186,7 +199,6 @@ function createPveAssistOverlay(g,cc,modules) {
     if(num(battle.world.battleTime.timeScale)===0 || ['dialog','popup'].some(key=>ui[key] && ui[key].children.some(n=>valid(n) && n.active!==false && n.activeInHierarchy!==false))){hideUnused();return;}
     const visible=cc.view.getVisibleSize(),w=Math.min(390,visible.width-24);
     if(!position)position={x:visible.width/2-w/2-12,y:visible.height/2-190};
-    const chain=chainLines();
     if(!expanded){
       position.x=Math.max(-visible.width/2+45,Math.min(visible.width/2-45,position.x));
       position.y=Math.max(-visible.height/2+48,Math.min(visible.height/2-48,position.y));
@@ -195,13 +207,14 @@ function createPveAssistOverlay(g,cc,modules) {
       // A breathing ring remains visible even when the player has not tapped yet.
       const radius=44+Math.sin(Date.now()/450)*2;ball.graph.lineWidth=2;ball.graph.strokeColor=color(115,190,255,180);ball.paintSignature=null;ball.graph.circle(0,0,radius);ball.graph.stroke();hideUnused();return;
     }
-    const body=tab==='chain'?chain:tab==='zhongkui' || tab==='none'?[]:['选择下方菜单','控制链：查看衔接与十绝阵',lanternAvailable()?'钟馗伏魔：怪物定位、提灯预警与3倍速':'钟馗伏魔：怪物定位与3倍速'];
+    const body=tab==='chain'?chainLines():tab==='zhongkui' || tab==='none'?[]:['选择下方菜单','控制链：查看衔接与十绝阵',lanternAvailable()?'钟馗伏魔：怪物定位、提灯预警与3倍速':'钟馗伏魔：怪物定位与3倍速'];
     const zkLines=tab==='zhongkui'?(activeZ()?[]:[isZ()?'请在桌面GUI开启钟馗伏魔':'当前不是钟馗伏魔']):[];
     const contents=[...body,...zkLines];
-    if(tab==='chain' && !chain.length)contents.push('首次释放已开启控制链的天书后显示状态');
+    if(tab==='chain' && !body.length)contents.push('首次释放已开启控制链的天书后显示状态');
     const actionHeight=tab==='chain' && config.shijue || tab==='zhongkui' && activeZ()?42:0;
     const allowLanternAssist=lanternAvailable();
     const showLists=tab==='zhongkui' && activeZ() && (zcfg().show_monsters || allowLanternAssist);
+    if(showLists)refreshMonsters();
     const listMenuHeight=showLists && allowLanternAssist && zcfg().show_monsters?36:0;
     const showLanterns=showLists && allowLanternAssist && (!zcfg().show_monsters || zList==='lanterns');
     const listLayout=showLists?monsterLayout(visible,contents.length*25+actionHeight+listMenuHeight,showLanterns?lanterns:model):null;
@@ -248,6 +261,8 @@ function createPveAssistOverlay(g,cc,modules) {
     const title=showLanterns?(lanterns.length?`未受控提灯 · ${lanterns.length} 只`:waveUnavailable?'波次配置未匹配':'暂无未受控提灯'):
       phase?`最低存活波次：第${phase.wave}波`:waveUnavailable?'波次配置未匹配':'等待怪物入场';
     widget('pve.monsters.title',parent,width-8,30,{text:title,font:16}).node.setPosition(0,top-16,0);
+    const cameras=ui.camera?.camera ? battle.world.battleNode?.getComponentsInChildren?.(cc.Camera) || [] : [];
+    const transform=cameras.length?host.getComponent(cc.UITransform):null;
     shown.forEach((m,i)=>{
       const idx=page*perPage+i+1,dead=!!m.deadUntil;
       const hp=dead?'已死亡':`${Math.round(m.ratio*10000)/100}%  ${formatHp(m.hp)}/${formatHp(m.max)}`;
@@ -256,7 +271,7 @@ function createPveAssistOverlay(g,cc,modules) {
       const text=showLanterns?`${idx}. ${m.warning?'！ ':''}提灯 · 第${m.wave}波\n${hp} · ${attack}`:
         `${idx}. ${m.name} · 第${m.wave}波\n${hp}`;
       widget('pve.monster.'+i,parent,width-12,52,{text,font:14,ratio:m.ratio,dead,fill:m.warning?color(137,51,30):undefined}).node.setPosition(0,top-61-i*55,0);
-      if(!dead && m.entity){const point=project(m.entity);if(point)drawArrow(idx,point,visible,m.warning);}
+      if(!dead && m.entity){const point=project(m.entity,cameras,transform);if(point)drawArrow(idx,point,visible,m.warning);}
     });
     if(pages>1){widget('pve.prev',parent,(width-20)/2,28,{text:'◂ 上一页',click(){page=Math.max(0,page-1);render();}}).node.setPosition(-width/4,top-36-shown.length*55-16,0);
       widget('pve.next',parent,(width-20)/2,28,{text:'下一页 ▸',click(){page=Math.min(pages-1,page+1);render();}}).node.setPosition(width/4,top-36-shown.length*55-16,0);}
@@ -265,7 +280,10 @@ function createPveAssistOverlay(g,cc,modules) {
   function drawArrow(index,p,visible,warning){
     const x=Math.max(-visible.width/2+20,Math.min(visible.width/2-20,p.x)),y=Math.max(-visible.height/2+15,Math.min(visible.height/2-85,p.y));
     const marker=widget('pve.arrow.'+index,host,34,64,{text:String(index)+(warning?'！':''),font:17,external:true});marker.node.setPosition(x,y+45,0);
-    marker.paintSignature=null;const g=marker.graph;g.clear();
+    warning=!!warning;
+    if(marker.arrowWarning===warning)return;
+    marker.arrowWarning=warning;
+    const g=marker.graph;g.clear();
     // White outer silhouette + saturated blue remains distinct against dark/blue backgrounds.
     for(const [c,width] of [[color(255,255,255),8],[warning?color(241,80,36):color(35,114,255),4]]) {
       g.strokeColor=c;g.lineWidth=width;g.moveTo(0,-4);g.lineTo(0,-29);g.moveTo(-9,-20);g.lineTo(0,-29);g.lineTo(9,-20);g.stroke();
@@ -274,14 +292,16 @@ function createPveAssistOverlay(g,cc,modules) {
   }
   return {
     update(next,cfg,h){
-      if(!next || !cfg.enabled || !new Set([1,2,3,4,5,6,7,9,10,11,12,14,17,21,22,23,27]).has(next.world.options.battleData.type) || next.world.options.isReplay){this.clear();return;}
+      if(!next || !cfg.enabled || !supportedTypes.has(next.world.options.battleData.type) || next.world.options.isReplay){this.clear();return;}
       if(battle && battle.world!==next.world)this.clear();
       battle=next;config=cfg;helpers=h;host=ui.system;
+      if(!lanternAvailable() && lanterns.length)lanterns=[];
       if(!valid(host)){destroyNodes();return;}
-      patchSpeed();scanMonsters();render();
+      patchSpeed();render();
     },
     snapshot(){return {active:!!activeZ(),waveUnavailable,updatedAt:Date.now(),expanded,tab,nodeCount:nodes.size,visibleNodeCount:[...nodes.values()].filter(x=>valid(x.node) && x.node.active!==false).length,monsters:model.map(({entity,...m})=>m),lanterns:lanterns.map(({entity,...m})=>m),speedUnlocked:activeZ() && !!zcfg().unlock_speed};},
-    clear(){restoreSpeed();destroyNodes();tracked.clear();model=[];lanterns=[];battle=null;config=null;host=null;expanded=true;tab='home';zList='monsters';page=0;previousHeight=0;waveUnavailable=false;},
+    readStatus(){refreshMonsters();return this.snapshot();},
+    clear(){restoreSpeed();destroyNodes();tracked.clear();model=[];lanterns=[];battle=null;config=null;host=null;expanded=true;tab='home';zList='monsters';page=0;previousHeight=0;waveUnavailable=false;lastMonsterScan=-Infinity;},
     destroy(){this.clear();}
   };
 }

@@ -614,7 +614,7 @@ function createBattleAssistRuntime(g, allowLanternAssist=false) {
       discover();if(timer===null)timer=setInterval(()=>{try{discover();}catch(e){console.error('[对战辅助]',e);}},250);
     },
     resourceStatus(){const o=pveOverlay && pveOverlay.snapshot();return {worlds:bindings.size,chains:[...bindings.values()].reduce((n,b)=>n+b.chains.size,0),timer:timer!==null,speedWorlds:speedViews.size,overlayNodes:o?o.nodeCount:0};},
-    pveStatus(){return pveOverlay?pveOverlay.snapshot():null;},
+    pveStatus(){return pveOverlay?pveOverlay.readStatus():null;},
     timingPreview(){
       if(!modules || destroyed)return [];
       const result=[];

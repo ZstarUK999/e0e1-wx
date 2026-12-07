@@ -542,27 +542,33 @@ class DebugEngine:
         return "radiumwmpf" in normalized and "wmpf_applet" not in normalized
 
     def _detect_wmpf_version(self, proc_path: str) -> int:
-        """从 RadiumWMPF 目录解析运行环境版本，取数字最大的版本目录。
-
-        不能按「有没有配置文件」挑版本：那样会拿旧版本的偏移去 hook 新版本运行时
-        （例如用 25715 的配置 hook 实际加载的 25799），直接把小程序搞崩。
-        缺配置时由 _start_frida_sync 走自动检测兜底。
-        """
+        """从 RadiumWMPF 的版本子目录解析运行时版本。"""
         runtime_dir = Path(str(proc_path or "")).parent
-
-        # 1) 路径里带纯数字目录段（如 ...\RadiumWMPF\25715\WeChatAppEx.exe）
-        for part in reversed(runtime_dir.parts):
-            if part.isdigit():
-                return int(part)
-
-        # 2) 可执行文件直接放在 RadiumWMPF 根目录时，扫它的数字子目录
-        candidates = sorted(
-            (int(entry.name) for entry in runtime_dir.iterdir() if entry.is_dir() and entry.name.isdigit()),
-            reverse=True,
-        ) if runtime_dir.is_dir() else []
-        if not candidates:
+        wmpf_root = next(
+            (directory for directory in (runtime_dir, *runtime_dir.parents)
+             if directory.name.casefold() == "radiumwmpf"),
+            None,
+        )
+        if wmpf_root is None:
             raise RuntimeError("[frida] cannot detect WMPF version from path")
-        return candidates[0]
+
+        relative_parts = runtime_dir.relative_to(wmpf_root).parts
+        if relative_parts:
+            version_dir = relative_parts[0]
+            if version_dir.isascii() and version_dir.isdigit():
+                return int(version_dir)
+            raise RuntimeError("[frida] cannot detect WMPF version from path")
+
+        # 根目录启动时，以最新版本目录为准，即使该版本还没有偏移配置。
+        if wmpf_root.is_dir():
+            version = max(
+                (int(entry.name) for entry in wmpf_root.iterdir()
+                 if entry.name.isascii() and entry.name.isdigit() and entry.is_dir()),
+                default=0,
+            )
+            if version:
+                return version
+        raise RuntimeError("[frida] cannot detect WMPF version from path")
 
     def _find_wmpf_pids_win(self):
         """Windows: find the main WeChatAppEx.exe PID via PPID frequency."""

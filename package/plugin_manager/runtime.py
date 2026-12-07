@@ -18,7 +18,7 @@ from . import server_client, updater
 from .automation import AutomationScheduler
 from .build_info import current as build_info
 from .features import DamageFeature, DesireFeature, SeasonFeature, TreasureFeature
-from .gate import PHASE_DENIED, PHASE_INIT, PHASE_MOUNTING, PHASE_WAIT_GAME
+from .gate import PHASE_DENIED, PHASE_INIT, PHASE_MOUNTING, PHASE_RETRY, PHASE_WAIT_GAME
 from .session import GameSession, wechat_ready
 from .state import RuntimeState
 from .reconnect import WechatReconnect
@@ -27,6 +27,12 @@ from .auction import AuctionFeature
 from .transport import PluginTransport, TARGET_APPID, CdpConnectionPending
 
 LOG = logging.getLogger('plugin_manager')
+
+
+def _season_account_platform(account):
+    prefix=str(account).split(':',1)[0]
+    return {'微信':'wechat','抖音':'douyin','抖音 PC':'douyin','应用宝':'androws',
+            'wechat':'wechat','douyin':'douyin','androws':'androws'}.get(prefix,'wechat')
 
 
 class PluginRuntime(QObject):
@@ -65,10 +71,13 @@ class PluginRuntime(QObject):
         self.season.voice = self.voice
         from .season_insight import SeasonInsightFeature
         self.season_insight = SeasonInsightFeature(self.transport,self.state,window.pages['season_insight'],self.damage,
-            busy=lambda:self.automation.busy or self.desire.busy)
+            busy=lambda:self.automation.busy or self.desire.busy, activity=window.pages['season_activity'],
+            activity_settlements=window.pages['legion'].bloodmoon)
         from .flag_upgrade import FlagUpgradeFeature
         self.flag_upgrade = FlagUpgradeFeature(self.transport, self.state, window.pages['flag_upgrade'])
         self.legion=LegionFeature(self.transport,self.state,window.pages['legion'])
+        self.season.player_db=self.legion.scanner.db
+        window.pages['season_insight'].live_affiliations=self.bloodmoon_affiliations
         window.pages['season_insight'].sync_requested.connect(self.sync_season_members)
         self.legion.scanner.set_auto_start(window.store.snapshot()['ui']['legion_scan_auto_start'])
         window.store.changed.connect(lambda config: self.legion.scanner.set_auto_start(config['ui']['legion_scan_auto_start']))
@@ -92,6 +101,7 @@ class PluginRuntime(QObject):
         self._next_overlay_sync = 0.0
         self._overlay_error = False
         self._next_battle_timing = 0.0
+        self._next_bloodmoon_roster = 0.0
         self._next_energy = 0.0
         self._next_summary = time.monotonic() + 3600
         from .runtime_memory import RuntimeMemoryMonitor
@@ -158,12 +168,29 @@ class PluginRuntime(QObject):
         if self._player_request_job and not self._player_request_job.done():return
         self._player_request_job=asyncio.create_task(self._fetch_scanned_player())
 
+    def bloodmoon_affiliations(self, account, war_id):
+        db=self.legion.scanner.db
+        if _season_account_platform(account)==db.platform:
+            return db.bloodmoon_affiliations(war_id)
+        return []
+
+    async def _capture_bloodmoon_roster(self, epoch, now):
+        read = getattr(self.transport, 'season_insight', None)
+        if read is None or now < self._next_bloodmoon_roster:
+            return
+        self._next_bloodmoon_roster = now + 5
+        try:
+            snapshot = await read('live_roster', {})
+            if not snapshot or self.state.closing or self.session.stale(epoch):
+                return
+            await asyncio.to_thread(self.legion.scanner.db.save_bloodmoon_participants,
+                                    snapshot['warId'], snapshot['rows'])
+        except Exception as exc:
+            LOG.debug('读取或保存血月实战名单失败：%s', exc)
+
     def sync_season_members(self, payload):
         panel=self.window.pages['season_insight']
-        # Legacy caches had no platform prefix and were WeChat-only.
-        account=str(payload['account'])
-        platform=account.split(':',1)[0] if account.split(':',1)[0] in ('wechat','douyin','androws','微信','抖音','应用宝') else 'wechat'
-        platform={'微信':'wechat','抖音':'douyin','应用宝':'androws'}.get(platform,platform)
+        platform=_season_account_platform(payload['account'])
         scanner=self.legion.scanner
         current={'微信':'wechat','抖音':'douyin','应用宝':'androws'}.get(self.platform_name,'douyin')
         if platform!=current or platform!=scanner.db.platform:
@@ -230,7 +257,8 @@ class PluginRuntime(QObject):
         if self.blank_recovery is not None and self.window.store.snapshot()['ui'].get('blank_recovery', True):
             active = bool(self.state.installed) or self.automation.running or self.automation.busy or self.desire.busy
             self.blank_recovery.observe(active)
-            if self._recovery_job is None or self._recovery_job.done():
+            if ((self._recovery_job is None or self._recovery_job.done())
+                    and time.monotonic() >= max(self.blank_recovery.next_check, self.blank_recovery.next_restart)):
                 self._recovery_job = loop.create_task(self._check_blank_game(active))
             if self.blank_recovery.restarting:
                 return
@@ -339,6 +367,7 @@ class PluginRuntime(QObject):
         if self.session.note_engine_state(state):
             self.voice.reset()
             self.voice.cancel_manual()
+            self.legion.scanner.set_ready(None)
             self._player_snapshot = None
             self.window.reset_session()
             # 会话变了就退回门禁：游戏关了就是等玩家重开，还在就只是要重新挂载脚本。
@@ -423,7 +452,7 @@ class PluginRuntime(QObject):
             return
         self._next_overlay_sync = time.monotonic() + 1.0
         enabled = self.window.store.snapshot()['ui'].get('automation_overlay', False)
-        if not enabled:
+        if not enabled or not (self.automation.running or self.automation.stopping):
             if self._overlay_session == self.state.installed:
                 await sync({'active': False, 'run_id': self.automation.run_id})
                 self._overlay_session = None
@@ -431,7 +460,7 @@ class PluginRuntime(QObject):
         self._overlay_session = self.state.installed
         active = self.automation.active
         payload = {'run_id': self.automation.run_id,
-                   'active': self.automation.running or self.automation.stopping,
+                   'active': True,
                    'task': '',
                    'phase': 'running' if active else 'waiting',
                    'status': '等待当前操作安全收尾' if self.state.stop_operation else '等待下一项定时任务'}
@@ -470,28 +499,41 @@ class PluginRuntime(QObject):
             panel.set_monster_status(status, stale=stale)
 
     async def _sync_battle_assist_timing(self, config):
-        getter=getattr(self.transport,'battle_assist_timing',None)
-        if not (config.get('battle_assist') or {}).get('enabled') or not getter:
-            self._publish_zhongkui(None)
-            self._publish_battle_assist_timing([])
+        visible = self.window.stack.currentWidget()
+        pages = self.window.pages
+        if visible is None:
+            return
+        if visible is pages.get('zhongkui'):
+            getter = getattr(self.transport, 'battle_assist_status', None)
+            publish = self._publish_zhongkui
+            empty = None
+        elif visible in (pages.get('battle_assist'), pages.get('control_chain')):
+            getter = getattr(self.transport, 'battle_assist_timing', None)
+            publish = self._publish_battle_assist_timing
+            empty = []
+        else:
+            return
+        settings = config.get('battle_assist') or {}
+        if (not settings.get('enabled') or not getter
+                or (visible is pages.get('zhongkui') and not settings.get('zhongkui', {}).get('enabled'))):
+            publish(empty)
             return
         if time.monotonic()<self._next_battle_timing:return
         self._next_battle_timing=time.monotonic()+1
         epoch=(self.session.engine_state.get('cdp_port') or self.session.engine_state.get('transport_key'), self.session.engine_state.get('miniapp_epoch'))
         try:
-            rows=await getter()
-            status_getter=getattr(self.transport,'battle_assist_status',None)
-            status=await status_getter() if status_getter else None
+            value=await getter()
         except Exception:
-            self._publish_zhongkui(None, stale=True)
-            self._publish_battle_assist_timing([])
+            if visible is pages.get('zhongkui'):
+                self._publish_zhongkui(None, stale=True)
+            else:
+                publish(empty)
             return
         if self.state.closing or not self.state.installed or self.session.stale(epoch):
-            self._publish_zhongkui(None)
-            self._publish_battle_assist_timing([])
+            publish(empty)
             return
-        self._publish_zhongkui(status if isinstance(status,dict) else None)
-        self._publish_battle_assist_timing(rows if isinstance(rows,list) else [])
+        expected = dict if visible is pages.get('zhongkui') else list
+        publish(value if isinstance(value, expected) else empty)
 
     async def _ensure_startup(self):
         if getattr(self,'_startup_checked',True):return True
@@ -508,15 +550,20 @@ class PluginRuntime(QObject):
         if now<getattr(self,'_next_startup_retry',0.0):return False
         self._next_startup_retry=now+20
         from .startup_launch import ensure_game_started
-        self.window.action_label.setText(f'正在检查{self.platform_name}游戏，未运行时自动打开')
+        checking=f'正在检查{self.platform_name}游戏，未运行时自动打开'
+        self.window.action_label.setText(checking)
+        self.window.set_gate(PHASE_INIT,checking)
         if self.platform_name not in ('微信','应用宝'):
             self.session.request_debug()
         try:
             await ensure_game_started(self.platform_name,
                 before_open=self.session.prepare_reopen if self.platform_name in ('微信','应用宝') else None)
         except Exception as exc:
+            if self.state.closing:return False
             self._next_startup_retry=time.monotonic()+20
-            self.window.action_label.setText('启动未完成，20秒后重试：'+str(exc))
+            message=f'20秒后自动重试：{exc}'
+            self.window.action_label.setText(message)
+            self.window.set_gate(PHASE_RETRY,message)
             LOG.warning('%s游戏启动检查未完成，20秒后自动重试：%s',self.platform_name,exc)
             return False
         if self.state.closing:return False
@@ -532,6 +579,7 @@ class PluginRuntime(QObject):
                 # Bloodmoon needs 50–100 ms target checks, not a full GUI/CDP
                 # refresh at that rate. Keep connection/configuration work at 1 Hz.
                 config = self.window.store.snapshot()
+                poll_commands_ready = getattr(self.transport,'poll_commands_ready',None)
                 if self.season_insight.replay_job and not self.season_insight.replay_job.done():
                     # Replay owns the temporary collector and game scene until
                     # its final snapshot is saved; do not schedule game actions.
@@ -544,16 +592,17 @@ class PluginRuntime(QObject):
                         and not self.session.stale(self.state.epoch)
                         and config == self.state.configured
                         and now < getattr(self, '_next_full_poll', 0.0)):
-                    if not self.automation.busy:
+                    if not self.automation.busy and (not poll_commands_ready or poll_commands_ready()):
                         await self.season.poll(config)
                         self.timer.setInterval(self.season.scan_interval_ms)
                     return
                 self._next_full_poll = now + 1.0
                 if not await self._ensure_startup():return
                 self._observe_restart_tasks()
-                await self._sync_optional_controls()
-                if self.window.store.snapshot()['ui'].get('memory_poll', False):
-                    await self.memory_monitor.sample(self.transport,self.state.installed)
+                if not poll_commands_ready:
+                    await self._sync_optional_controls()
+                    if self.window.store.snapshot()['ui'].get('memory_poll', False):
+                        await self.memory_monitor.sample(self.transport,self.state.installed)
                 if self.wechat_reconnect and self.transport.connected and getattr(self.transport, 'context_id', None) is not None:
                     message = await self.wechat_reconnect.poll(self.window.store.snapshot()['ui'])
                     if message:
@@ -594,12 +643,13 @@ class PluginRuntime(QObject):
                         state.get('error') or state.get('message') or '正在建立调试链路',
                     )
                     return
-                if self.automation.busy:
+                if self.automation.busy and not poll_commands_ready:
                     return
                 epoch = (state.get('cdp_port') or state.get('transport_key'), state.get('miniapp_epoch'))
                 await self.session.connect(state.get('cdp_port') or state.get('transport_key'), epoch)
                 # 先只读确认上一命令终态；不把超时当取消，不重放游戏动作。
-                await self.transport.wait_idle()
+                if not poll_commands_ready:
+                    await self.transport.wait_idle()
                 probe = await self.session.probe()
                 if self.state.closing or self.automation.busy:
                     return
@@ -610,6 +660,12 @@ class PluginRuntime(QObject):
                     self.window.set_connection(connected=False, message='等待遗弃之地，当前不是目标游戏')
                     self.window.set_gate(PHASE_WAIT_GAME, '当前打开的不是《遗弃之地》')
                     return
+                if poll_commands_ready:
+                    if not poll_commands_ready():
+                        return
+                    await self._sync_optional_controls()
+                    if self.window.store.snapshot()['ui'].get('memory_poll', False):
+                        await self.memory_monitor.sample(self.transport,self.state.installed)
                 # 挂载只依赖游戏运行环境，不要求大厅或任何开屏已经关闭。
                 if self.state.installed and (epoch != self.state.epoch or probe.get('resident_id') != self.state.installed):
                     self.state.installed = self.state.configured = None
@@ -658,6 +714,9 @@ class PluginRuntime(QObject):
                     self.state.configured = config
                 if not self.state.closing and not self.session.stale(epoch) and hasattr(self.legion,'scanner'):
                     self.legion.scanner.set_ready(self.state.installed)
+                    if (not self.state.blocked and self.state.configured == config and
+                            (not poll_commands_ready or poll_commands_ready())):
+                        await self._capture_bloodmoon_roster(epoch, now)
                 if self.state.closing or self.automation.busy or self.session.stale(epoch):
                     return
                 config = self.window.store.snapshot()
@@ -666,6 +725,7 @@ class PluginRuntime(QObject):
                 # resident with the same ID, before unrelated feature polls run.
                 readers_ready = self.state.configured == config and not bool(self.state.blocked)
                 self.window.pages['season_insight'].set_ready(readers_ready)
+                self.window.pages['season_activity'].set_ready(readers_ready)
                 self.window.pages['flag_upgrade'].set_ready(readers_ready)
                 self.window.set_debug_link(f'devtools://devtools/bundled/inspector.html?ws=127.0.0.1:{state["cdp_port"]}' if state.get('cdp_port') else '')
                 initializing = self._feature_ready_session != self.state.installed
@@ -681,7 +741,8 @@ class PluginRuntime(QObject):
                 await self.season.poll(self.window.store.snapshot())
                 await self._sync_battle_assist_timing(self.window.store.snapshot())
                 self.timer.setInterval(self.season.scan_interval_ms if config.get('bloodmoon', {}).get('enabled') else 1000)
-                if self.window.store.snapshot()['player']['enabled'] and self._player_target_id is None:
+                player_visible = self.window.stack.currentWidget() is self.window.pages['player']
+                if player_visible and self.window.store.snapshot()['player']['enabled'] and self._player_target_id is None:
                     feature_stage('玩家信息')
                     snapshot = await self.transport.call('player_information')
                     if self.state.closing or self.session.stale(epoch):

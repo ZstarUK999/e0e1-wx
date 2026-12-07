@@ -3,6 +3,7 @@
 阶段由 PluginRuntime 按真实连接进度推进，不靠定时器猜：
 
     init       调试链路（frida hook／CDP）建立中 → "初始化中" + 转圈
+    retry      本次启动失败，等待自动重试      → 明示失败原因
     wait_game  链路已就绪，等目标游戏接入       → "请打开游戏"
     mounting   目标游戏已接入，挂载脚本中       → "游戏已打开，正在挂载脚本"
     denied     玩家ID读到了但授权对不上         → 明示原因与读到的ID
@@ -19,12 +20,14 @@ from PySide6.QtGui import QColor, QPainter, QPalette
 from PySide6.QtWidgets import QLabel, QVBoxLayout, QWidget
 
 PHASE_INIT = "init"
+PHASE_RETRY = "retry"
 PHASE_WAIT_GAME = "wait_game"
 PHASE_MOUNTING = "mounting"
 PHASE_DENIED = "denied"
 
 PHASE_TITLES = {
     PHASE_INIT: "初始化中",
+    PHASE_RETRY: "启动未完成",
     PHASE_WAIT_GAME: "请打开游戏",
     PHASE_MOUNTING: "游戏已打开，正在挂载脚本",
     PHASE_DENIED: "此账号未授权",

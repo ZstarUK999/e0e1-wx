@@ -16,7 +16,7 @@
 //   · 仅显示客户端已同步数据，不改角色状态；提前窗口允许请求，由服务端判定开战资格。
 
 await (async function () {
-  var g = globalThis, VERSION = '2026-11-21-bloodmoon-event-v33', restored = null;
+  var g = globalThis, VERSION = '2026-11-28-bloodmoon-map-scope-v38', restored = null;
   if (g.e0e1Season) {
     if (g.e0e1Season.version === VERSION) return;
     var previous = await g.e0e1Season.diagnose();
@@ -32,13 +32,17 @@ await (async function () {
   var lib = {};
   var actionTrace = null, serial = 0;
   function trace(step, values) {
+    var waitingForRole = step === 'branch.stop' && values.status === 'unavailable' &&
+      (values.message === '当前没有自己的战场角色' || values.message === '当前没有自己的战场角色（可能还未入场）');
+    if (waitingForRole && !actionTrace) return;
     // Freeze before awaiting: later map sync must not rewrite earlier evidence.
     var snapshot;
     try { snapshot = JSON.parse(JSON.stringify(values || {})); }
     catch (e) { snapshot = { serializationError: String(e), fields: Object.keys(values || {}) }; }
     var row = { step: step, at: Date.now(), values: snapshot };
     if (actionTrace) actionTrace.push(row);
-    if(/^automationEvents\.(begin|end)$/.test(step))return;
+    if (waitingForRole) return;
+    if(/^(automationEvents|voiceSnapshot)\.(begin|end)$/.test(step))return;
     // Realtime detail is batched back to the file logger, never spammed through console events.
     if(automation && (automation.config || /^attack\.packet/.test(step))){
       automationEvent('debug_trace',{step:step,values:snapshot},/exception/.test(step)?'ERROR':'DEBUG');
@@ -205,6 +209,35 @@ await (async function () {
     var cfg = lib.uiConfig && lib.uiConfig[id];
     return cfg && g.UIManager && g.UIManager.ins ? g.UIManager.ins.findOpen(cfg) : null;
   }
+  function openSeasonMap() {
+    var map=openUI('SeasonMapUI'), node=map?.node;
+    return map && node?.isValid!==false && node?.active!==false && node?.activeInHierarchy!==false ? map : null;
+  }
+  function openBattlefield() {
+    return module_()?.enteredMapId ? openSeasonMap() : null;
+  }
+  function activeBattleRole(role) {
+    return role && [1,2,3].includes(num(role.state));
+  }
+  var battleWindow=null;
+  function battlefieldPhase() {
+    var m=module_();
+    if(!openBattlefield() || m.isPureWatcher?.()){battleWindow=null;return 'closed';}
+    if(typeof m.getSeasonBattleDisplayBattleStartTime!=='function' ||
+       typeof m.getSeasonBattleFormalBattleStartTime!=='function')return 'battle';
+    var now=num(lib.clock?.serverTime);
+    if(!now)return 'closed';
+    if(!battleWindow || battleWindow.module!==m || battleWindow.war!==m.enteredMapId){
+      var data=mapData(), bTimeId=num(data?.bTimeId);
+      if(!bTimeId || (data.id && String(data.id)!==String(m.enteredMapId)))return 'closed';
+      var opens=num(m.getSeasonBattleDisplayBattleStartTime(bTimeId));
+      var starts=num(m.getSeasonBattleFormalBattleStartTime(bTimeId));
+      if(opens<=0 || starts<opens)return 'closed';
+      battleWindow={module:m,war:m.enteredMapId,opens:opens,starts:starts,ends:num(data.endTime)};
+    }
+    if(now<battleWindow.opens || (battleWindow.ends>0 && now>=battleWindow.ends))return 'closed';
+    return now<battleWindow.starts?'preentry':'battle';
+  }
 
   async function directRequest(name, params) {
     var fn = lib.defs.SeasonService && lib.defs.SeasonService[name];
@@ -273,6 +306,7 @@ await (async function () {
         total += num(r.power);
         return {
           roleId: num(r.id), name: r.name || '',
+          sName: r.sName || '',
           power: Array.isArray(r.planPower) && r.planPower.length ? num(r.planPower[0]) : null,
           season_power: Array.isArray(r.planPower) && r.planPower.length > 1 ? num(r.planPower[1]) : null,
           total_power: num(r.power),
@@ -358,19 +392,32 @@ await (async function () {
   // acceleration updates those timestamps without creating a new threat.
   var voiceRoutes = new Map(), voiceScope = '', voiceSerial = 0;
   async function voiceSnapshot() {
-    await libs();
-    var mapUI=openUI('SeasonMapUI'), mapNode=mapUI && mapUI.node;
-    var inMap=!!mapUI && (!mapNode || (mapNode.isValid!==false && mapNode.active!==false && mapNode.activeInHierarchy!==false));
-    var m=module_(), data=mapData(), me=myRole(), now=await serverNow(true);
+    if (!lib.uiConfig && g.System) lib.uiConfig=(await chunk('ui-common-cfg.ts')).CommonUICfgId;
+    var inMap=!!openSeasonMap();
+    if (inMap) {await libs();inMap=!!openSeasonMap();}
     var diagnostics={script_version:VERSION,map_ui:inMap,total_moves:0,active_marches:0,
       enemy_marches:0,water_marches:0,stealth_water:0,friendly_garrison:0,matched:0,skipped:{},samples:[]};
+    if (!inMap) {
+      voiceRoutes.clear();voiceScope='';
+      diagnostics.reason='map_closed';
+      return done({map_ui:false,scope:'',events:[],march_keys:[],server_now:0,diagnostics:diagnostics});
+    }
+    var now=await serverNow(true), phase=battlefieldPhase(), m=module_(), me=phase==='battle' && myRole();
     function skip(reason,detail){
       diagnostics.skipped[reason]=(diagnostics.skipped[reason]||0)+1;
       if(detail && diagnostics.samples.length<5)diagnostics.samples.push(Object.assign({reason:reason},detail));
     }
-    if(!inMap || !m || !data || !me || !m.enteredMapId || !now) {
+    inMap=!!openSeasonMap();
+    if(!inMap || phase!=='battle' || !now || !activeBattleRole(me)) {
       voiceRoutes.clear();voiceScope='';
-      diagnostics.reason=!inMap?'map_closed':!m?'module_missing':!data?'map_data_missing':!me?'self_missing':!m.enteredMapId?'war_missing':'clock_missing';
+      diagnostics.map_ui=inMap;
+      diagnostics.reason=!inMap?'map_closed':phase==='preentry'?'waiting_for_battle':phase!=='battle'?'war_missing':!me?'self_missing':!now?'clock_missing':'self_inactive';
+      return done({map_ui:false,scope:'',events:[],march_keys:[],server_now:now,diagnostics:diagnostics});
+    }
+    var data=mapData();
+    if(!data){
+      voiceRoutes.clear();voiceScope='';
+      diagnostics.reason='map_data_missing';
       return done({map_ui:false,scope:'',events:[],march_keys:[],server_now:now,diagnostics:diagnostics});
     }
     var side=typeof m.getSeasonMapMySideId==='function'?num(m.getSeasonMapMySideId()):num(me.lId);
@@ -496,6 +543,7 @@ await (async function () {
     try {
       var fresh=await march(args);
       if(args._automation_epoch!==undefined && args._automation_epoch!==automation.epoch)return {ok:false,status:'waiting',request_sent:false,message:'已停止旧的自动加速循环'};
+      if(args._automation_epoch!==undefined && battlefieldPhase()!=='battle')return {ok:false,status:'waiting',request_sent:false,message:'等待血月正式开战'};
       if(!fresh.ok)return fresh;
       if(!fresh.speed_up.available)return Object.assign(bad(fresh.speed_up.reasons.join('；'),'waiting'),
         {wait_ms:Math.max(0,num(fresh.speed_up.cool_down_until)-num(fresh.server_now))});
@@ -581,10 +629,10 @@ await (async function () {
     await libs();await serverNow(true);
     return candidateSnapshot(args || {});
   }
-  function candidateSnapshot(args) {
+  function candidateSnapshot(args, currentRole) {
     var m = module_();
     if (!m) return bad('血月模块尚未初始化');
-    var me = myRole();
+    var me = currentRole || myRole();
     if (!me) return bad('当前没有自己的战场角色');
     var clock = num(lib.clock && lib.clock.serverTime), context = attackContext(m, me, args, clock);
     var x = context.x, y = context.y;
@@ -853,6 +901,7 @@ await (async function () {
     retreat.timer=null;
     var delay=100;
     try {
+      if(battlefieldPhase()!=='battle'){stopRetreat('当前无法撤离，等待血月正式开战');return;}
       var m=module_(),me=myRole(),args=automation.config.attack;
       if(!m || !me || String(m.enteredMapId)!==retreat.war || num(me.id)!==retreat.self || ![1,2,3].includes(num(me.state))) {
         stopRetreat('已离开战场、阵亡或角色状态变化，停止撤离');return;
@@ -884,6 +933,7 @@ await (async function () {
   async function emergencyRetreat(args) {
     if(args && args.on===false){stopRetreat('已手动停止撤离');return automationEvents({});}
     if(!automation.enabled || !automation.config)return {ok:false,status:'unavailable',message:'请先开启血月功能'};
+    if(battlefieldPhase()!=='battle')return {ok:false,status:'waiting',message:'等待血月正式开战'};
     stopRetreat();retreat.active=true;retreat.target=null;retreat.status='正在准备撤离';
     var epoch=retreat.epoch;
     try {await libs();await serverNow(true);}
@@ -904,6 +954,7 @@ await (async function () {
   function removeBloodmoonOverlay() {
     if(bloodmoonOverlay.timer!==null)clearInterval(bloodmoonOverlay.timer);
     bloodmoonOverlay.timer=null;unmountBloodmoonOverlay();
+    clearDingPower();
   }
   function renderBloodmoonOverlay() {
     var cc=lib.cc,me=myRole(),host=g.UIManager && g.UIManager.ins && g.UIManager.ins.system;
@@ -1007,8 +1058,15 @@ await (async function () {
     place();
   }
   function refreshBloodmoonOverlay() {
+    if(battlefieldPhase()!=='battle'){unmountBloodmoonOverlay();clearDingPower();return;}
     try {renderBloodmoonOverlay();}
     catch(error){unmountBloodmoonOverlay();automationEvent('overlay_render_error',{message:String(error)},'WARNING');}
+    try {refreshDingPower();dingPower.error=null;}
+    catch(error){
+      clearDingPower();
+      if(dingPower.error!==String(error))traceException('dingPower.refresh.exception',error);
+      dingPower.error=String(error);
+    }
   }
   function startBloodmoonOverlay() {
     refreshBloodmoonOverlay();
@@ -1041,7 +1099,11 @@ await (async function () {
   function automationEvents(args) {
     var after=args && args.stream_id && args.stream_id!==automation.stream?0:num(args && args.after_seq), config=automation.config;
     var batch=automation.events.filter(function(e){return e.seq>after;}).slice(0,512);
-    return done({stream_id:automation.stream,revision:automation.revision, running:!!(retreat.active || config && (config.attack.enabled || config.speed_up.enabled)),
+    var phase=battlefieldPhase();
+    if(phase==='battle' && eventAttack.waitingForBattle)queueEventAttack(true,'battle_started');
+    return done({stream_id:automation.stream,revision:automation.revision, battle_live:phase==='battle',
+      scan_ready:phase==='preentry' || (phase==='battle' && !!activeBattleRole(myRole())),
+      running:!!(retreat.active || config && (config.attack.enabled || config.speed_up.enabled)),
       events:batch, cursor:batch.length?batch[batch.length-1].seq:automation.eventSeq,
       dropped:automation.events.length?Math.max(0,automation.events[0].seq-after-1):0,
       attack_status:automation.attackStatus,speed_status:automation.speedStatus,
@@ -1071,7 +1133,7 @@ await (async function () {
   }
   // Events are emitted after map patches are applied. Coalesce signals from the
   // same patch, then read the current node rather than retaining a target/UI row.
-  var eventAttack = {bindings:[],queued:false,epoch:-1,fingerprint:'',causes:{}};
+  var eventAttack = {bindings:[],queued:false,epoch:-1,fingerprint:'',causes:{},waitingForBattle:false};
   function eventAttackMode() {
     return !!(automation.config && automation.config.attack.enabled && automation.config.attack.mode==='event');
   }
@@ -1079,6 +1141,7 @@ await (async function () {
     eventAttack.bindings.forEach(function(binding){binding.signal.off(binding.fn,eventAttack);});
     eventAttack.bindings=[];eventAttack.epoch=-1;eventAttack.queued=false;
     eventAttack.fingerprint='';eventAttack.causes={};
+    eventAttack.waitingForBattle=false;
   }
   function eventAttackFingerprint() {
     var m=module_(),me=myRole(),data=mapData(),pos=me && me.position;
@@ -1110,8 +1173,21 @@ await (async function () {
   }
   function queueEventAttack(force, cause) {
     if(!eventAttackMode() || eventAttack.epoch!==automation.epoch)return;
+    var phase=battlefieldPhase();
+    eventAttack.waitingForBattle=phase!=='battle';
+    if(phase!=='battle'){
+      eventAttack.fingerprint='';
+      automationStatus('attack',phase==='preentry'?'等待血月正式开战':'等待血月地图');return;
+    }
     var fingerprint;
-    try {observeEventAttackPhase();fingerprint=eventAttackFingerprint();}
+    try {
+      observeEventAttackPhase();
+      if(!activeBattleRole(myRole())) {
+        eventAttack.fingerprint='';
+        automationStatus('attack','等待战场角色入场');return;
+      }
+      fingerprint=eventAttackFingerprint();
+    }
     catch(error){
       automationStatus('attack','检查异常，等待下一次状态刷新');
       automationEvent('attack_error',{message:String(error),stopped:false},'ERROR');
@@ -1170,11 +1246,19 @@ await (async function () {
       // Retreat temporarily takes priority. Keep the configured switch and timer alive so normal
       // attacks resume after marching is confirmed, without a second user action or config write.
       if(retreat.active){automationStatus('attack','紧急撤离中，暂让行军请求优先');return;}
-      if(isEvent && (!module_() || !module_().enteredMapId || !openUI('SeasonMapUI'))) {
-        automationStatus('attack','等待血月地图');return;
+      var phase=battlefieldPhase();
+      if(phase!=='battle') {
+        delay=1000;
+        automationStatus('attack',phase==='preentry'?'等待血月正式开战':'等待血月地图');return;
+      }
+      var me=myRole();
+      if(!activeBattleRole(me)) {
+        delay=1000;
+        if(me)observeAttackPhase(module_(),me,{x:num(me.position?.x),y:num(me.position?.y)});
+        automationStatus('attack','等待战场角色入场');return;
       }
       // One synchronous local snapshot, selection and dispatch: no bridge or await.
-      var snapshot=candidateSnapshot(Object.assign({compact:true},args));
+      var snapshot=candidateSnapshot(Object.assign({compact:true},args),me);
       if(!snapshot.ok){automationStatus('attack','等待战场数据');return;}
       if(latencyNow()-automation.lastDebug>=1000){
         automation.lastDebug=latencyNow();
@@ -1242,6 +1326,13 @@ await (async function () {
     var delay=100;
     try {
       if(automation.speedStopped){automationStatus('speed','已停止：'+automation.speedStopped);return;}
+      var phase=battlefieldPhase();
+      if(phase!=='battle'){
+        delay=1000;automationStatus('speed',phase==='preentry'?'等待血月正式开战':'等待血月地图');return;
+      }
+      if(!activeBattleRole(myRole())){
+        delay=1000;automationStatus('speed','等待战场角色入场');return;
+      }
       var args=automation.config.speed_up;
       // The native action reads local march state once; no Python call or extra preflight.
       var result=await speedUp(Object.assign({_automation_epoch:epoch},args));
@@ -1304,6 +1395,106 @@ await (async function () {
       var m = module_(), scene = m && typeof m.getSeasonMap === 'function' ? m.getSeasonMap() : null;
       return scene && (!scene.node || scene.node.isValid !== false) ? scene : null;
     } catch (e) { return null; }
+  }
+
+  // Independent, read-only labels on the native gold cauldron name nodes.
+  var dingPower = { source: null, war: null, labels: new Map(), error: null };
+  function destroyDingLabel(entry) {
+    if (entry.node.isValid !== false) {
+      try { entry.node.destroy(); } catch (error) { /* map teardown may already own the node */ }
+    }
+  }
+  function clearDingPower() {
+    dingPower.labels.forEach(destroyDingLabel);
+    dingPower.labels.clear();
+    dingPower.source = dingPower.war = null;
+  }
+  function unflaggedPower(role) {
+    var power = Number(role?.planPower?.[0]);
+    return Number.isFinite(power) && power > 0 ? power : 0;
+  }
+  function refreshDingPower() {
+    if (!automation.enabled || g.__e0e1GameOverlaysEnabled===false || !openSeasonMap()) {
+      if (dingPower.source) clearDingPower();
+      return;
+    }
+    var m=module_();
+    if (!m?.enteredMapId) {clearDingPower();return;}
+    var me=myRole(), now=num(lib.clock?.serverTime);
+    var data=activeBattleRole(me) && mapData();
+    if(!data){
+      clearDingPower();
+      return;
+    }
+    var scene=currentMarchScene(), source=scene?.sourceMap;
+    var side=num(m.getSeasonMapMySideId?.() ?? me?.lId), mine=unflaggedPower(me);
+    if (!source?.BuildingTileMap || !data?.roles || !data?.buildings || side<=0 || mine<=0) {
+      clearDingPower();return;
+    }
+    if (dingPower.source!==source || dingPower.war!==m.enteredMapId) {
+      clearDingPower();
+      dingPower.source=source;
+      dingPower.war=m.enteredMapId;
+    }
+    var gold=new Map();
+    function consider(entry,role,incoming) {
+      if (!role || num(role.id)===num(me.id) || num(role.lId)<=0 || num(role.lId)===side) return;
+      var power=unflaggedPower(role);
+      if (power>entry.power) {entry.power=power;entry.incoming=incoming;}
+    }
+    source.BuildingTileMap.forEach(function(tile,key) {
+      var building=data.buildings.get(key), name=tile?.buildingCfg?.buildingName ?? m.buildingNameMap?.get(key)?.[0];
+      if (!building || name!=='金鼎') return;
+      var pos=building.position;
+      if (pos && typeof source.isVecVisible==='function' && !source.isVecVisible(pos.x,pos.y)) return;
+      var top=tile.getTopUI?.(), host=top?.buildingNameLabel?.node || top?.node;
+      if (!host || host.isValid===false || host.activeInHierarchy===false) return;
+      var entry={host:host,power:mine,incoming:false};
+      gold.set(key,entry);
+      each(building.members,function(_,id) {
+        var role=data.roles.get(id);
+        if ([1,3].includes(num(role?.state))) consider(entry,role,false);
+      });
+    });
+    var rendered=scene?._flyFishManager?._flyFishMap;
+    if (gold.size && now>0) each(data.moveInfos,function(move,id) {
+      var target=move?.to;
+      if (!target || num(move.arrive)<=now) return;
+      var entry=gold.get(target.x+'_'+target.y), role=data.roles.get(id);
+      if (!entry || num(role?.state)!==2) return;
+      // Respect the existing native march display and its independently configured visibility.
+      if (isStealth(role) && !rendered?.has(id)) return;
+      consider(entry,role,true);
+    });
+    dingPower.labels.forEach(function(label,key) {
+      var entry=gold.get(key);
+      if (entry && entry.power>mine && label.node.parent===entry.host && label.node.isValid!==false) return;
+      destroyDingLabel(label);
+      dingPower.labels.delete(key);
+    });
+    var cc=lib.cc;
+    gold.forEach(function(entry,key) {
+      if (entry.power<=mine) return;
+      var mark=dingPower.labels.get(key);
+      if (!mark) {
+        var node=new cc.Node('e0e1_gold_ding_power');
+        node.layer=entry.host.layer;
+        node.addComponent(cc.UITransform).setContentSize(144,26);
+        var text=node.addComponent(cc.Label);
+        text.fontSize=18;
+        text.lineHeight=22;
+        text.color=new cc.Color(255,255,255,255);
+        text.enableOutline=true;
+        text.outlineColor=new cc.Color(0,0,0,255);
+        text.outlineWidth=2;
+        entry.host.addChild(node);
+        node.setPosition(0,24,0);
+        mark={node:node,text:text};
+        dingPower.labels.set(key,mark);
+      }
+      var display=Math.floor(entry.power/10000)+'万'+(entry.incoming?'在途':'');
+      if (mark.text.string!==display) mark.text.string=display;
+    });
   }
   function refreshMarchDisplay(force) {
     var scene = currentMarchScene();
@@ -1380,6 +1571,7 @@ await (async function () {
   }
 
   function markVisibleLists() {
+    if(battlefieldPhase()!=='battle') {clearMarks();return 0;}
     refreshMarchDisplay(false);
     var pairs = [];
     var queue = openUI('SeasonQueueDetailUI');
@@ -1464,6 +1656,7 @@ await (async function () {
       pending: state.pending, uncertain: state.uncertain, outstanding: state.outstanding,
       attack_latency:attackLatencyStats(),
       marks_enabled: !!state.markTimer, mark_count: state.marks.length,
+      ding_power_labels: dingPower.labels.size,
       routes_enabled: !!revealHelper && revealHelper.shouldHideStealthMarch === revealHideMarch,
       rendered_marches: marchScene && marchScene._flyFishManager && marchScene._flyFishManager._flyFishMap
         ? marchScene._flyFishManager._flyFishMap.size : 0,

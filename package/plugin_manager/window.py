@@ -24,6 +24,7 @@ from .store import PluginConfigStore
 from .wheel_focus import install_wheel_focus_guard
 from .legion import LegionPanel
 from .season_insight import SeasonInsightPanel
+from .season_activity import SeasonActivityPanel
 from .flag_upgrade import FlagUpgradePanel
 from .auction import AuctionPanel
 from .battle_assist import create_battle_assist_panel, create_zhongkui_panel
@@ -136,6 +137,7 @@ class PluginWindow(QMainWindow):
         self._add_page("bloodmoon", BloodmoonPanel(self.store))
         self._add_page("voice", VoicePanel(self.store))
         self._add_page("season_insight", SeasonInsightPanel(self.store))
+        self._add_page("season_activity", SeasonActivityPanel(self.pages['season_insight']))
         self._add_page("flag_upgrade", FlagUpgradePanel(self.store))
         self._add_page("player", PlayerPanel(self.store))
         self._add_page("treasure", TreasurePanel(self.store))
@@ -148,7 +150,7 @@ class PluginWindow(QMainWindow):
         self._add_page("debug", DebugPanel())
         from .polling_controls import install_switches
         install_switches(self.pages, self.store)
-        for key, title in (("global", "全局设置"), ("daily", "日常自动化"), ("battle_assist", "PVE辅助"), ("bloodmoon", "血月战场"), ("voice", "语音配置"), ("season_insight", "血月数据透视"), ("flag_upgrade", "战旗升级"), ("player", "玩家信息透视"), ("treasure", "摸金地图"), ("legion", "阴司透视"), ("auction", "拍卖助手"), ("fengdu_auction", "酆都拍卖"), ("damage", "PVP伤害分析"), ("desire", "三尸合成"), ("debug", "调试信息")):
+        for key, title in (("global", "全局设置"), ("daily", "日常自动化"), ("battle_assist", "PVE辅助"), ("bloodmoon", "血月战场"), ("voice", "语音配置"), ("season_insight", "血月数据透视"), ("season_activity", "血月积极度考核"), ("flag_upgrade", "战旗升级"), ("player", "玩家信息透视"), ("treasure", "摸金地图"), ("legion", "阴司透视"), ("auction", "拍卖助手"), ("fengdu_auction", "酆都拍卖"), ("damage", "PVP伤害分析"), ("desire", "三尸合成"), ("debug", "调试信息")):
             if key in ("auction", "fengdu_auction") and build_info().is_release:
                 continue
             if not panel_enabled(key):
@@ -537,6 +539,7 @@ class PluginWindow(QMainWindow):
         self._busy_task = None
         self.set_automation_ready(False)
         self.pages['season_insight'].set_ready(False)
+        self.pages['season_activity'].set_ready(False)
         self.pages['flag_upgrade'].clear_session()
         treasure = self.pages["treasure"]
         treasure.set_enabled(False)

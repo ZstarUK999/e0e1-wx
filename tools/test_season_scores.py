@@ -3,6 +3,7 @@ import json
 
 import pytest
 
+from package.plugin_manager.season_insight import ROLES
 from package.plugin_manager.season_legion_statistics import apply_score,scan_battlefield
 from tools.test_season_battlefield_scan import prepare
 from tools.test_season_legion_statistics import setup
@@ -43,11 +44,14 @@ def test_cached_legion_gets_scores_without_requests_and_saves_csv(tmp_path):
     bucket=panel.cache[panel.account]
     bucket['legion_statistics']={'war:99':dict(warId='war',legionId=99,legionName='其他阴司',complete=True,rows=[
         dict(id=100003,name='未上榜',statisticsComplete=True,killRoleNum=2,killGuardNum=4,dieNum=3)])}
+    bucket['reports']['war:100003:players'] = dict(complete=True, rows=[])
+    bucket['reports']['war:100003:guards'] = dict(complete=True, rows=[])
     events=[];panel.requested.connect(lambda *args:events.append(args))
     panel._open_legion(0,0)
     assert not events
     assert panel.roles.item(0,4).text()=='27'
-    assert panel.roles.item(0,12).text()=='规则计算'
+    source_column = next(i for i, (key, _) in enumerate(ROLES) if key == 'scoreSource')
+    assert panel.roles.item(0, source_column).text()=='规则计算'
     saved=json.loads(panel.cache_path.read_text(encoding='utf-8'))
     assert saved[panel.account]['legion_statistics']['war:99']['rows'][0]['score']==27
     path=tmp_path/'scores.csv';panel.export_table_csv(path)

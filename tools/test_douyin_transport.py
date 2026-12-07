@@ -114,6 +114,58 @@ def test_response_correlation_and_context_replacement(tmp_path):
     asyncio.run(run())
 
 
+def test_idle_wait_does_not_read_active_command_receipt(tmp_path, monkeypatch):
+    async def run():
+        cache, _, _ = cache_fixture(tmp_path)
+        cache.prepare(); live(cache)
+        transport=DouyinTransport(cache)
+        await transport.connect()
+        reply_entered=asyncio.Event()
+        readers=[]
+        original=transport._reply
+
+        async def track_reply(pending, timeout_ms=None):
+            readers.append(pending['id'])
+            reply_entered.set()
+            return await original(pending, timeout_ms)
+
+        monkeypatch.setattr(transport,'_reply',track_reply)
+        command=asyncio.create_task(transport._rpc('ping'))
+        await reply_entered.wait()
+        waiter=asyncio.create_task(transport.wait_idle())
+        await asyncio.sleep(0)
+        assert not transport.poll_commands_ready()
+        sent=json.loads(cache.mailbox('command').read_text(encoding='utf-8'))
+        atomic_json(cache.mailbox('response'),{
+            **{key:sent[key] for key in ('token','runtime','id')},'ok':True,'value':2})
+        assert await asyncio.wait_for(command,1)==2
+        await asyncio.wait_for(waiter,1)
+        assert readers==[sent['id']]
+        assert transport.poll_commands_ready()
+    asyncio.run(run())
+
+
+def test_poll_recovers_timed_out_command_in_background(tmp_path):
+    async def run():
+        cache, _, _ = cache_fixture(tmp_path)
+        cache.prepare(); live(cache)
+        transport=DouyinTransport(cache)
+        await transport.connect()
+        with pytest.raises(asyncio.TimeoutError):
+            await transport._rpc('ping',timeout_ms=30)
+        sent=json.loads(cache.mailbox('command').read_text(encoding='utf-8'))
+        assert not transport.poll_commands_ready()
+        recovery=transport._idle_recovery
+        assert not transport.poll_commands_ready()
+        assert transport._idle_recovery is recovery
+        atomic_json(cache.mailbox('response'),{
+            **{key:sent[key] for key in ('token','runtime','id')},'ok':True,'value':2})
+        await asyncio.wait_for(recovery,1)
+        assert transport.poll_commands_ready()
+        assert json.loads(cache.mailbox('command').read_text(encoding='utf-8'))['id']==sent['id']
+    asyncio.run(run())
+
+
 def test_selector_defers_services_until_choice(tmp_path, monkeypatch):
     from PySide6.QtWidgets import QApplication
     from package.plugin_manager import app as assembly

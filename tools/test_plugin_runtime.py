@@ -108,6 +108,40 @@ async def ready(controller, service):
     await controller.poll()
 
 
+def test_main_poll_keeps_probing_while_mailbox_is_busy(app,tmp_path):
+    async def run():
+        controller,service,transport,window=make_controller(tmp_path)
+        available=False
+        probes=[]
+        original=transport.probe
+
+        async def probe():
+            probes.append(True)
+            return await original()
+
+        transport.poll_commands_ready=lambda:available
+        transport.probe=probe
+        transport.idle_release=asyncio.Event()
+        try:
+            service.update(status='running',worker_alive=True,miniapp=True,frida=True,
+                           cdp_port=62000,miniapp_epoch=1)
+            for _ in range(2):
+                await asyncio.wait_for(controller.poll(),1)
+            assert len(probes)==2
+            assert transport.calls==[('connect',62000)]
+            assert not controller._poll_lock.locked()
+
+            available=True
+            await asyncio.wait_for(controller.poll(),1)
+            assert ('install',None) in transport.calls
+            assert ('wait_idle',None) not in transport.calls
+        finally:
+            transport.idle_release.set()
+            await controller.shutdown()
+            window.close()
+    asyncio.run(run())
+
+
 def test_treasure_overlay_reloads_for_new_wechat_session(app, tmp_path):
     async def run():
         controller, service, transport, window = make_controller(tmp_path)
@@ -960,6 +994,40 @@ def test_destroyed_context_clears_only_its_old_inflight_marker():
     asyncio.run(run())
 
 
+def test_cdp_missing_context_invalidates_only_current_context_without_marking_a_hang():
+    async def run():
+        m = importlib.import_module('package.plugin_manager.transport')
+        fake = FakeCdp()
+        transport = m.PluginTransport(cdp=fake)
+        transport.context_id, transport.session_id = 7, 'current'
+        transport._inflight = {'id': 'current', 'context': 7}
+
+        async def missing(*args, **kwargs):
+            raise RuntimeError(json.dumps({'code': -32000, 'message': 'Cannot find context with specified id'}))
+
+        fake.send = missing
+        with pytest.raises(m.ContextDestroyed):
+            await transport._evaluate('0', 5)
+        assert transport.context_id == 7 and transport._inflight
+        assert not transport.unresponsive
+
+        transport.unresponsive = True
+        with pytest.raises(m.ContextDestroyed):
+            await transport._evaluate('0', 7)
+        assert transport.context_id is None and transport.session_id is None
+        assert transport._inflight is None
+        assert not transport.unresponsive
+
+        async def stalled(*args, **kwargs):
+            raise asyncio.TimeoutError
+
+        fake.send = stalled
+        with pytest.raises(asyncio.TimeoutError):
+            await transport._evaluate('0', 7)
+        assert transport.unresponsive
+    asyncio.run(run())
+
+
 def test_context_destroyed_during_target_probe_does_not_send_action():
     async def run():
         runtime()
@@ -1042,12 +1110,20 @@ def test_player_ui_information_updates_gui_when_enabled(app,tmp_path):
         try:
             await ready(c,s)
             original=t.call
+            player_reads=[]
             async def call(op,args=None):
-                if op=='player_information':return {'subject':'玩家A（公开页面）','text':'战力100'}
+                if op=='player_information':
+                    player_reads.append(args)
+                    return {'subject':'玩家A（公开页面）','text':'战力100'}
                 return await original(op,args)
             t.call=call
             w.store.set_player_enabled(True)
             await c.poll()
+            assert player_reads==[]
+            w.tree.setCurrentItem(w.items['player'])
+            c._next_full_poll=0
+            await c.poll()
+            assert len(player_reads)==1
             assert w.pages['player'].text.toPlainText()=='战力100'
             assert '玩家A' in w.pages['player'].subject.text()
         finally:
@@ -1319,6 +1395,7 @@ def test_next_check_countdown_respects_task_delay_disabled_tasks_and_daily_windo
         assert result['task_id']=='energy' and result['delay_seconds']==90
         w.store.set_task_enabled('energy',False)
         w.store.set_task_enabled('arena',True)
+        w.store.update_task('arena', {'schedule': {'kind': 'daily_window', 'start': '10:28', 'end': '10:30'}})
         result=c.automation.next_check(datetime(2026,10,18,10,27,tzinfo=m.BEIJING))
         assert result['task_id']=='arena' and result['delay_seconds']==60
         result=c.automation.next_check(datetime(2026,10,18,10,31,tzinfo=m.BEIJING))
@@ -1487,28 +1564,41 @@ def test_battle_diagnostic_console_breadcrumb_is_persisted(caplog):
 def test_zhongkui_runtime_publishes_live_status_and_marks_timeout_stale():
     from types import SimpleNamespace
     from package.plugin_manager.runtime import PluginRuntime
-    published=[]
+    published=[];reads=[];timing=[]
     class Transport:
         fail=False
-        async def battle_assist_timing(self):return []
+        async def battle_assist_timing(self):reads.append('timing');return []
         async def battle_assist_status(self):
+            reads.append('status')
             if self.fail:raise TimeoutError()
             return {'active':True,'monsters':[{'name':'妖物甲','wave':2}]}
     transport=Transport()
     panel=SimpleNamespace(set_monster_status=lambda value,stale=False:published.append((value,stale)))
+    chain=object();selected=[object()]
     fake=SimpleNamespace(transport=transport,_next_battle_timing=0,
         session=SimpleNamespace(engine_state={},stale=lambda epoch:False),
-        state=SimpleNamespace(closing=False,installed='one'),window=SimpleNamespace(pages={'zhongkui':panel}))
+        state=SimpleNamespace(closing=False,installed='one'),window=SimpleNamespace(pages={'zhongkui':panel,'control_chain':chain},
+            stack=SimpleNamespace(currentWidget=lambda:selected[0])))
     fake._publish_zhongkui=lambda value,stale=False:PluginRuntime._publish_zhongkui(fake,value,stale)
-    fake._publish_battle_assist_timing=lambda rows:None
+    fake._publish_battle_assist_timing=timing.append
     async def run():
-        await PluginRuntime._sync_battle_assist_timing(fake,{'battle_assist':{'enabled':True}})
+        config={'battle_assist':{'enabled':True,'zhongkui':{'enabled':True}}}
+        await PluginRuntime._sync_battle_assist_timing(fake,config)
+        assert reads==[]
+        selected[0]=chain
+        await PluginRuntime._sync_battle_assist_timing(fake,config)
+        assert reads==['timing'] and timing==[[]]
+        selected[0]=panel;fake._next_battle_timing=0
+        await PluginRuntime._sync_battle_assist_timing(fake,config)
+        assert reads==['timing','status']
         assert published[-1][0]['monsters'][0]['name']=='妖物甲' and not published[-1][1]
         fake._next_battle_timing=0;transport.fail=True
-        await PluginRuntime._sync_battle_assist_timing(fake,{'battle_assist':{'enabled':True}})
+        await PluginRuntime._sync_battle_assist_timing(fake,config)
         assert published[-1]==(None,True)
         await PluginRuntime._sync_battle_assist_timing(fake,{'battle_assist':{'enabled':False}})
         assert published[-1]==(None,False)
+        await PluginRuntime._sync_battle_assist_timing(fake,{'battle_assist':{'enabled':True,'zhongkui':{'enabled':False}}})
+        assert reads==['timing','status','status']
     asyncio.run(run())
 
 

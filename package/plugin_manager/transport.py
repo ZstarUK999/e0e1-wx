@@ -206,6 +206,7 @@ class PluginTransport:
         self.connected = True
 
     async def _evaluate(self, expression, context_id=None, timeout_ms=3000):
+        generation = self._generation
         params = {'expression': expression, 'returnByValue': True, 'awaitPromise': True}
         if context_id is not None:
             params['contextId'] = context_id
@@ -215,11 +216,14 @@ class PluginTransport:
             self.unresponsive = True
             raise
         except RuntimeError as exc:
-            self.unresponsive = True
             try: details=json.loads(str(exc))
             except (ValueError,TypeError): details={}
             if details.get('code')==-32000 and details.get('message') in ('Cannot find context with specified id','Execution context was destroyed.'):
+                if context_id is not None and generation == self._generation and context_id == self.context_id:
+                    self._destroyed({'params': {'executionContextId': context_id}})
+                    self.unresponsive = False
                 raise ContextDestroyed(str(exc)) from exc
+            self.unresponsive = True
             raise
         if context_id is not None and context_id == self.context_id:
             self.unresponsive = False
@@ -673,11 +677,11 @@ return {{resident_id:id,capabilities:['lazy-v1']}};
         return await self._evaluate("(async()=>{const r=globalThis.__e0e1PluginRuntime;return (await r.ensure('startup'))();})()",self.context_id,timeout_ms=2000)
 
     async def season_insight(self, op, args=None):
-        if op not in ('history','ranks','reports','replay','replay_status','statistics','legion_roster','guard_count'):
+        if op not in ('history','ranks','reports','replay','replay_status','statistics','legion_roster','guard_count','live_roster'):
             raise ValueError('未知血月数据操作')
         source=Path(__file__).with_name('season_insight_runtime.js').read_text(encoding='utf-8')
         expression='(async()=>{'+source+'\nreturn await seasonInsight(globalThis,'+json.dumps(op)+','+json.dumps(args or {},ensure_ascii=False,allow_nan=False)+');})()'
-        return await self._evaluate(expression,self.context_id,timeout_ms=15000)
+        return await self._evaluate(expression,self.context_id,timeout_ms=3000 if op=='live_roster' else 15000)
 
     async def flag_upgrade_read(self):
         if not self.connected or self.context_id is None:

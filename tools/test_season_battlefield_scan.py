@@ -15,16 +15,18 @@ class GraphTransport:
         self.calls.append((op,dict(args)))
         if op=='legion_roster':return dict(members=[],memberNum=1)
         if op=='statistics':return dict(rows=[dict(id=100005,name='本阴司',score=50,killRoleNum=1,killGuardNum=2,dieNum=0)])
-        if op=='guard_count':return dict(total=3)
         if op=='reports':
             pid=args['roleId']
+            if args['reportFilter']=='guards':
+                rows=[dict(battle(0,pid,1,pid),time=i) for i in range(3)]
+                return dict(rows=rows,total=len(rows))
             if pid==100004 and self.fail:raise RuntimeError('测试断网')
             # No previews at all: IDs on both attacker and defender still lead
             # to players in successive rounds. A guard must not enter the queue.
             rows={100002:[battle(1,100002,100003,100002)],
                   100003:[battle(2,100004,100003,100004)],
                   100004:[battle(3,100004,100006,100004)],
-                  100006:[battle(4,100006,1,100006)],100005:[]}[pid]
+                  100006:[],100005:[]}[pid]
             return dict(rows=rows,total=len(rows))
         raise AssertionError(op)
 
@@ -49,8 +51,9 @@ def test_recursive_scan_includes_unaffiliated_and_settlement_players_and_reuses_
         assert rows['100004']['legionName']=='阴司未知'
         assert rows['100005']['statisticsSource']=='服务端结算'
         assert scan['round']>=3 and scan['complete'] and not scan['failures']
-        report_ids=[args['roleId'] for op,args in transport.calls if op=='reports']
-        assert sorted(report_ids)==[100002,100003,100004,100005,100006]
+        for scope in ('players', 'guards'):
+            report_ids=[args['roleId'] for op,args in transport.calls if op=='reports' and args['reportFilter']==scope]
+            assert sorted(report_ids)==[100002,100003,100004,100005,100006]
         roster_indices=[i for i,(op,_) in enumerate(transport.calls) if op=='legion_roster']
         unknown_index=next(i for i,(op,a) in enumerate(transport.calls) if op=='reports' and a['roleId']==100003)
         assert max(roster_indices)<unknown_index
@@ -58,6 +61,75 @@ def test_recursive_scan_includes_unaffiliated_and_settlement_players_and_reuses_
         before=len(transport.calls)
         await scan_battlefield(feature,dict(warId='war',bTimeId=1),'one',1)
         assert len(transport.calls)==before
+        panel.close()
+    asyncio.run(run())
+
+
+def test_scan_rechecks_partial_roster_without_refetching_known_reports(tmp_path):
+    async def run():
+        app,panel,transport,feature=prepare(tmp_path)
+        original=transport.season_insight
+        refreshed=False
+
+        async def fetch(op,args):
+            if op=='legion_roster' and args['legionId']==99:
+                transport.calls.append((op,dict(args)))
+                members=[dict(id='100007',name='新发现成员',legionId=99)] if refreshed else []
+                return dict(memberNum=2,members=members)
+            if op=='reports' and args['roleId']==100007:
+                transport.calls.append((op,dict(args)))
+                return dict(rows=[],total=0)
+            return await original(op,args)
+
+        transport.season_insight=fetch
+        bucket=panel.cache[panel.account]
+        args=dict(warId='war',bTimeId=1)
+        await scan_battlefield(feature,args,'one',1)
+        assert bucket['legion_statistics']['war:99']['complete']
+        assert bucket['battlefield_scans']['war']['rosterGaps']==[dict(name='其他阴司',found=1,expected=2)]
+        assert '其他阴司 1/2' in panel.message.text()
+
+        refreshed=True
+        before=len(transport.calls)
+        await scan_battlefield(feature,args,'one',1)
+        scan=bucket['battlefield_scans']['war']
+        assert not scan['rosterGaps']
+        assert any(str(row['id'])=='100007' for row in scan['rows'])
+        new_calls=transport.calls[before:]
+        assert [a['legionId'] for op,a in new_calls if op=='legion_roster']==[99]
+        assert [a['roleId'] for op,a in new_calls if op=='reports']==[100007,100007]
+        panel.close()
+    asyncio.run(run())
+
+
+def test_scan_does_not_assign_historical_legion_from_a_report_preview(tmp_path):
+    async def run():
+        app,panel,transport,feature=prepare(tmp_path)
+        bucket=panel.cache[panel.account]
+        bucket['ranks']['war']['roles'].append(dict(id=100003,name='未知阴司',legionId=0,score=20))
+        bucket['battlefield_scans']={'war':dict(rows=[dict(id=100003,legionId=0,legionName='阴司未知')])}
+        original=transport.season_insight
+
+        async def fetch(op,args):
+            page=await original(op,args)
+            if op=='reports' and args['roleId']==100004 and args['reportFilter']=='players':
+                row=battle(2,100004,100003,100004)
+                row['tarRolePreview']=dict(id=100003,legionId=99)
+                page['rows'].append(row)
+                page['total']+=1
+            return page
+
+        transport.season_insight=fetch
+        await scan_battlefield(feature,dict(warId='war',bTimeId=1),'one',1)
+        player=next(r for r in bucket['battlefield_scans']['war']['rows'] if r['id']==100003)
+        assert player['legionId'] is None and player['legionName']=='阴司未知'
+        assert player['dieNum']==1
+        assert not any(str(row['id']) == '100003' for row in bucket['legion_statistics']['war:99']['rows'])
+        panel.live_affiliations=lambda account, war: [dict(id=100003,legionId=99,legionName='其他阴司')]
+        await scan_battlefield(feature,dict(warId='war',bTimeId=1),'one',1)
+        assert bucket['battle_affiliations']['war']['100003']==dict(
+            legionId='99',legionName='其他阴司',affiliationSource='实战地图')
+        assert any(str(row['id']) == '100003' for row in bucket['legion_statistics']['war:99']['rows'])
         panel.close()
     asyncio.run(run())
 
@@ -75,7 +147,7 @@ def test_failure_is_saved_without_retry_loop_and_next_scan_recovers(tmp_path):
         await scan_battlefield(feature,dict(warId='war',bTimeId=1),'one',1)
         scan=panel.cache[panel.account]['battlefield_scans']['war']
         assert scan['complete'] and len(scan['rows'])==5
-        assert [a['roleId'] for op,a in transport.calls[before:] if op=='reports']==[100004,100006]
+        assert [a['roleId'] for op,a in transport.calls[before:] if op=='reports']==[100004,100004,100006,100006]
         panel.close()
     asyncio.run(run())
 
@@ -86,7 +158,8 @@ def test_stop_preserves_report_cache_and_scan_can_continue(tmp_path):
         original=transport.season_insight
         async def stop_after_page(op,args):
             result=await original(op,args)
-            if op=='guard_count' and args['roleId']==100003:feature.request('stop_scan',{})
+            if op=='reports' and args['reportFilter']=='guards' and args['roleId']==100003:
+                feature.request('stop_scan',{})
             return result
         transport.season_insight=stop_after_page
         await scan_battlefield(feature,dict(warId='war',bTimeId=1),'one',1)
@@ -97,7 +170,8 @@ def test_stop_preserves_report_cache_and_scan_can_continue(tmp_path):
         transport.season_insight=original
         await scan_battlefield(feature,dict(warId='war',bTimeId=1),'one',feature.generation)
         assert bucket['battlefield_scans']['war']['complete']
-        assert len([1 for op,a in transport.calls if op=='reports' and a['roleId']==100003])==1
+        assert len([1 for op,a in transport.calls if op=='reports' and
+                    a['roleId']==100003 and a['reportFilter']=='players'])==1
         panel.close()
     asyncio.run(run())
 

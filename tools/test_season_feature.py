@@ -35,7 +35,7 @@ class FakeTransport:
     async def season_call(self, name, payload=None):
         self.calls.append((name, payload))
         if name in ('automationConfigure','automationEvents') and name not in self.receipts:
-            return {'ok':True,'events':[],'cursor':0,'attack_status':'JS自主运行',
+            return {'ok':True,'scan_ready':True,'battle_live':True,'events':[],'cursor':0,'attack_status':'JS自主运行',
                     'speed_status':'JS自主运行','attack_latency':{'sample_count':0}}
         if name == "flags":
             return self.flags
@@ -271,6 +271,54 @@ def test_master_toggle_preserves_parameters_without_child_switches(app, tmp_path
     assert not hasattr(feature.panel, "speed_enabled")
     assert feature.store.snapshot()['bloodmoon']['speed_up']['enabled'] is True
     assert '全部血月功能暂停' in feature.panel.master_status.text()
+
+
+def test_automatic_flag_probe_pauses_until_battlefield_is_ready(app,tmp_path):
+    async def run():
+        transport=FakeTransport(receipts={'automationConfigure':{'ok':True,'scan_ready':False,'battle_live':False},
+                                          'automationEvents':{'ok':True,'scan_ready':True,'battle_live':True}})
+        feature=build(transport,tmp_path)
+        feature.set_probing(True)
+        enabled=config(stealth_mark={'enabled':True})
+        await feature.poll(enabled)
+        assert ('flags',None) not in transport.calls
+        assert ('diagnose',None) not in transport.calls
+        feature._next_events=0
+        await feature.poll(enabled)
+        assert transport.calls.count(('flags',None))==1
+        assert transport.calls.count(('diagnose',None))==1
+        transport.receipts['automationEvents']['scan_ready']=False
+        transport.receipts['automationEvents']['battle_live']=False
+        feature._next_events=0
+        feature._next_mark_check=0
+        await feature.poll(enabled)
+        assert transport.calls.count(('flags',None))==1
+        assert transport.calls.count(('diagnose',None))==1
+        assert feature._snapshot is None
+    asyncio.run(run())
+
+
+def test_preentry_persists_flags_and_power_but_skips_other_features(app,tmp_path):
+    from package.plugin_manager.legion_scan_store import LegionScanStore
+    async def run():
+        transport=FakeTransport(
+            flags={'ok':True,'source':'season_map','war_id':'w1','groups':[{'legionId':42,'title':'甲',
+                   'members':[{'roleId':12000100,'name':'玩家','flagId':7,'power':123}]}]},
+            receipts={'automationConfigure':{'ok':True,'scan_ready':True,'battle_live':False},
+                      'playerPower':{'ok':True,'roleId':12000100,'power':456}})
+        feature=build(transport,tmp_path)
+        feature.player_db=LegionScanStore(tmp_path/'scan.db')
+        voice_calls=[]
+        feature.voice=type('Voice',(),{'poll':lambda self, cfg:voice_calls.append(cfg)})()
+        feature.set_probing(True)
+        await feature.poll(config(stealth_mark={'enabled':True}))
+        await feature._power_task
+        assert not voice_calls
+        assert not any(isinstance(call,tuple) and call[0] in ('marks','diagnose') for call in transport.calls)
+        with feature.player_db.connect() as db:
+            row=db.execute('SELECT flag_id,battle_power,profile_power FROM scan_bloodmoon_players').fetchone()
+        assert tuple(row)==(7,123,456)
+    asyncio.run(run())
 
 
 def test_new_config_defaults_to_fifteen_speedups(app, tmp_path):
@@ -536,6 +584,20 @@ def test_script_log_stream_change_resets_event_cursor(app, tmp_path, caplog):
         feature._display_automation({'stream_id':'new','events':[{'seq':1,'kind':'challenge_sent'}],'cursor':1})
     assert 'challenge_sent' in caplog.text
     assert feature._event_stream=='new' and feature._event_cursor==1
+
+
+def test_old_waiting_for_role_traces_are_consumed_without_logging(app,tmp_path,caplog):
+    feature=build(FakeTransport(),tmp_path)
+    waiting='当前没有自己的战场角色（可能还未入场）'
+    with caplog.at_level('DEBUG',logger='plugin_manager'):
+        feature._display_automation({'events':[
+            {'seq':1,'kind':'debug_trace','level':'DEBUG',
+             'detail':{'step':'branch.stop','values':{'status':'unavailable','message':waiting}}},
+            {'seq':2,'kind':'speed_stopped','level':'ERROR','detail':{'reason':'赶路回执异常'}},
+        ], 'cursor':2})
+    assert waiting not in caplog.text
+    assert '赶路回执异常' in caplog.text
+    assert feature._event_cursor==2
 
 
 def test_overlay_controls_persist_and_update_desktop_widgets_once(app, tmp_path):

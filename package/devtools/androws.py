@@ -11,7 +11,7 @@ import psutil
 
 def is_androws_path(path: str) -> bool:
     path = str(path or '').replace('/', '\\').casefold()
-    return '\\androws\\wmpfruntime\\' in path and path.endswith('\\wechatappex.exe')
+    return 'wmpfruntime' in path and path.endswith('wechatappex.exe')
 
 
 def find_runtime(processes):

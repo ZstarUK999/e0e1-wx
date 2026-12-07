@@ -280,6 +280,8 @@ class DouyinTransport(PluginTransport):
         self._detached = False
         self._pending_file = None
         self._file_lock = asyncio.Lock()
+        self._idle_recovery = None
+        self._next_idle_recovery = 0.0
         self._logged_rpc = set()
         super().__init__(cdp=_LocalCommands(self))
 
@@ -518,20 +520,51 @@ class DouyinTransport(PluginTransport):
                 raise ExecutionUncertain(f'抖音命令已发出但未确认：{exc}') from exc
 
     async def wait_idle(self):
-        if self._pending_file:
-            try:
-                await self._reply(self._pending_file)
-            except ContextDestroyed:
-                raise
-            except RuntimeError:
-                pass
-        while self._inflight:
-            pending=self._inflight
-            state=await self._rpc('idle')
-            if isinstance(state,dict) and (state.get('gone') or state.get('id')==pending['id'] and state.get('pending') is False):
-                self._inflight=None
-                return
-            await asyncio.sleep(.2)
+        async with self._lock:
+            # The sender holds this lock until it has finished reading and
+            # acknowledging the receipt. Only resume a receipt it left behind.
+            async with self._file_lock:
+                if self._pending_file:
+                    try:
+                        await self._reply(self._pending_file)
+                    except ContextDestroyed:
+                        raise
+                    except RuntimeError:
+                        if self._pending_file:
+                            raise
+            while self._inflight:
+                pending=self._inflight
+                status=self.cache.status()
+                if status and status['runtime']!=pending['context']:
+                    self._inflight=None
+                    return
+                state=await self._rpc('idle')
+                if isinstance(state,dict) and (state.get('gone') or state.get('id')==pending['id'] and state.get('pending') is False):
+                    self._inflight=None
+                    return
+                await asyncio.sleep(.2)
+
+    def poll_commands_ready(self):
+        """Check the mailbox without waiting in the main UI poll."""
+        if self._lock.locked() or self._file_lock.locked():
+            return False
+        if not self._pending_file and not self._inflight:
+            return True
+        if self._closing_requested or self._detached:
+            return False
+        if (self._idle_recovery is None or self._idle_recovery.done()) and time.monotonic()>=self._next_idle_recovery:
+            self._idle_recovery=asyncio.create_task(self._recover_idle())
+        return False
+
+    async def _recover_idle(self):
+        try:
+            await asyncio.wait_for(self.wait_idle(),timeout=2.0)
+        except (TimeoutError, ContextDestroyed):
+            pass
+        except Exception as exc:
+            LOG.debug('抖音在途命令终态暂无法确认：%s',exc)
+        finally:
+            self._next_idle_recovery=time.monotonic()+1.0
 
     async def damage_inject(self):
         result=await self._rpc('damage-inject',timeout_ms=20000)
@@ -556,8 +589,8 @@ class DouyinTransport(PluginTransport):
         if op not in ('status','arm','stop') or kind not in ('war','theater'):raise ValueError('未知拍卖操作')
         return await self._rpc('auction-call',{'op':op,'keys':(payload or {}).get('keys',[]),'kind':kind},timeout_ms=4000)
     async def season_insight(self, op, args=None):
-        if op not in ('history','ranks','reports','replay','replay_status','statistics','legion_roster','guard_count'):raise ValueError('未知血月数据操作')
-        return await self._rpc('season-insight',{'op':op,'args':args or {}},timeout_ms=15000)
+        if op not in ('history','ranks','reports','replay','replay_status','statistics','legion_roster','guard_count','live_roster'):raise ValueError('未知血月数据操作')
+        return await self._rpc('season-insight',{'op':op,'args':args or {}},timeout_ms=3000 if op=='live_roster' else 15000)
     async def legion_read(self, legion_id=None):
         return await self._rpc('legion-read', {'id':legion_id}, timeout_ms=8000)
     async def legion_boss_read(self):

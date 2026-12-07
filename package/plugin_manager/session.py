@@ -111,8 +111,9 @@ class GameSession:
     async def prepare_reopen(self, timeout=20):
         """Reuse live hooks before opening a new game; install only when hooks are unavailable."""
         if self.state.closing:raise RuntimeError('插件正在退出，已取消打开游戏')
+        platform = getattr(self.transport, 'platform_name', '微信')
         if self.engine_state.get('frida'):
-            LOG.info('微信调试监听仍就绪，复用现有挂载，不停止旧会话')
+            LOG.info('%s调试监听仍就绪，复用现有挂载，不停止旧会话', platform)
             return
         ready=asyncio.Event()
         reset_seen=False
@@ -130,12 +131,13 @@ class GameSession:
             self._started=True
             self._debug_retries=0
             self._next_debug_retry=time.monotonic()+60
+            LOG.info('%s已请求新调试会话，就绪等待上限 %g 秒', platform, timeout)
             self.service.start_debug(self.record)
             await asyncio.wait_for(ready.wait(), timeout=timeout)
             if failure:raise RuntimeError(failure)
             if self.state.closing:raise RuntimeError('插件正在退出，已取消打开游戏')
             self._next_debug_retry=time.monotonic()+60
-            LOG.info('微信重开调试监听已就绪，接下来60秒保持监听等待游戏回连')
+            LOG.info('%s重开调试监听已就绪，接下来60秒保持监听等待游戏回连', platform)
         except TimeoutError:
             raise RuntimeError('调试监听未在20秒内就绪，已停止打开游戏') from None
         finally:
@@ -146,7 +148,8 @@ class GameSession:
     async def connect(self, port: int, epoch=None) -> None:
         """首次连接或端口变化时重连；已连上就复用。"""
         if not self.transport.connected or (self.state.epoch is not None and epoch is not None and epoch[0] != self.state.epoch[0]):
-            await self.transport.wait_idle()
+            if not hasattr(self.transport,'poll_commands_ready'):
+                await self.transport.wait_idle()
             await self.transport.connect(port)
 
     async def probe(self) -> dict:

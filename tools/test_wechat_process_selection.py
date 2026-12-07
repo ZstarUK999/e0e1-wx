@@ -43,10 +43,11 @@ def test_ambiguous_startup_candidates_are_reported():
 
 
 def test_startup_failure_is_retried_after_cooldown(monkeypatch):
+    from package.plugin_manager.gate import PHASE_INIT, PHASE_RETRY
     from package.plugin_manager.runtime import PluginRuntime
     from package.plugin_manager import runtime,startup_launch
     async def run():
-        now=[1];calls=[];labels=[]
+        now=[1];calls=[];labels=[];gates=[]
         async def start(*args,**kwargs):
             calls.append(now[0])
             if len(calls)==1:raise RuntimeError('应用宝主进程尚未运行')
@@ -54,17 +55,21 @@ def test_startup_failure_is_retried_after_cooldown(monkeypatch):
         monkeypatch.setattr(startup_launch,'ensure_game_started',start)
         monkeypatch.setattr(runtime,'time',SimpleNamespace(monotonic=lambda:now[0]))
         controller=SimpleNamespace(_startup_checked=False,platform_name='应用宝',
-            window=SimpleNamespace(action_label=SimpleNamespace(setText=labels.append)),
+            window=SimpleNamespace(action_label=SimpleNamespace(setText=labels.append),
+                                   set_gate=lambda phase,detail:gates.append((phase,detail))),
             state=SimpleNamespace(closing=False),session=SimpleNamespace(prepare_reopen=None))
         assert not await PluginRuntime._ensure_startup(controller)
         assert not controller._startup_checked
+        assert gates[-1][0]==PHASE_RETRY and '应用宝主进程尚未运行' in gates[-1][1]
         now[0]=20
         assert not await PluginRuntime._ensure_startup(controller)
         assert calls==[1]
+        assert gates[-1][0]==PHASE_RETRY
         now[0]=21
         assert await PluginRuntime._ensure_startup(controller)
         assert controller._startup_checked and calls==[1,21]
+        assert gates[-1][0]==PHASE_INIT
         assert await PluginRuntime._ensure_startup(controller)
         assert calls==[1,21]
-        assert any('20秒后重试' in label for label in labels)
+        assert any('20秒后自动重试' in label for label in labels)
     asyncio.run(run())

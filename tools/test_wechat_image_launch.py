@@ -17,6 +17,15 @@ def test_blank_requires_nearly_uniform_client_area():
     assert classify_blank(image) is None
 
 
+def test_blank_check_does_not_load_navigation_templates(monkeypatch):
+    def unexpected_open(*args, **kwargs):
+        raise AssertionError('blank detection does not use navigation templates')
+    monkeypatch.setattr(Image, 'open', unexpected_open)
+    launcher = WechatImageLauncher(SimpleNamespace(getWindowsWithTitle=lambda title: []))
+    assert launcher.blank_screen(focus=False) is None
+    assert not launcher.templates
+
+
 def test_color_templates_do_not_confuse_active_and_inactive():
     import pyautogui
     for prefix in ('sidebar', 'miniapps'):

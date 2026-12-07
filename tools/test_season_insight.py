@@ -7,7 +7,8 @@ import pytest
 from PySide6.QtWidgets import QApplication
 from PySide6.QtCore import Qt
 
-from package.plugin_manager.season_insight import SeasonInsightPanel, SeasonInsightFeature, report_row, format_time
+from package.plugin_manager.season_insight import ROLES, SeasonInsightPanel, SeasonInsightFeature, report_row, format_time
+from package.plugin_manager.season_legion_statistics import active_revive_count
 from package.plugin_manager.store import PluginConfigStore
 
 
@@ -23,6 +24,28 @@ def report(battle=1):
         'winRoleId':100002,'time':1792840000000,'place':'黄泉城'}
 
 
+def stamina_report(battle, energy, winner=100001, *, defending=False):
+    row = report(battle)
+    row.update(time=row['time'] + battle, winRoleId=winner)
+    if defending:
+        row['roleInfo'], row['tarRoleInfo'] = row['tarRoleInfo'], row['roleInfo']
+    row['tarRoleInfo' if defending else 'roleInfo']['energy'] = energy
+    return row
+
+
+def test_active_revives_require_a_reset_immediately_after_a_win():
+    rows = [stamina_report(1, 100), stamina_report(2, 75),
+            stamina_report(3, '50', defending=True), stamina_report(4, 100, defending=True),
+            stamina_report(5, 100), stamina_report(6, 50, winner=100002),
+            stamina_report(7, 100), stamina_report(8, 25, winner=None), stamina_report(9, 100),
+            stamina_report(10, 0), stamina_report(11, 100)]
+    guard = stamina_report(12, 25)
+    guard['tarRoleInfo']['roleId'] = 1
+    rows.extend((guard, stamina_report(13, 100), stamina_report(14, None), stamina_report(15, 100)))
+    assert active_revive_count([*reversed(rows), rows[3]], '100001') == 2
+    assert active_revive_count([], 100001) == 0
+
+
 def history():
     return {'account':'100001:42','rows':[{'warId':'a','bTimeId':101,'name':'血月初赛','seasonId':10}], 'note':'历史记录'}
 
@@ -32,8 +55,9 @@ def panel(tmp_path):
     return SeasonInsightPanel(store)
 
 
-def test_report_perspective_power_zero_energy_and_missing(app,tmp_path):
-    row=report_row(report(),100002)
+@pytest.mark.parametrize('role_id',[100002,'100002'])
+def test_report_perspective_power_zero_energy_and_missing(app,tmp_path,role_id):
+    row=report_row(report(),role_id)
     assert row['name']=='乙' and row['opponent']=='甲'
     assert row['result']=='胜' and row['side']=='防守'
     assert row['energy']==0 and row['other_energy']==80
@@ -46,7 +70,7 @@ def test_report_perspective_power_zero_energy_and_missing(app,tmp_path):
 def test_panel_root_tabs_double_click_sorted_player_and_replay(app,tmp_path):
     p=panel(tmp_path);events=[];p.requested.connect(lambda op,args:events.append((op,args)))
     p.accept_history(history())
-    assert p.tabs.count()==3
+    assert p.tabs.count()==4
     ranks={'warId':'a','legions':[{'id':42,'name':'阴司甲','rank':1}],
         'roles':[{'id':100001,'name':'甲','rank':2},{'id':100002,'name':'乙','rank':1}]}
     p.show_ranks(ranks);p.roles.sortItems(0,Qt.SortOrder.AscendingOrder)
@@ -63,6 +87,24 @@ def test_panel_root_tabs_double_click_sorted_player_and_replay(app,tmp_path):
     assert p.cache_path.exists()
 
 
+def test_personal_reports_open_complete_cache_with_mixed_player_id_types(app,tmp_path):
+    p=panel(tmp_path)
+    events=[]
+    p.requested.connect(lambda op,args:events.append((op,args)))
+    p.accept_history(history())
+    p.show_ranks({'warId':'a','legions':[],'roles':[{'id':'100002','name':'乙','rank':1}]})
+    p.save_report(p.account,'a:100002',{'warId':'a','roleId':100002,'rows':[report()],'complete':True})
+    events.clear()
+
+    p._open_player(0,0)
+
+    assert p.tabs.currentIndex()==2
+    assert p.reports.rowCount()==1
+    assert p.reports.item(0,0).data(Qt.ItemDataRole.UserRole+1)['battleId']==1
+    assert not events
+    p.close()
+
+
 def test_personal_reports_hide_cached_guards_and_keep_replay_mapping(app,tmp_path):
     p=panel(tmp_path);p.accept_history(history());p.role={'id':100001,'name':'甲'}
     guard=report(7);guard['tarRoleInfo']['roleId']=1;guard['tarRolePreview']['id']=1
@@ -71,7 +113,9 @@ def test_personal_reports_hide_cached_guards_and_keep_replay_mapping(app,tmp_pat
     p.show_reports(data)
     assert p.reports.rowCount()==1
     assert p.reports.item(0,0).data(Qt.ItemDataRole.UserRole+1)['battleId']==8
-    assert '仅玩家对战' in p.tabs.tabText(2)
+    assert p.guard_reports.rowCount()==1
+    assert '玩家对战' in p.tabs.tabText(2)
+    assert '守卫战报' in p.tabs.tabText(3)
     assert len(p.cache[p.account]['reports']['a:100001']['rows'])==2
     p.close()
 
@@ -79,6 +123,8 @@ def test_personal_reports_hide_cached_guards_and_keep_replay_mapping(app,tmp_pat
 def test_csv_exports_current_sorted_members_and_only_visible_player_reports(app,tmp_path):
     import csv
     p=panel(tmp_path);p.accept_history(history())
+    p.save_report(p.account, 'a:100001:players', dict(warId='a', roleId=100001, complete=True,
+        rows=[stamina_report(2, 100), stamina_report(1, 60)]))
     p.show_ranks({'warId':'a','legions':[], 'roles':[
         {'id':100001,'rank':2,'name':'甲,乙','score':10,'fightPower':123456789,'killGuardNum':3},
         {'id':100002,'rank':1,'name':'=公式','score':100,'dieNum':0}]})
@@ -87,12 +133,30 @@ def test_csv_exports_current_sorted_members_and_only_visible_player_reports(app,
     assert path.read_bytes().startswith(b'\xef\xbb\xbf')
     with path.open(encoding='utf-8-sig',newline='') as stream:rows=list(csv.reader(stream))
     assert rows[1][4]=="'=公式" and rows[2][4]=='甲,乙'
-    assert rows[2][13]=='123456789'
+    death = rows[0].index('死亡')
+    assert rows[0][death + 1] == '主动复活次数'
+    assert rows[1][death + 1] == '' and rows[2][death + 1] == '1'
+    assert rows[2][rows[0].index('战力')]=='123456789'
     p.role={'id':100001};guard=report(7);guard['tarRoleInfo']['roleId']=1
     p.show_reports({'warId':'a','roleId':100001,'rows':[guard,report(8)]})
     p.tabs.setCurrentIndex(2);p.export_table_csv(path)
     with path.open(encoding='utf-8-sig',newline='') as stream:rows=list(csv.reader(stream))
     assert len(rows)==2 and rows[1][-1]=='8'
+    p.close()
+
+
+def test_opening_complete_player_reports_updates_the_existing_rank_row(app, tmp_path):
+    p = panel(tmp_path)
+    p.accept_history(history())
+    p.show_ranks({'warId':'a','legions':[], 'roles':[dict(id=100001, name='甲', rank=1)]})
+    column = next(i for i, (key, _) in enumerate(ROLES) if key == 'activeReviveCount')
+    p._open_player(0, 0)
+    assert p.roles.item(0, column).text() == '—'
+    data = dict(warId='a', roleId=100001, rows=[stamina_report(2, 100), stamina_report(1, 60)])
+    p.show_reports(dict(data, complete=False))
+    assert p.roles.item(0, column).text() == '—'
+    p.show_reports(dict(data, complete=True))
+    assert p.roles.item(0, column).data(Qt.ItemDataRole.UserRole) == 1
     p.close()
 
 
@@ -113,7 +177,7 @@ class Transport:
         if op=='history':return history()
         if op=='ranks':return {'warId':'a','legions':[],'roles':[]}
         if op=='reports':
-            start=args['start'];return {'rows':[report(i+1) for i in range(start,min(start+15,123))],'total':123}
+            start=args['start'];return {'rows':[report(i+1) for i in range(start,min(start+args['pageSize'],123))],'total':123}
     async def damage_status(self):return self.statuses.pop(0) if self.statuses else {'hooked':0}
     async def damage_reset(self):self.calls.append(('reset',{}))
     async def damage_stop(self):self.calls.append(('stop',{}))
@@ -131,12 +195,45 @@ def feature(tmp_path):
     return f,p,t,state,d
 
 
+def test_complete_old_legion_statistics_backfill_player_reports(app, tmp_path):
+    async def run():
+        f, p, t, _, _ = feature(tmp_path)
+        p.war = dict(history()['rows'][0], live=True)
+        p.account = history()['account']
+        p.selected_legion = dict(id=42, name='本阴司')
+        cached = dict(warId='a', legionId=42, complete=True, memberNum=1, rows=[
+            dict(id=100001, name='甲', killGuardNum=0, dieNum=3, statisticsComplete=True)])
+        p.cache[p.account] = dict(ranks={}, reports={}, legion_statistics={'a:42': cached})
+
+        async def fetch(op, args):
+            t.calls.append((op, args))
+            if op == 'legion_roster':
+                return dict(memberNum=1, members=[])
+            if op == 'statistics':
+                return dict(rows=cached['rows'])
+            assert op == 'reports'
+            if args['reportFilter'] == 'guards':
+                return dict(rows=[], total=0)
+            return dict(rows=[stamina_report(2, 100), stamina_report(1, 60)], total=2)
+
+        t.season_insight = fetch
+        p._request_legion()
+        await f.job
+        column = next(i for i, (key, _) in enumerate(ROLES) if key == 'activeReviveCount')
+        assert p.roles.item(0, column).text() == '1'
+        assert p.roles.item(0, column - 1).text() == '3'
+        assert [op for op, _ in t.calls] == ['legion_roster', 'statistics', 'reports', 'reports']
+        p.close()
+
+    asyncio.run(run())
+
+
 def test_all_report_pages_loaded_and_preserved(app,tmp_path):
     async def run():
         f,p,t,state,d=feature(tmp_path);p.war=history()['rows'][0];p.role={'id':100001};p.account='100001:42'
         p.cache[p.account]={'wars':{},'ranks':{},'reports':{}}
         await f.handle('reports',{'warId':'a','roleId':100001},'session',0)
-        assert [args['start'] for op,args in t.calls if op=='reports']==list(range(0,123,15))
+        assert [(args['start'],args['pageSize']) for op,args in t.calls if op=='reports']==[(0,500)]
         assert p.reports.rowCount()==123
         assert len(p.cache[p.account]['reports']['a:100001']['rows'])==123
     asyncio.run(run())

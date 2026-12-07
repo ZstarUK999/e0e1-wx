@@ -3,11 +3,31 @@ async function seasonInsight(g, op, args) {
   args=args||{};
   const chunk=n=>g.System.import('chunks:///_virtual/'+n);
   const defs=await chunk('define-index.ts'), configs=await chunk('configs.ts');
-  const manager=await chunk('service-manager.ts');
   const m=g.seasonModule || (await chunk('module-manager.ts')).GET_MODULE((await chunk('base-module.ts')).ModuleLocalType.SEASON);
   const isMap=x=>x && typeof x.get==='function' && typeof x.entries==='function';
   const plain=x=>JSON.parse(JSON.stringify(x,(k,v)=>isMap(v)?Object.fromEntries(v.entries()):v));
   const entries=x=>isMap(x)?[...x.entries()]:Object.entries(x||{});
+  if(op==='live_roster'){
+    const map=m?.isInSeasonScene?.() && m.getSeasonMapData?.();
+    const warId=String(map?.id || '');
+    if(!warId || warId!==String(m.enteredMapId) || !defs.ESeasonBattleState ||
+      map.battleState!==defs.ESeasonBattleState.start)return null;
+    const battleType=configs.SeasonBattleTimeCfg.getById(Number(map.bTimeId))?.battleType;
+    if(defs.SeasonBattleFieldType && battleType===defs.SeasonBattleFieldType.MINHE)return null;
+    const states=defs.ESeasonRoleState;
+    const participating=new Set([states.idle,states.move,states.battle,states.death]);
+    const rows=[];
+    for(const [key,role] of entries(map.roles)){
+      const id=Number(role?.id || key);
+      if(!Number.isSafeInteger(id)||id<100000||!participating.has(role?.state))continue;
+      const legionId=Number(role.lId);
+      const legion=isMap(map.legions)?map.legions.get(legionId):map.legions?.[legionId];
+      rows.push({id,name:String(role.name||''),sId:role.sId||null,sName:String(role.sName||''),
+        legionId:Number.isSafeInteger(legionId)&&legionId>0?legionId:null,legionName:String(legion?.name||'')});
+    }
+    return {warId,rows};
+  }
+  const manager=await chunk('service-manager.ts');
   const state=g.__e0e1SeasonInsight || (g.__e0e1SeasonInsight={wars:new Map(),reports:new Map(),replay:null});
   const legionId=Number(g.ROLE.legion && g.ROLE.legion.legionId)||0;
   const account=String(g.ROLE.id)+':'+String(legionId);
@@ -49,15 +69,42 @@ async function seasonInsight(g, op, args) {
       note:'游戏当前保留的本阴司战场记录；已查询的排名和战报另存本地快照。'});
   }
   if(op==='legion_roster'){
+    if(args.own===true){
+      if(!legionId)throw Error('当前角色未加入阴司');
+      const [{GET_MODULE},{ModuleLocalType}]=await Promise.all([chunk('module-manager.ts'),chunk('base-module.ts')]);
+      const module=GET_MODULE(ModuleLocalType.LEGION);
+      const response=await module.sendGetLegionInfo(legionId);
+      if(String(g.ROLE.id)+':'+String(Number(g.ROLE.legion && g.ROLE.legion.legionId)||0)!==account)
+        throw Error('查询期间角色或阴司发生变化，请重新拉取');
+      const info=response && (response.legion || response);
+      if(!info || Number(info.id)!==legionId || !info.members || typeof info.members.forEach!=='function')
+        throw Error('无法读取本阴司当前成员名单');
+      const ids=[],memberPowers={};
+      info.members.forEach((member,key)=>{
+        const id=Number(member.id || key),power=member.fightPower;
+        ids.push(id);
+        if((typeof power==='number' || typeof power==='string' && power.trim()) &&
+           Number.isFinite(Number(power)) && Number(power)>=0)memberPowers[id]=Number(power);
+      });
+      if(ids.some(id=>!Number.isSafeInteger(id)||id<=0) || new Set(ids).size!==ids.length ||
+         !ids.includes(Number(g.ROLE.id)) || (info.memberNum!=null && ids.length!==Number(info.memberNum)))
+        throw Error('本阴司当前成员名单不完整');
+      return {account,legionId,memberIds:ids.map(String),memberPowers};
+    }
     battlefield(args);
     const id=Number(args.legionId);
     if(!Number.isSafeInteger(id)||id<=0)throw Error('阴司ID无效');
     const response=await request('getLegionPreview',{legionId:id});
     const info=response && response.legion;
     if(!info || Number(info.id)!==id)throw Error('阴司预览返回ID不匹配');
-    return plain({legionId:String(id),memberNum:info.memberNum,members:entries(info.members).map(([key,m])=>({
+    const members=entries(info.members).map(([key,m])=>({
       id:String(m.id||key),name:m.name,sName:m.sName,legionId:id,legionName:info.name,
-      fightPower:m.fightPower,membershipSource:'当前阴司预览'}))});
+      fightPower:m.fightPower,membershipSource:'当前阴司预览'}));
+    const leaderId=Number(info.leaderId);
+    if(Number.isSafeInteger(leaderId)&&leaderId>=100000&&!members.some(member=>Number(member.id)===leaderId))
+      members.push({id:String(leaderId),name:info.leaderName,legionId:id,legionName:info.name,
+        membershipSource:'当前阴司预览'});
+    return plain({legionId:String(id),memberNum:info.memberNum,members});
   }
   if(op==='statistics'){
     const war=battlefield(args);
@@ -114,18 +161,27 @@ async function seasonInsight(g, op, args) {
     return {warId:war.warId,roleId,total:result.total};
   }
   if(op==='reports'){
-    const war=battlefield(args),roleId=Number(args.roleId),start=Number(args.start)||0;
-    if(!Number.isSafeInteger(roleId)||roleId<=0||!Number.isSafeInteger(start)||start<0)throw Error('玩家或分页参数无效');
+    const war=battlefield(args),roleId=Number(args.roleId),start=args.start??0,pageSize=args.pageSize??500;
     const reportFilter=args.reportFilter || 'all';
-    if(!['all','players'].includes(reportFilter))throw Error('战报筛选参数无效');
-    const result=await request('getSeasonBattleReportDetail',{warId:war.warId,roleId,start,end:start+14,
-      filter:reportFilter==='players'?defs.EMSeasonBattleReportType.role:defs.EMSeasonBattleReportType.all});
-    const reports=result.battleReports||[];
-    for(const report of reports)state.reports.set(war.warId+':'+roleId+':'+report.battleId,report);
+    const end=start+pageSize-1;
+    if(!Number.isSafeInteger(roleId)||roleId<=0||!Number.isSafeInteger(start)||start<0||
+      !Number.isSafeInteger(pageSize)||pageSize<1||pageSize>500||!Number.isSafeInteger(end))throw Error('玩家或分页参数无效');
+    const filters=new Map([['all',defs.EMSeasonBattleReportType.all],
+      ['players',defs.EMSeasonBattleReportType.role],['guards',defs.EMSeasonBattleReportType.guard]]);
+    if(!filters.has(reportFilter))throw Error('战报筛选参数无效');
+    const result=await request('getSeasonBattleReportDetail',{warId:war.warId,roleId,start,end,filter:filters.get(reportFilter)});
+    if(!Array.isArray(result?.battleReports)||!Number.isSafeInteger(result.total)||result.total<0)
+      throw Error('战报分页返回结构异常');
+    const reports=result.battleReports;
+    if(reportFilter!=='guards'){
+      for(const report of reports){
+        if(Number(report.battleId)>0)state.reports.set(war.warId+':'+roleId+':'+report.battleId,report);
+      }
+    }
     return plain({rows:reports.map(report=>{
       const building=configs.SeasonBuildingCfg.getById(report.buildingId);
       return {...report,place:building && building.buildingName || String(report.buildingId||'—')};
-    }),total:result.total||0});
+    }),total:result.total});
   }
   if(op==='replay'){
     battlefield(args);

@@ -206,11 +206,18 @@ async function test(name, fn) { await fn(); console.log('PASS',name); }
   await test('voice requires an open visible bloodmoon map even when battle data remains cached',async()=>{
     const f=voiceFixture(),find=f.ui.findOpen;
     assert.equal((await f.run(f.api.voiceSnapshot())).map_ui,true);
+    const mapData=f.module.getSeasonMapData, myRole=f.module.getSeasonMapMyRole;
+    let reads=0;
+    f.module.getSeasonMapData=()=>{reads++;return mapData();};
+    f.module.getSeasonMapMyRole=()=>{reads++;return myRole();};
     for(const map of [null,{node:{active:false}},{node:{activeInHierarchy:false}},{node:{isValid:false}}]){
       f.ui.findOpen=function(cfg){return cfg.id==='SeasonMapUI'?map:find.call(this,cfg);};
       const snapshot=await f.run(f.api.voiceSnapshot());
       assert.equal(snapshot.map_ui,false);assert.equal(snapshot.events.length,0);assert.equal(snapshot.scope,'');
+      assert.equal(snapshot.diagnostics.reason,'map_closed');
+      assert.equal(snapshot.server_now,0);
     }
+    assert.equal(reads,0,'a closed or hidden map must not read cached battle data or the player');
     f.ui.findOpen=find;assert.equal((await f.run(f.api.voiceSnapshot())).events.length,1);
   });
   for(const reason of ['fire','notStealth','friendly','noGarrison','arrived','notMarching','unknownFlag','unknownPlace']){
@@ -406,7 +413,7 @@ async function test(name, fn) { await fn(); console.log('PASS',name); }
     f.api.version='old-fixture';
     await f.run(vm.runInNewContext('(async()=>{'+source+'})()',f.context));
     const updated=f.context.e0e1Season;
-    assert.equal(updated.version,'2026-11-21-bloodmoon-event-v33');assert.notEqual(updated,f.api);
+    assert.equal(updated.version,'2026-11-28-bloodmoon-map-scope-v38');assert.notEqual(updated,f.api);
     assert.equal((await f.run(updated.march())).speed_up.times,1);
     assert.equal((await f.run(updated.speedUp({max_times:1}))).ok,false);
     assert.equal(f.sent.length,1);
@@ -1132,6 +1139,71 @@ async function test(name, fn) { await fn(); console.log('PASS',name); }
     assert(first.events.some(e=>e.level==='DEBUG'));
     assert.equal((await f.run(f.api.automationEvents({after_seq:next.cursor}))).events.length,0);
   });
+  await test('waiting for a battlefield role keeps status and direct diagnostics without periodic traces',async()=>{
+    const f=fixture();
+    f.module.getSeasonMapMyRole=()=>null;
+    await f.run(f.api.automationConfigure(autoConfig({}, {enabled:true})));
+    await advance(f,500);
+    const direct=await f.run(f.api.march());
+    assert.match(direct.message,/当前没有自己的战场角色/);
+    assert(direct.trace.some(row=>row.step==='branch.stop'));
+    const result=await f.run(f.api.automationEvents());
+    assert.match(result.speed_status,/等待战场角色入场/);
+    assert(!result.events.some(event=>event.kind==='debug_trace' && event.detail.step==='branch.stop'));
+  });
+  await test('automatic attack and speed skip all battle data until map and role are ready',async()=>{
+    const f=fixture();
+    const find=f.ui.findOpen, getMapData=f.module.getSeasonMapData;
+    let mapOpen=false, reads=0;
+    f.ui.findOpen=function(cfg){return cfg.id==='SeasonMapUI'&&!mapOpen?null:find.call(this,cfg);};
+    f.module.getSeasonMapData=()=>{reads++;return getMapData();};
+    f.me.state=0;
+    await f.run(f.api.automationConfigure(autoConfig({}, {enabled:true})));
+    await advance(f,1000);
+    assert.equal(reads,0);
+    mapOpen=true;
+    await advance(f,1000);
+    assert.equal(reads,0);
+    assert.equal((await f.run(f.api.automationEvents())).scan_ready,false);
+    f.me.state=2;
+    await advance(f,1000);
+    assert.equal((await f.run(f.api.automationEvents())).scan_ready,true);
+    assert(reads>0);
+    assert(f.sent.some(packet=>packet.fn===f.rpc.moveSpeedUp));
+    const afterEntry=reads;
+    mapOpen=false;
+    await advance(f,1000);
+    assert.equal(reads,afterEntry);
+  });
+  await test('early admission enables flag reads only, then releases normal features at formal battle',async()=>{
+    const f=voiceFixture();
+    f.me.state=0;
+    f.data.roles.set(3,{id:3,lId:f.me.lId,state:1,planPower:[1000]});
+    f.data.buildings.get('1_1').members.add(3);
+    f.data.bTimeId=29;
+    f.data.id=f.module.enteredMapId;
+    const opens=f.context.Date.now()+100;
+    const starts=opens+10*60*1000;
+    f.data.moveInfos.get(2).arrive=starts+100000;
+    f.module.getSeasonBattleDisplayBattleStartTime=id=>id===29?opens:0;
+    f.module.getSeasonBattleFormalBattleStartTime=id=>id===29?starts:0;
+    await f.run(f.api.automationConfigure(autoConfig({}, {enabled:true})));
+    assert.equal((await f.run(f.api.automationEvents())).scan_ready,false);
+    assert.equal((await f.run(f.api.voiceSnapshot())).events.length,0);
+    await advance(f,100);
+    const early=await f.run(f.api.automationEvents());
+    assert.equal(early.scan_ready,true);
+    assert.equal(early.battle_live,false);
+    assert.equal((await f.run(f.api.voiceSnapshot())).events.length,0);
+    f.me.state=2;
+    await advance(f,10*60*1000-1);
+    assert.equal(f.sent.length,0);
+    await advance(f,1);
+    assert.equal((await f.run(f.api.automationEvents())).battle_live,true);
+    assert.equal((await f.run(f.api.voiceSnapshot())).events.length,1);
+    f.module.enteredMapId='other-war';
+    assert.equal((await f.run(f.api.automationEvents())).scan_ready,false);
+  });
 
   await test('incoming window starts at x even between normal idle scan ticks',async()=>{
     const f=controlledFixture();f.enemy.state=2;f.data.buildings.get('1_1').members.delete(2);
@@ -1304,6 +1376,68 @@ async function test(name, fn) { await fn(); console.log('PASS',name); }
     const find=(name,n=host)=>n.name===name?n:n.children.map(c=>find(name,c)).find(Boolean);
     return {...f,host,cc,find};
   }
+  await test('gold ding displays the strongest unflagged enemy and cleans up independently',async()=>{
+    const f=overlayFixture();
+    f.me.planPower=[16000000,50000000];
+    f.me.power=66000000;
+    f.enemy.planPower=[18200000,50000000];
+    f.enemy.power=68200000;
+    const marcher={id:3,lId:20,state:2,planPower:[19999999],power:19999999};
+    const unknown={id:4,lId:20,state:1,power:90000000};
+    const ally={id:5,lId:10,state:1,planPower:[95000000]};
+    const equal={id:6,lId:20,state:1,planPower:[16000000],power:92000000};
+    for(const role of [marcher,unknown,ally,equal])f.data.roles.set(role.id,role);
+    const goldHost=new f.cc.Node('gold'),otherHost=new f.cc.Node('other'),equalHost=new f.cc.Node('equal');
+    const add=(key,name,host,ids)=>{
+      f.host.addChild(host);
+      f.scene.sourceMap.BuildingTileMap.set(key,{buildingCfg:{buildingName:name},getTopUI:()=>({node:host})});
+      f.data.buildings.set(key,{members:new Set(ids)});
+    };
+    f.scene.sourceMap.BuildingTileMap=new Map();
+    add('1_1','金鼎',goldHost,[f.enemy.id,unknown.id,ally.id]);
+    add('1_2','铜鼎',otherHost,[f.enemy.id]);
+    add('1_3','金鼎',equalHost,[equal.id]);
+    f.data.moveInfos.set(marcher.id,{to:{x:1,y:1},arrive:500000});
+    const tick=()=>{for(const fn of f.intervals.values())fn();};
+    const label=node=>node.children.find(child=>child.name==='e0e1_gold_ding_power');
+    const renderText=node=>label(node)?.getComponent(f.cc.Label);
+
+    await f.run(f.api.automationConfigure({enabled:true}));
+    const first=label(goldHost);
+    assert.equal(renderText(goldHost).string,'1999万在途');
+    assert.deepEqual(renderText(goldHost).color.values,[255,255,255,255]);
+    assert.deepEqual(renderText(goldHost).outlineColor.values,[0,0,0,255]);
+    assert.equal(label(otherHost),undefined);
+    assert.equal(label(equalHost),undefined);
+    marcher.planPower[0]=f.enemy.planPower[0];tick();
+    assert.equal(label(goldHost),first,'reuses label when strongest or suffix changes');
+    assert.equal(renderText(goldHost).string,'1820万','stationed enemy wins an equal-power tie');
+    marcher.planPower[0]=30000000;f.data.moveInfos.get(marcher.id).arrive=0;tick();
+    assert.equal(renderText(goldHost).string,'1820万','expired march is ignored');
+    f.data.moveInfos.get(marcher.id).arrive=500000;
+    marcher.ext=new Map([[4,1]]);tick();
+    assert.equal(renderText(goldHost).string,'1820万','label does not reveal an undisplayed march');
+    f.scene._flyFishManager._flyFishMap.set(marcher.id,{});tick();
+    assert.equal(renderText(goldHost).string,'3000万在途','previously displayed march can contribute');
+    f.module.enteredMapId=8;tick();
+    assert(!first.isValid && label(goldHost),'war change replaces the previous label');
+    const findOpen=f.ui.findOpen;
+    f.ui.findOpen=cfg=>cfg.id==='SeasonMapUI'?null:findOpen.call(f.ui,cfg);
+    const getScene=f.module.getSeasonMap;
+    let reads=0;
+    f.module.getSeasonMap=()=>{reads++;return getScene();};
+    tick();tick();assert.equal(label(goldHost),undefined);
+    assert.equal(reads,0,'ding labels must not read the map scene while the map is closed');
+    assert.equal(f.intervals.size,1,'labels share the original control overlay timer');
+    f.ui.findOpen=findOpen;tick();assert(label(goldHost));
+    delete f.me.planPower;tick();assert.equal(label(goldHost),undefined);
+    f.me.planPower=[16000000];tick();assert(label(goldHost));
+    assert(f.find('e0e1_bloodmoon_overlay'),'control overlay remains independent');
+    assert.equal(f.sent.length,0,'labels do not send any requests');
+    assert.equal(f.helper.shouldHideStealthMarch,f.originalHide);
+    await f.run(f.api.stop());assert.equal(label(goldHost),undefined);
+    assert.equal(f.intervals.size,0);
+  });
   await test('Cocos bloodmoon controls mount, drag, toggle, sync labels and tear down',async()=>{
     const f=overlayFixture();assert.equal((await f.run(f.api.automationConfigure(autoConfig({enabled:false,lowest_power_first:true})))).ok,true);
     let panel=f.find('e0e1_bloodmoon_overlay');assert(panel);assert.equal(f.intervals.size,1);

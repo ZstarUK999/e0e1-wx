@@ -477,7 +477,7 @@ class PlayerPanel(QWidget):
         layout.addWidget(self.bound_id)
         self.enabled = QCheckBox("启用玩家信息展示")
         layout.addWidget(self.enabled)
-        note = QLabel("进入玩家信息页后展示本人完整信息或对方公开信息，不绕过隐藏设置。仅保留当前会话最近一份。")
+        note = QLabel("停留在本页时自动读取游戏里的玩家资料，展示本人完整信息或对方公开信息，仅保留当前会话最近一份。")
         note.setWordWrap(True)
         layout.addWidget(note)
         self.subject = QLabel("等待玩家信息")

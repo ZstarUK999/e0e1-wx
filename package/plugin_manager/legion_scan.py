@@ -13,6 +13,7 @@ from .legion_scan_store import LegionScanStore
 from .power_format import format_power
 LOG=logging.getLogger('plugin_manager')
 BEIJING=timezone(timedelta(hours=8))
+IDLE_SCAN_RECHECK_SECONDS = 15
 
 
 def relative_online(value,online=None,now_seconds=None):
@@ -136,7 +137,8 @@ class LegionScanPanel(QWidget):
             child.setText(5,relative_online(row['last_online_ms'],row['online']))
             child.setData(5,Qt.ItemDataRole.UserRole,(row['last_online_ms'],row['online']))
             if row['last_online_ms']:
-                child.setToolTip(5,datetime.fromtimestamp(row['last_online_ms']/1000,BEIJING).strftime('%Y-%m-%d %H:%M:%S 北京时间'))
+                timestamp = datetime.fromtimestamp(row['last_online_ms']/1000,BEIJING).strftime('%Y-%m-%d %H:%M:%S')
+                child.setToolTip(5, timestamp + ' 北京时间')
             child.setData(0,Qt.ItemDataRole.UserRole,('player',row['id']))
         if len(rows)>500:
             child=QTreeWidgetItem(parent,['双击加载更多成员…'])
@@ -207,25 +209,34 @@ class LegionScanner:
         self.enabled_session=state.installed
         self.timer=QTimer(panel);self.timer.setInterval(100)
         self.timer.timeout.connect(self.schedule)
-        self.timer.start()
+
+    def _sync_timer(self):
+        if (self.control_enabled and self.enabled and not self.halted and not self.state.closing
+                and self.state.installed and self.ready_session==self.state.installed):
+            if not self.timer.isActive():self.timer.start()
+        elif self.timer.isActive():
+            self.timer.stop()
 
     def set_ready(self,session):
         self.ready_session=session
         if session!=self.enabled_session:
             self.enabled_session=session
             self.enabled=self.auto_start
+        self._sync_timer()
 
     def set_auto_start(self,enabled):
         if enabled==self.auto_start:return
         self.auto_start=enabled
         self.enabled=enabled
         self.next_request=0
+        self._sync_timer()
         if not enabled:self.panel.status.setText('区段扫描自动启动已关闭；当前查询结束后停止，可手动继续')
 
     def enable_session(self):
         self.enabled=True
         self.enabled_session=self.state.installed
         self.next_request=0
+        self._sync_timer()
 
     def schedule(self):
         # Public read queries continue even while daily automation owns the UI.
@@ -241,8 +252,7 @@ class LegionScanner:
 
     def set_control_enabled(self, enabled):
         self.control_enabled=enabled
-        if enabled:self.timer.start()
-        else:self.timer.stop()
+        self._sync_timer()
 
     def create(self, text):
         if not text:self.panel.status.setText('请输入阴司名称或ID');return
@@ -314,6 +324,7 @@ class LegionScanner:
                 else:
                     task=next((t for t in self.db.tasks() if not t['paused'] and self.db.candidate(t) is not None),None)
                     if not task:
+                        self.next_request = time.monotonic() + IDLE_SCAN_RECHECK_SECONDS
                         self.panel.status.setText('今日优先更新已完成；区段扫描已完成或暂停');return
                     pid=self.db.candidate(task)
                     operation='扫描玩家';target=str(pid)
@@ -421,11 +432,13 @@ class LegionScanner:
         if self.failed_batches>=3 or sum(self.error_window)>=5:
             self.halted=f'接口异常过多，已停止扫描：连续{self.failed_batches}批报错，最近{len(self.error_window)}次查询有{sum(self.error_window)}次错误。{detail}；处理后点击“恢复异常停止”继续。'
             self.db.halt(self.halted);self.panel.status.setText(self.halted)
+            self._sync_timer()
             LOG.error('阴司扫描自动停止：平台=%s；%s',self.db.platform,self.halted)
 
     def resume_after_errors(self):
         self.enable_session()
         self.db.halt('');self.halted='';self.failed_batches=0;self.error_window.clear();self.next_request=0
+        self._sync_timer()
         self.panel.status.setText('异常停止已解除，将从保存的断点继续查询')
 
     async def wait_operation(self):

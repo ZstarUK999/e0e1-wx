@@ -7,6 +7,7 @@ import json
 import logging
 import math
 import os
+import sqlite3
 import tempfile
 import time
 from datetime import datetime
@@ -20,16 +21,24 @@ from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushB
 from .legion import NumericItem
 from .power_format import format_power
 from .native_diagnostics import checkpoint
+from .season_affiliation import LIVE, RANK, backfill_affiliations, battle_affiliation, remember_affiliations
+from .season_affiliation_inference import backfill_inferences, refresh_inferences
+from .season_legion_statistics import (
+    active_revive_count, complete_player_reports, complete_reports, guard_kills,
+    guard_report, load_reports, report_cache_key, report_participants,
+)
 
 LOG=logging.getLogger('plugin_manager')
 LEGIONS=[('rank','排名'),('name','阴司'),('sName','服务器'),('score','积分'),
          ('fightPower','战力'),('memberNum','人数'),('id','阴司ID')]
-ROLES=[('rank','排名'),('name','玩家'),('legionName','阴司'),('sName','服务器'),
+ROLES=[('rank','排名'),('name','玩家'),('legionName','本场阴司'),('sName','服务器'),
        ('score','积分'),('killRoleNum','杀敌'),('killGuardNum','攻城'),('dieNum','死亡'),
+       ('activeReviveCount','主动复活次数'),
        ('statisticsSource','统计来源'),('membershipSource','成员来源'),('fightPower','战力'),('id','玩家ID'),('scoreSource','积分来源')]
 REPORTS=[('time','时间'),('name','玩家'),('opponent','对手'),('result','输赢'),('side','攻守'),
          ('place','地点'),('energy','玩家耐力'),('other_energy','对手耐力'),
          ('power','玩家战力'),('other_power','对手战力'),('battleId','战斗ID')]
+REPORT_TITLES = {'players': '玩家对战', 'guards': '守卫战报'}
 
 
 def format_time(value):
@@ -40,16 +49,17 @@ def format_time(value):
 
 
 def report_row(report, role_id):
+    role_id=str(role_id)
     attack=report.get('rolePreview') or {}
     defense=report.get('tarRolePreview') or {}
     attack_info=report.get('roleInfo') or {}
     defense_info=report.get('tarRoleInfo') or {}
-    is_defender=role_id == (defense_info.get('roleId') or defense.get('id'))
+    is_defender=role_id == str(defense_info.get('roleId') or defense.get('id') or '')
     mine,other=(defense,attack) if is_defender else (attack,defense)
     mine_info,other_info=(defense_info,attack_info) if is_defender else (attack_info,defense_info)
     win=report.get('winRoleId')
-    return {'time':report.get('time'), 'name':mine.get('name') or '守卫',
-        'opponent':other.get('name') or '守卫', 'result':'胜' if win==role_id else ('负' if win else '未结算'),
+    return {'time':report.get('time'), 'name':mine.get('name') or role_id,
+        'opponent':other.get('name') or '守卫', 'result':('胜' if str(win)==role_id else '负') if win else '未结算',
         'side':'防守' if is_defender else '进攻', 'place':report.get('place') or '—',
         'energy':mine_info.get('energy'), 'other_energy':other_info.get('energy'),
         'power':mine.get('fightPower'), 'other_power':other.get('fightPower'),
@@ -78,6 +88,7 @@ class SeasonInsightPanel(QWidget):
     def __init__(self,store):
         super().__init__()
         self.store=store;self.war=None;self.role=None;self.account=None;self.selected_legion=None
+        self.live_affiliations = None
         self.cache_path=store.path.with_name('season_insight.json')
         try:self.cache=json.loads(self.cache_path.read_text(encoding='utf-8'))
         except (OSError,ValueError):self.cache={}
@@ -91,6 +102,12 @@ class SeasonInsightPanel(QWidget):
                 self.report_store.put(account,key,snapshot,only_missing=True)
         for account,reports in self.report_store.load().items():
             self.cache.setdefault(account,{'wars':{},'ranks':{},'reports':{}}).setdefault('reports',{}).update(reports)
+        migrated = False
+        for bucket in self.cache.values():
+            migrated |= backfill_affiliations(bucket)
+            migrated |= backfill_inferences(bucket)
+        if migrated:
+            self.save()
         layout=QVBoxLayout(self)
         title=QLabel('血月数据透视');title.setObjectName('panelTitle');layout.addWidget(title)
         top=QHBoxLayout();layout.addLayout(top)
@@ -105,14 +122,16 @@ class SeasonInsightPanel(QWidget):
         self.sync_legion.setToolTip('同步当前所选阴司；全场视图同步当前战场已发现成员。连接游戏后每日刷新最新资料。')
         self.sync_legion.clicked.connect(self.sync_to_legion)
         self.export=QPushButton('导出当前页 CSV');top.addWidget(self.export)
-        self.message=QLabel('连接游戏后拉取本阴司经历过的血月战场。双击玩家查看全部战报，双击战报播放并分析。')
+        self.message=QLabel('双击玩家查看玩家对战和守卫战报。双击玩家对战可播放并分析。')
         self.message.setWordWrap(True);self.message.setTextFormat(Qt.TextFormat.PlainText);layout.addWidget(self.message)
         self.tabs=QTabWidget();layout.addWidget(self.tabs,1)
         self.legions=self._table(LEGIONS,'阴司列表')
         self.roles=self._table(ROLES,'个人排名')
         self.roles.setItemDelegateForColumn(
             next(i for i,(key,_) in enumerate(ROLES) if key=='fightPower'),_PowerDelegate(self.roles))
-        self.reports=self._table(REPORTS,'个人战报')
+        self.reports=self._table(REPORTS,REPORT_TITLES['players'])
+        self.guard_reports=self._table(REPORTS,REPORT_TITLES['guards'])
+        self.report_tables={'players': self.reports, 'guards': self.guard_reports}
         self.refresh.clicked.connect(self.refresh_history)
         self.selector.activated.connect(self._select)
         self.legions.cellDoubleClicked.connect(self._open_legion)
@@ -135,20 +154,23 @@ class SeasonInsightPanel(QWidget):
         war=str(self.war['warId']);selected=str(self.selected_legion['id']) if self.selected_legion else None
         groups={}
         ranks=bucket.get('ranks',{}).get(war,{})
-        names={str(r['id']):r.get('name','') for r in ranks.get('legions',[])}
-        def add(row,lid=None,name=''):
-            lid=str(lid or row.get('legionId') or '')
-            if not lid.isdigit() or int(lid)<=0 or (selected and lid!=selected):return
-            group=groups.setdefault(lid,dict(id=lid,name=name or names.get(lid,row.get('legionName','')),members={}))
-            if row.get('id') is not None:group['members'][str(row['id'])]=dict(row)
+        if remember_affiliations(bucket, war, ranks.get('roles', ()), RANK):
+            self.save()
+        self.refresh_battle_affiliations(war)
+        def add(row):
+            affiliation = battle_affiliation(bucket, war, row.get('id'))
+            lid = affiliation['legionId']
+            if lid is None or (selected and lid != selected):return
+            group=groups.setdefault(lid,dict(id=lid,name=affiliation['legionName'],members={}))
+            group['members'][str(row['id'])]=dict(row, **affiliation)
         for row in ranks.get('roles',[]):add(row)
         for row in bucket.get('battlefield_scans',{}).get(war,{}).get('rows',[]):add(row)
         for data in bucket.get('legion_statistics',{}).values():
             if str(data.get('warId'))==war:
-                for row in data.get('rows',[]):add(row,data['legionId'],data.get('legionName',''))
+                for row in data.get('rows',[]):add(row)
         payload=[dict(group,members=list(group['members'].values())) for group in groups.values() if group['members']]
         if not payload:
-            self.message.setText('没有可同步的阴司成员，请先双击阴司拉取成员数据');return
+            self.message.setText('没有已确认本场所属阴司的成员可同步。');return
         self.sync_requested.emit(dict(account=self.account,groups=payload))
 
     def refresh_history(self):
@@ -243,14 +265,20 @@ class SeasonInsightPanel(QWidget):
     def _clear(self):
         self.selected_legion=None;self.refresh_legion.setEnabled(False)
         self.tabs.setTabText(1,'个人排名')
-        for table in (self.legions,self.roles,self.reports):table.setRowCount(0)
-        self.tabs.setTabText(2,'个人战报')
+        for table in (self.legions,self.roles):table.setRowCount(0)
+        self._clear_reports()
+
+    def _clear_reports(self):
+        for scope, table in self.report_tables.items():
+            table.setRowCount(0)
+            self.tabs.setTabText(self.tabs.indexOf(table), REPORT_TITLES[scope])
 
     def _select(self,index):
         self.war=self.selector.itemData(index);self.role=None;self._clear()
         if not self.war:return
         cached=self.cache[self.account]['ranks'].get(self.war['warId'])
         if cached:self.show_ranks(cached,save=False)
+        else:self.refresh_battle_affiliations(self.war['warId'])
         force=getattr(self,'_force_ranks',False);self._force_ranks=False
         scan=getattr(self,'_scan_after_refresh',False);self._scan_after_refresh=False
         if self.war.get('live') and (not cached or force):self.requested.emit('scan' if scan else 'ranks',dict(self.war))
@@ -258,10 +286,14 @@ class SeasonInsightPanel(QWidget):
 
     def fill(self,table,columns,rows,raw=None):
         if table is self.roles:checkpoint(f'season-members-fill begin rows={len(rows)}')
+        report_cache = self.cache.get(self.account, {}).get('reports', {})
         table.setSortingEnabled(False);table.setRowCount(len(rows))
         for r,row in enumerate(rows):
             for c,(key,_) in enumerate(columns):
                 value=row.get(key)
+                if key == 'activeReviveCount' and self.war:
+                    snapshot = complete_player_reports(report_cache, self.war['warId'], row['id'])
+                    value = active_revive_count(snapshot['rows'], row['id']) if snapshot is not None else None
                 text=format_time(value) if key=='time' else format_power(value) if key in ('power','other_power','fightPower') else ('—' if value is None else str(value))
                 # Bulk member refreshes use Qt's native comparator. Avoid virtual
                 # Python __lt__ callbacks while Qt replaces and sorts these items.
@@ -275,7 +307,12 @@ class SeasonInsightPanel(QWidget):
                 elif table is self.roles:item.setText(text)
                 item.setData(Qt.ItemDataRole.UserRole,value)
                 if c==0:item.setData(Qt.ItemDataRole.UserRole+1,(raw or rows)[r])
-                item.setToolTip(str(value) if value is not None else '游戏未下发')
+                item.setToolTip(str(value) if value is not None else
+                                '缺少可统计的完整玩家战报' if key == 'activeReviveCount' else '游戏未下发')
+                if table is self.roles and key == 'legionName':
+                    source = row.get('affiliationSource') or '本场阴司未确认'
+                    matches = row.get('affiliationEvidence', {}).get('guardMatches')
+                    item.setToolTip(f'{source} · {matches} 次重合（±5 秒）' if matches else source)
                 table.setItem(r,c,item)
         if table is self.roles:checkpoint('season-members-fill items-done sort-begin')
         table.setSortingEnabled(True)
@@ -283,19 +320,53 @@ class SeasonInsightPanel(QWidget):
         table.resizeColumnsToContents()
         if table is self.roles:checkpoint('season-members-fill done')
 
+    def refresh_battle_affiliations(self, war_id):
+        if self.account is None or self.live_affiliations is None:
+            return []
+        try:
+            rows = self.live_affiliations(self.account, war_id)
+        except (OSError, sqlite3.Error) as exc:
+            LOG.warning('读取血月实战阴司快照失败：%s', exc)
+            return []
+        if remember_affiliations(self.cache[self.account], war_id, rows, LIVE):
+            self.save()
+        return rows
+
+    def refresh_match_evidence(self, war_id):
+        live_rows = self.refresh_battle_affiliations(war_id)
+        if refresh_inferences(self.cache[self.account], war_id, live_rows):
+            self.save()
+        return live_rows
+
+    def _with_battle_affiliations(self, war_id, rows):
+        bucket = self.cache.get(self.account, {})
+        enriched = []
+        for row in rows:
+            item = dict(row, **battle_affiliation(bucket, war_id, row['id'], include_inferred=True))
+            if item.get('observedName'):
+                item['name'] = item['observedName']
+            enriched.append(item)
+        return enriched
+
     def show_ranks(self,data,save=True):
         if not self.war or self.war['warId']!=data['warId']:return
+        bucket = self.cache[self.account]
         for row in data['roles']:
             if row.get('score') is not None:row.setdefault('scoreSource','服务端排名')
-        self.fill(self.legions,LEGIONS,data['legions']);self.fill(self.roles,ROLES,data['roles'])
-        if save:self.cache[self.account]['ranks'][data['warId']]=data;self.save()
+        if save:
+            bucket['ranks'][data['warId']]=data
+        changed = remember_affiliations(bucket, data['warId'], data['roles'], RANK)
+        self.refresh_match_evidence(data['warId'])
+        self.fill(self.legions,LEGIONS,data['legions'])
+        self.fill(self.roles,ROLES,self._with_battle_affiliations(data['warId'],data['roles']))
+        if save or changed:self.save()
 
     def _open_legion(self,row,_column):
         if not self.war:return
         item=self.legions.item(row,0)
         if not item:return
         self.selected_legion=item.data(Qt.ItemDataRole.UserRole+1)
-        self.role=None;self.reports.setRowCount(0)
+        self.role=None;self._clear_reports()
         self.refresh_legion.setEnabled(True);self.tabs.setCurrentIndex(1)
         self.roles.setRowCount(0)
         self._request_legion()
@@ -307,22 +378,29 @@ class SeasonInsightPanel(QWidget):
         if cached and not force:
             self.show_legion_statistics(cached)
             from .season_legion_statistics import complete_statistics
-            if complete_statistics(cached):return
+            if complete_statistics(cached) and (not self.war.get('live') or all(
+                    complete_reports(self.cache[self.account]['reports'], self.war['warId'], row['id'], scope)
+                    is not None for row in cached['rows'] for scope in self.report_tables)):return
         self.requested.emit('legion_stats',dict(self.war,legionId=self.selected_legion['id'],
             legionName=self.selected_legion.get('name',''),memberNum=self.selected_legion.get('memberNum'),force=force))
 
     def show_legion_statistics(self,data):
         if not self.war or not self.selected_legion or data['warId']!=self.war['warId'] or str(data['legionId'])!=str(self.selected_legion['id']):return
         self.update_scores(data)
-        rows=sorted(data['rows'],key=lambda r:(r.get('score') is None,-(r.get('score') or 0),int(r['id'])))
-        rows=[dict(r,rank=i+1 if r.get('score') is not None else None,legionName=data.get('legionName','')) for i,r in enumerate(rows)]
+        attributed = self._with_battle_affiliations(data['warId'], data['rows'])
+        rows=sorted((r for r in attributed if r['legionId'] in (None, str(data['legionId']))
+                     or r.get('affiliationInferred')),
+                    key=lambda r:(r.get('score') is None,-(r.get('score') or 0),int(r['id'])))
+        rows=[dict(r,rank=i+1 if r.get('score') is not None else None) for i,r in enumerate(rows)]
         checkpoint(f"season-legion-render begin war={data['warId']} legion={data['legionId']} rows={len(rows)}")
         self.fill(self.roles,ROLES,rows);self.roles.sortItems(4,Qt.SortOrder.DescendingOrder)
         checkpoint('season-legion-render score-sort-done')
         self.tabs.setTabText(1,'个人排名 · '+data.get('legionName',str(data['legionId'])))
         finished=sum(bool(r.get('statisticsComplete')) for r in rows)
+        from .season_legion_statistics import has_roster_gap
+        coverage='名单少于参考人数。' if has_roster_gap(data) else ''
         self.message.setText(f"{data.get('legionName','')} · 已发现 {len(rows)}/{data.get('memberNum') or '未知'} 人 · 已完成统计 {finished} 人 · 缓存时间 {data.get('fetchedAt','—')}\n"
-            '名单可能不完整；当前预览不等于历史参战名单。杀敌及对战死亡取玩家战报；攻城取结算、既有缓存或守卫战报首页总次数。无服务端积分时按游戏规则补算，统计不完整显示 —。'+data.get('note',''))
+            +coverage+'本场阴司取结算、实战地图或本场排名。攻城取结算或守卫战报。无服务端积分时按游戏规则补算。'+data.get('note',''))
         checkpoint('season-legion-render done')
 
     def update_scores(self,data):
@@ -334,6 +412,8 @@ class SeasonInsightPanel(QWidget):
 
     def show_all_roles(self):
         if not self.war:return
+        war = self.war['warId']
+        live_rows = self.refresh_match_evidence(war)
         self.selected_legion=None;self.refresh_legion.setEnabled(False);self.tabs.setTabText(1,'个人排名')
         self.tabs.setCurrentIndex(1)
         data=self.cache[self.account]['ranks'].get(self.war['warId'])
@@ -342,33 +422,72 @@ class SeasonInsightPanel(QWidget):
             self.update_scores(scan)
             rows=sorted(scan['rows'],key=lambda r:(r.get('score') is None,-(r.get('score') or 0),int(r['id'])))
             rows=[dict(r,rank=i+1 if r.get('score') is not None else None) for i,r in enumerate(rows)]
-            self.fill(self.roles,ROLES,rows);self.roles.sortItems(4,Qt.SortOrder.DescendingOrder)
-        elif data:self.fill(self.roles,ROLES,data['roles'])
+        else:
+            rows=list(data['roles']) if data else []
+        known_ids={str(row['id']) for row in rows}
+        rows.extend(dict(row, membershipSource=LIVE) for row in live_rows if str(row['id']) not in known_ids)
+        self.fill(self.roles,ROLES,self._with_battle_affiliations(war,rows))
+        if scan:
+            self.roles.sortItems(4,Qt.SortOrder.DescendingOrder)
 
     def _open_player(self,row,_column):
         if not self.war:return
         item=self.roles.item(row,0)
         if not item:return
         role=item.data(Qt.ItemDataRole.UserRole+1);self.role=role
-        self.tabs.setCurrentIndex(2);self.reports.setRowCount(0)
-        cached=self.cache[self.account]['reports'].get(self.war['warId']+':'+str(role['id']))
-        filtered=self.cache[self.account]['reports'].get(self.war['warId']+':'+str(role['id'])+':players')
-        if not (cached and cached.get('complete')) and filtered:cached=filtered
-        if cached:self.show_reports(cached,save=False)
-        if self.war.get('live') and not (cached and cached.get('complete')):
-            self.requested.emit('reports',dict(self.war,roleId=role['id'],reportFilter='players'))
+        self.tabs.setCurrentWidget(self.reports);self._clear_reports()
+        reports = self.cache[self.account]['reports']
+        war_id, role_id = self.war['warId'], role['id']
+        full = reports.get(report_cache_key(war_id, role_id))
+        missing = []
+        for scope in self.report_tables:
+            cached = complete_reports(reports, war_id, role_id, scope)
+            if cached is None:
+                missing.append(scope)
+            cached = cached or reports.get(report_cache_key(war_id, role_id, scope)) or full
+            if cached:
+                self.show_reports(cached, save=False, scope=scope)
+        if self.war.get('live') and missing:
+            self.requested.emit('reports',dict(self.war,roleId=role['id'],reportFilter='players',
+                                               includeGuards=True))
 
-    def show_reports(self,data,save=True):
-        if not self.war or not self.role or data['warId']!=self.war['warId'] or data['roleId']!=self.role['id']:return
-        def player_side(report,info,preview):
-            value=(report.get(info) or {}).get('roleId') or (report.get(preview) or {}).get('id')
-            return str(value).isdigit() and int(value)>=100000
-        rows=[r for r in data['rows'] if player_side(r,'roleInfo','rolePreview') and player_side(r,'tarRoleInfo','tarRolePreview')]
-        self.fill(self.reports,REPORTS,[report_row(r,data['roleId']) for r in rows],rows)
-        self.tabs.setTabText(2,f"个人战报 · 仅玩家对战 · {self.role.get('name') or data['roleId']}（{len(rows)}）")
+    def show_reports(self,data,save=True,*,scope=None):
+        if not self.war or not self.role or data['warId']!=self.war['warId']:return
+        if str(data['roleId'])!=str(self.role['id']):return
+        stored_scope = data.get('reportFilter', 'all')
         if save:
-            self.save_report(self.account,data['warId']+':'+str(data['roleId'])+(':players' if data.get('reportFilter')=='players' else ''),data)
-            self.save()
+            self.save_report(self.account,report_cache_key(data['warId'],data['roleId'],stored_scope),data)
+        scopes = (scope,) if scope else self.report_tables if stored_scope == 'all' else (stored_scope,)
+        role_id = data['roleId']
+        name = self.role.get('name') or role_id
+        for selected in scopes:
+            table = self.report_tables[selected]
+            if selected == 'guards':
+                rows = [r for r in data['rows'] if guard_report(r, role_id)]
+                count = f'{guard_kills(rows, role_id)} 次击杀 / {len(rows)} 条'
+            else:
+                rows = [r for r in data['rows'] if len(list(report_participants(r))) == 2]
+                count = f'{len(rows)} 条'
+                if data.get('complete'):
+                    self._update_active_revive_count(data)
+            status = '' if data.get('complete') else ' · 未拉完'
+            self.fill(table,REPORTS,[report_row(r,role_id) for r in rows],rows)
+            self.tabs.setTabText(self.tabs.indexOf(table),f'{REPORT_TITLES[selected]} · {name}（{count}{status}）')
+
+    def _update_active_revive_count(self, data):
+        role_id = str(data['roleId'])
+        column = next(i for i, (key, _) in enumerate(ROLES) if key == 'activeReviveCount')
+        for row in range(self.roles.rowCount()):
+            role = self.roles.item(row, 0).data(Qt.ItemDataRole.UserRole + 1)
+            if str(role['id']) != role_id:
+                continue
+            value = active_revive_count(data['rows'], role_id)
+            item = self.roles.item(row, column)
+            item.setData(Qt.ItemDataRole.UserRole, value)
+            item.setToolTip(str(value) if value is not None else '缺少可统计的完整玩家战报')
+            item.setData(Qt.ItemDataRole.DisplayRole, value if value is not None else '—')
+            self.roles.resizeColumnToContents(column)
+            break
 
     def _open_replay(self,row,_column):
         item=self.reports.item(row,0)
@@ -378,18 +497,32 @@ class SeasonInsightPanel(QWidget):
 
 
 class SeasonInsightFeature:
-    def __init__(self,transport,state,panel,damage,busy=lambda:False):
+    def __init__(self,transport,state,panel,damage,busy=lambda:False,*,activity=None,activity_settlements=None):
         self.transport=transport;self.state=state;self.panel=panel;self.damage=damage
         self.busy=busy
+        self.activity=activity;self.activity_settlements=activity_settlements
         self.job=None;self.replay_job=None;self.generation=0;self.pending=None
         panel.requested.connect(self.request)
+        if activity is not None:
+            activity.requested.connect(self.request)
+
+    def cache_account(self, account):
+        platform = getattr(self.transport, 'platform_name', '')
+        return f'{platform}:{account}' if platform else account
 
     def request(self,op,args):
+        if op=='stop_activity':
+            if self.activity.loading:
+                self.generation+=1;self.pending=None
+                self.activity.message.setText('已停止拉取，已读取的战绩和战报已缓存。')
+            return
+        target = self.activity if op=='activity' else self.panel
         if op=='stop_scan':
+            if self.activity is not None and self.activity.loading:return
             self.generation+=1;self.pending=None
             self.panel.message.setText('已停止扫描；已保存进度，再次拉取可继续。');return
         if self.state.closing or not self.state.installed:
-            self.panel.message.setText('请先连接游戏并完成挂载');return
+            target.message.setText('请先连接游戏并完成挂载');return
         if op=='replay' and self.replay_job and not self.replay_job.done():
             self.panel.message.setText('当前战报正在回放和分析，请等待结束');return
         if op=='replay' and self.busy():
@@ -398,7 +531,9 @@ class SeasonInsightFeature:
             if op=='replay':
                 self.panel.message.setText('正在读取血月数据，请读取完成后播放');return
             self.generation+=1;self.pending=(op,args)
-            self.panel.message.setText('正在切换血月数据…');return
+            if self.activity is not None and self.activity.loading:
+                self.activity.message.setText('已切换血月查询，已读取的数据已缓存。')
+            target.message.setText('正在切换血月数据…');return
         self.generation+=1
         self.job=asyncio.create_task(self.handle(op,args,self.state.installed,self.generation))
 
@@ -406,8 +541,14 @@ class SeasonInsightFeature:
         return not self.state.closing and session==self.state.installed and generation==self.generation
 
     async def handle(self,op,args,session,generation):
+        target = self.activity if op=='activity' else self.panel
         try:
-            self.panel.message.setText('正在读取血月数据…')
+            target.message.setText('正在读取血月数据…')
+            if op=='activity':
+                from .season_activity import load_activity
+                target.set_loading(True)
+                await load_activity(self,session,generation)
+                return
             if op=='replay':
                 self.replay_job=asyncio.create_task(self.replay(args,session))
                 await self.replay_job;return
@@ -423,22 +564,36 @@ class SeasonInsightFeature:
                 await scan_battlefield(self,args,session,generation)
                 return
             if op=='reports':
-                from .season_legion_statistics import load_reports
-                data=await load_reports(self,args,session,generation,self.panel.account)
-                if data is not None and self.current(session,generation):self.panel.show_reports(data)
+                options = dict(args)
+                paired = options.pop('includeGuards', False)
+                scopes = self.panel.report_tables if paired else (options.get('reportFilter', 'all'),)
+                errors = []
+                for scope in scopes:
+                    try:
+                        data = await load_reports(self, dict(options, reportFilter=scope), session,
+                                                  generation, self.panel.account)
+                        if data is None or not self.current(session,generation):return
+                        self.panel.show_reports(data, save=False, scope=None if scope == 'all' else scope)
+                    except Exception as exc:
+                        if not self.current(session,generation):return
+                        errors.append(f"{REPORT_TITLES.get(scope, '全部战报')}：{exc}")
+                self.panel.refresh_match_evidence(args['warId'])
+                target.message.setText('；'.join(errors) if errors else '战报已保存到本地。')
                 return
             data=await self.transport.season_insight(op,args)
             if not self.current(session,generation):return
             if op=='history':
-                platform=getattr(self.transport,'platform_name','')
-                if platform:data=dict(data,account=platform+':'+data['account'])
+                data=dict(data,account=self.cache_account(data['account']))
                 self.panel.accept_history(data)
             elif op=='ranks':self.panel.show_ranks(data)
             self.panel.message.setText('血月数据已更新；时间为北京时间，缺失字段显示 —')
         except Exception as exc:
             LOG.exception('血月数据透视失败：%s',op)
-            self.panel.message.setText(f'读取失败：{exc}')
+            if op!='activity' or self.current(session,generation):
+                target.message.setText(f'读取失败：{exc}')
         finally:
+            if op=='activity':
+                target.set_loading(False)
             # accept_history may select a battlefield while this task still owns
             # the read slot. Load its ranks after the current call completes.
             if self.pending and not self.state.closing:

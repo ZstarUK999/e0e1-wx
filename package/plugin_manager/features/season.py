@@ -53,6 +53,9 @@ class SeasonFeature:
         self.store = store
         self._injected = False
         self._probing = False
+        self._scan_ready = False
+        self._battle_live = False
+        self.player_db = None
         self._next_probe = 0.0
         self.scan_interval_ms = 1000
         self._marks = None
@@ -130,8 +133,10 @@ class SeasonFeature:
             await self._ensure_injected()
             if op == 'probe':
                 self.set_probing(bool(args.get('on')))
-                if self._probing:
+                if self._probing and self._scan_ready:
                     await self.probe_once()
+                elif self._probing:
+                    self.panel.set_message('等待进入血月战场，入场后自动读取战旗')
             elif op == 'diagnose':
                 info = await self.transport.season_call('diagnose')
                 LOG.info('血月完整诊断：%r', info)
@@ -172,6 +177,8 @@ class SeasonFeature:
         """会话结束后丢弃注入标记与运行态。"""
         self._injected = False
         self._probing = False
+        self._scan_ready = False
+        self._battle_live = False
         self._marks = None
         self._automation_config = None
         self._event_stream = None
@@ -196,6 +203,8 @@ class SeasonFeature:
         self.panel.set_ready(ready)
         voice = getattr(self, 'voice', None)
         if not ready or not bloodmoon.get('enabled'):
+            self._scan_ready = False
+            self._battle_live = False
             if voice is not None:
                 voice.poll(config)
             if not bloodmoon.get('enabled') and self._probing:
@@ -219,8 +228,6 @@ class SeasonFeature:
             await self._ensure_injected()
             if config_epoch != self._config_epoch or self.state.closing:
                 return
-            if voice is not None:
-                voice.poll(config)
             if self._lock.locked():
                 return
             async with self._lock:
@@ -229,7 +236,11 @@ class SeasonFeature:
                 await self._sync_automation(bloodmoon)
             if config_epoch != self._config_epoch or self.state.closing:
                 return
+            if voice is not None and self._battle_live:
+                voice.poll(config)
             await self._sync_marks(bloodmoon)
+            if not self._scan_ready:
+                return
             self._schedule_power_query()
             if self._probing and time.monotonic() >= self._next_probe:
                 interval = max(1, int((bloodmoon.get('flag_probe') or {}).get('refresh_seconds') or 5))
@@ -241,7 +252,9 @@ class SeasonFeature:
             LOG.exception('血月轮询失败：%s', exc)
 
     async def _sync_marks(self, bloodmoon: dict) -> None:
-        on = bool((bloodmoon.get('stealth_mark') or {}).get('enabled'))
+        if not self._battle_live and self._marks is None:
+            return
+        on = self._battle_live and bool((bloodmoon.get('stealth_mark') or {}).get('enabled'))
         _decision('marks', {'on': on, 'previous': self._marks})
         if on != self._marks:
             result = await self.transport.season_call('marks', {'on': on})
@@ -250,7 +263,7 @@ class SeasonFeature:
                 return
             self._marks = on
             LOG.info('隐匿头像/行军路线显示：%s receipt=%r', '开启' if on else '关闭', result)
-        if on and time.monotonic() >= self._next_mark_check:
+        if on and self._scan_ready and time.monotonic() >= self._next_mark_check:
             self._next_mark_check = time.monotonic() + 30
             info = await self.transport.season_call('diagnose')
             LOG.debug('血月标注定时诊断：%r', info)
@@ -277,6 +290,16 @@ class SeasonFeature:
             self._power_cache.clear()
             self._power_last_id = None
         self._snapshot = copy.deepcopy(result)
+        if self.player_db and result.get('war_id') and result.get('source')=='season_map':
+            epoch=self._power_epoch
+            try:
+                saved=await asyncio.to_thread(self.player_db.save_bloodmoon_probe,str(result['war_id']),result.get('groups') or [])
+                if epoch!=self._power_epoch or self.state.closing:
+                    return
+                for role_id,power in saved.items():
+                    self._power_cache.setdefault(role_id,power)
+            except Exception:
+                LOG.exception('保存血月战旗和战力快照失败')
         self._render_flags()
         self._schedule_power_query()
 
@@ -289,6 +312,8 @@ class SeasonFeature:
                       for member in group.get('members') or [] if int(member.get('roleId') or 0) > 0})
         if not ids:
             return
+        missing=[role_id for role_id in ids if role_id not in self._power_cache]
+        ids=missing or ids
         role_id = next((i for i in ids if self._power_last_id is None or i > self._power_last_id), ids[0])
         self._power_last_id = role_id
         self._next_power_query = time.monotonic() + 5.0
@@ -307,6 +332,8 @@ class SeasonFeature:
                 return
             self._power_cache[role_id] = result['power']
             self._render_flags()
+            if self.player_db and self._snapshot and self._snapshot.get('source')=='season_map' and self._snapshot.get('war_id'):
+                await asyncio.to_thread(self.player_db.save_bloodmoon_profile_power,str(self._snapshot['war_id']),role_id,result['power'])
         except Exception as exc:
             LOG.warning('血月玩家战力查询失败，后续轮询重试：玩家=%s，%s', role_id, exc)
 
@@ -421,6 +448,20 @@ class SeasonFeature:
                     self._display_automation(result)
 
     def _display_automation(self, result: dict) -> None:
+        battle_live=result.get('battle_live') is True
+        if self._battle_live and not battle_live and getattr(self,'voice',None) is not None:
+            self.voice.reset()
+        self._battle_live=battle_live
+        scan_ready=result.get('scan_ready') is True
+        if scan_ready!=self._scan_ready:
+            self._scan_ready=scan_ready
+            self._next_probe=0.0
+            if not scan_ready:
+                self._power_epoch+=1
+                self._snapshot=None
+                self._power_cache.clear()
+                self._power_last_id=None
+                self._next_power_query=0.0
         stream = result.get('stream_id')
         if stream is not None and stream != self._event_stream:
             self._event_stream = stream
@@ -446,9 +487,15 @@ class SeasonFeature:
                 raise
         for event in result.get('events') or []:
             if int(event.get('seq') or 0) > self._event_cursor:
+                detail=event.get('detail')
+                if event.get('kind')=='debug_trace' and isinstance(detail,dict) and detail.get('step')=='branch.stop':
+                    values=detail.get('values') or {}
+                    if values.get('status')=='unavailable' and values.get('message') in (
+                        '当前没有自己的战场角色','当前没有自己的战场角色（可能还未入场）'):
+                        continue
                 level = {'DEBUG':logging.DEBUG,'INFO':logging.INFO,'WARNING':logging.WARNING,'ERROR':logging.ERROR}.get(event.get('level'),logging.INFO)
                 LOG.log(level,'血月JS事件：%s game_at_ms=%s seq=%s %s',
-                        event.get('kind'),event.get('at'),event.get('seq'),event.get('detail'))
+                        event.get('kind'),event.get('at'),event.get('seq'),detail)
         if result.get('dropped'):
             LOG.warning('血月事件缓冲已覆盖 %s 条较早事件', result['dropped'])
         self._event_cursor = int(result.get('cursor') or self._event_cursor)

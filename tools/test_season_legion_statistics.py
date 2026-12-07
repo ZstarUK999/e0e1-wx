@@ -6,7 +6,7 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
 from PySide6.QtWidgets import QTableWidgetItem
-from package.plugin_manager.season_insight import SeasonInsightPanel, SeasonInsightFeature
+from package.plugin_manager.season_insight import ROLES, SeasonInsightPanel, SeasonInsightFeature
 from package.plugin_manager.season_legion_statistics import report_statistics, load_reports
 from package.plugin_manager.store import PluginConfigStore
 
@@ -38,11 +38,12 @@ class Transport:
         self.calls.append((op, dict(args)))
         if op == 'legion_roster':
             return dict(memberNum=4, members=[dict(id='100003', name='丙', legionId=99)])
-        if op == 'guard_count':
-            return dict(total=12 if args['roleId']==100002 else 0)
         if op == 'reports':
             pid = args['roleId']
-            row = battle(pid, pid, 1, pid)
+            if args.get('reportFilter') == 'guards':
+                rows = [dict(battle(0, pid, 1, pid), time=i) for i in range(12)] if pid == 100002 else []
+                return dict(rows=rows, total=len(rows))
+            row = battle(pid, pid, 100005, pid)
             # A participant outside top 100 is discovered in a cached report.
             if pid == 100002:
                 row['rolePreview'] = dict(id=100002, legionId=99)
@@ -52,7 +53,7 @@ class Transport:
         raise AssertionError(op)
 
 
-def test_double_click_discovers_members_and_cache_skips_network(tmp_path):
+def test_double_click_discovers_members_and_rechecks_partial_roster(tmp_path):
     async def run():
         app, panel = setup(tmp_path)
         transport = Transport()
@@ -62,16 +63,21 @@ def test_double_click_discovers_members_and_cache_skips_network(tmp_path):
         assert panel.tabs.currentIndex() == 1
         assert panel.roles.rowCount() == 3 and '3/4' in panel.message.text()
         assert panel.roles.item(0, 4).text() == '10'
-        assert {panel.roles.item(i, 8).text() for i in range(3)} == {'玩家战报统计'}
-        assert all(args.get('reportFilter')=='players' for op,args in transport.calls if op=='reports')
+        source_column = next(i for i, (key, _) in enumerate(ROLES) if key == 'statisticsSource')
+        assert {panel.roles.item(i, source_column).text() for i in range(3)} == {'玩家战报统计'}
+        assert {(args['reportFilter'], args['pageSize']) for op,args in transport.calls if op=='reports'} == {
+            ('players', 500), ('guards', 500)}
         assert sorted(r['killGuardNum'] for r in panel.cache[panel.account]['legion_statistics']['war:99']['rows']) == [0,0,12]
-        assert len([1 for op,_ in transport.calls if op=='guard_count'])==3
+        assert len([1 for op,args in transport.calls if op=='reports' and args['reportFilter']=='guards'])==3
         assert panel.cache[panel.account]['legion_statistics']['war:99']['complete']
         before = len(transport.calls)
         panel._open_legion(0, 0)
-        assert len(transport.calls) == before
+        await feature.job
+        assert [op for op,_ in transport.calls[before:]] == ['legion_roster']
+        before = len(transport.calls)
         panel._open_player(0, 0)
         assert panel.reports.rowCount() == 1 and len(transport.calls) == before
+        assert panel.guard_reports.rowCount() == 12
         panel.close()
         _, restored = setup(tmp_path)
         restored._open_legion(0, 0)
@@ -88,23 +94,31 @@ def test_partial_reports_resume_without_repeating_first_page(tmp_path):
         class Paging:
             async def season_insight(self, op, args):
                 calls.append(args['start'])
-                if args['start'] == 15 and fail[0]:
+                if args['start'] == 500 and fail[0]:
                     raise RuntimeError('网络中断')
-                return dict(rows=[battle(i+1) for i in range(args['start'], min(args['start']+15, 17))], total=17)
+                start = args['start']
+                rows = [dict(battle(0, 100001, 1, 100001), time=i // 2)
+                        for i in range(start, min(start + args['pageSize'], 517))]
+                return dict(rows=rows, total=517)
         state = SimpleNamespace(installed='one', closing=False)
         feature = SeasonInsightFeature(Paging(), state, panel, None)
         feature.generation = 1
-        args = dict(warId='war', roleId=100001)
+        args = dict(warId='war', roleId=100001, reportFilter='guards')
         try:
             await load_reports(feature, args, 'one', 1, panel.account)
         except RuntimeError:
             pass
-        assert panel.cache[panel.account]['reports']['war:100001']['nextStart'] == 15
+        assert panel.report_store.load()[panel.account]['war:100001:guards']['nextStart'] == 500
+        panel.close()
+        _, panel = setup(tmp_path)
+        feature = SeasonInsightFeature(Paging(), state, panel, None)
+        feature.generation = 1
         fail[0] = False
         saved = await load_reports(feature, args, 'one', 1, panel.account)
-        assert calls == [0, 15, 15] and len(saved['rows']) == 17 and saved['complete']
+        assert calls == [0, 500, 500] and len(saved['rows']) == 517 and saved['complete']
+        assert panel.report_store.load()[panel.account]['war:100001:guards'] == saved
         await load_reports(feature, args, 'one', 1, panel.account)
-        assert calls == [0, 15, 15]
+        assert calls == [0, 500, 500]
         panel.close()
     asyncio.run(run())
 
@@ -135,7 +149,7 @@ def test_filtered_cursor_is_separate_and_complete_all_cache_is_reused(tmp_path):
         cache['war:100002']=dict(rows=[battle(1)],nextStart=15,complete=False)
         saved=await load_reports(feature,dict(warId='war',roleId=100002,reportFilter='players'),'one',1,panel.account)
         assert transport.calls[0][1]['start']==0
-        assert 'war:100002:players' in cache and cache['war:100002']['nextStart']==15
+        assert cache['war:100002:players']['nextStart']==1 and cache['war:100002']['nextStart']==15
         cache['war:100003']=dict(rows=[battle(2,100003,1,100003)],complete=True)
         before=len(transport.calls)
         saved=await load_reports(feature,dict(warId='war',roleId=100003,reportFilter='players'),'one',1,panel.account)

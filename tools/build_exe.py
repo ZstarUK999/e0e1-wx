@@ -312,9 +312,9 @@ def build_command(
         "--distpath",
         str(DIST_DIR),
         "--workpath",
-        str(ROOT / "build" / "pyi"),
+        str(BUILD_DIR / "pyi"),
         "--specpath",
-        str(ROOT / "build"),
+        str(BUILD_DIR),
     ]
     for module in EXCLUDED_MODULES:
         if module == "cryptography" and keep_cryptography:
@@ -437,9 +437,9 @@ def sync_bundle_files(
     print(f"[info] 已同步 build.json/features.json/证书 到 {internal}")
 
 
-def package(target: Path, version: str, onefile: bool, *, with_license: bool) -> Path:
-    """产出 zip：带 license 的是发给玩家的分发包，不带的是上传后台的发布包。"""
-    suffix = "player" if with_license else "upload"
+def package(target: Path, version: str, onefile: bool, *, with_license: bool, mode: str = MODE_RELEASE) -> Path:
+    """按分发用途命名 ZIP。"""
+    suffix = "player" if with_license else ("debug" if mode == MODE_DEBUG else "upload")
     archive_path = DIST_DIR / f"{APP_NAME}-{version}-{suffix}.zip"
     if archive_path.exists():
         archive_path.unlink()
@@ -484,6 +484,8 @@ def report(target: Path) -> None:
 
 
 def main() -> int:
+    global BUILD_DIR, DIST_DIR
+
     parser = argparse.ArgumentParser(description="打包插件管理器为 Windows 可执行文件")
     parser.add_argument("--windowed", action="store_true", help="不显示控制台窗口")
     parser.add_argument(
@@ -532,7 +534,13 @@ def main() -> int:
         help="跳过 PyInstaller，直接拿现有 dist 产物封装（给第二个及以后的玩家出包时用，秒出）",
     )
     parser.add_argument("--dry-run", action="store_true", help="只打印命令不执行")
+    parser.add_argument("--output-root", type=Path, help="在指定目录下写入独立的 build/ 和 dist/")
     args = parser.parse_args()
+
+    if args.output_root is not None:
+        output_root = args.output_root.resolve()
+        BUILD_DIR = output_root / "build"
+        DIST_DIR = output_root / "dist"
 
     if not ENTRY.exists():
         print(f"[error] 入口不存在：{ENTRY}")
@@ -618,8 +626,8 @@ def main() -> int:
         print(f"[info] license 已放入：{destination}")
         print(f"[info] 已放入 license：{source.name}（这是分发包，不要再拿去后台上传）")
     if args.package:
-        archive = package(target, args.version, args.onefile, with_license=bool(args.license))
-        print(f"[info] 分发/上传包：{archive}")
+        archive = package(target, args.version, args.onefile, with_license=bool(args.license), mode=args.mode)
+        print(f"[info] ZIP：{archive}")
     print("\n提示：先用 --console 版本跑一次冒烟，确认资源读取正常再出 --windowed。")
     return 0
 

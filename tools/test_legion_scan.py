@@ -1,5 +1,6 @@
 import asyncio
 import os
+import time
 from types import SimpleNamespace
 
 os.environ.setdefault('QT_QPA_PLATFORM','offscreen')
@@ -173,21 +174,38 @@ def test_auto_scan_defaults_off_and_manual_enable_resets_on_game_restart(tmp_pat
         scanner=LegionScanner(SimpleNamespace(legion_read=read),state,panel)
         scanner.set_ready('first')
         scanner.schedule();await scanner.poll();await asyncio.sleep(0)
-        assert not calls and not scanner.enabled
+        assert not calls and not scanner.enabled and not scanner.timer.isActive()
         scanner.enable_session()
+        assert scanner.timer.isActive()
         await scanner.poll();await scanner.wait_operation()
         assert calls==['42']
         scanner.set_ready('first');assert scanner.enabled
         state.installed='second';scanner.set_ready('second')
         await scanner.poll()
-        assert not scanner.enabled and calls==['42']
+        assert not scanner.enabled and not scanner.timer.isActive() and calls==['42']
         scanner.set_auto_start(True)
         await scanner.poll();await scanner.wait_operation()
         assert calls==['42','42']
         scanner.set_auto_start(False)
         scanner.next_request=0;await scanner.poll()
-        assert not scanner.enabled and calls==['42','42']
+        assert not scanner.enabled and not scanner.timer.isActive() and calls==['42','42']
         panel.close()
+    asyncio.run(run())
+
+
+def test_idle_scanner_backs_off_when_no_work_is_available(tmp_path):
+    app = QApplication.instance() or QApplication([])
+
+    async def run():
+        panel = LegionScanPanel(tmp_path / 'idle.db')
+        scanner = LegionScanner(SimpleNamespace(), SimpleNamespace(installed='first', closing=False), panel)
+        scanner.set_ready('first')
+        scanner.enable_session()
+        await scanner.poll()
+        await scanner.wait_operation()
+        assert scanner.next_request >= time.monotonic() + 14
+        panel.close()
+
     asyncio.run(run())
 
 
