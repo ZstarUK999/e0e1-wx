@@ -268,6 +268,45 @@ def report_statistics(reports, role_id):
     return dict(killRoleNum=kills, killGuardNum=guards, dieNum=deaths, unresolved=unresolved)
 
 
+def apply_player_report_statistics(row, reports):
+    player_rows = [report for report in reports if all(
+        int((report.get(key) or {}).get('roleId') or 0) >= 100000
+        for key in ('roleInfo', 'tarRoleInfo'))]
+    counts = report_statistics(player_rows, row['id'])
+    unresolved = counts.pop('unresolved')
+    counts.pop('killGuardNum')
+    row.update(counts, statisticsSource='玩家战报统计' + ('（含未结算记录）' if unresolved else ''),
+               reportScope='players', statisticsComplete=not unresolved)
+
+
+def local_legion_statistics(bucket, war_id, legion):
+    legion_id = str(legion['id'])
+    saved = bucket.get('legion_statistics', {}).get(f'{war_id}:{legion_id}', {})
+    ranks = bucket['ranks'].get(war_id, {})
+    reports = bucket['reports']
+    members = {str(row['id']): dict(row) for row in saved.get('rows', [])}
+    for row in ranks.get('roles', []):
+        if str(row.get('legionId')) == legion_id:
+            members.setdefault(str(row['id']), dict(row, membershipSource=RANK))
+
+    for pid, row in members.items():
+        if not row.get('statisticsComplete'):
+            players = complete_player_reports(reports, war_id, pid)
+            if players is not None:
+                apply_player_report_statistics(row, players['rows'])
+            elif not row.get('statisticsSource') or row['statisticsSource'].startswith('读取失败：'):
+                row['statisticsSource'] = '本地缺少完整玩家战报'
+        if row.get('killGuardNum') is None or row.get('guardSource') == '守卫战报首页 total':
+            guards = complete_reports(reports, war_id, pid, 'guards')
+            if guards is not None:
+                row.update(killGuardNum=guard_kills(guards['rows'], pid), guardSource='守卫击杀战报')
+        apply_score(row, ranks.get('scoreRule'))
+
+    return dict(saved, warId=war_id, legionId=legion_id, legionName=legion.get('name', legion_id),
+                rows=list(members.values()), memberNum=saved.get('memberNum') or legion.get('memberNum'),
+                note='当前战场仅显示此账号的本地缓存。')
+
+
 def active_revive_count(reports, role_id):
     """Count stamina resets to 100 immediately after a PvP win."""
     role_id = str(role_id)
@@ -475,14 +514,7 @@ async def load_legion_statistics(feature, args, session, generation):
                 if reports is None:
                     return
                 if needs_counts:
-                    player_rows=[r for r in reports['rows'] if
-                        all(int((r.get(k) or {}).get('roleId') or 0)>=100000 for k in ('roleInfo','tarRoleInfo'))]
-                    counts = report_statistics(player_rows, pid)
-                    unresolved = counts.pop('unresolved')
-                    counts.pop('killGuardNum')
-                    row.update(counts, statisticsSource='玩家战报统计' + ('（含未结算记录）' if unresolved else ''),
-                               reportScope='players',
-                               statisticsComplete=not unresolved)
+                    apply_player_report_statistics(row, reports['rows'])
             except Exception as exc:
                 if not feature.current(session, generation):
                     return

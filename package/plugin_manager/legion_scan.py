@@ -198,6 +198,7 @@ class LegionScanner:
         self.refreshed_legions=set()
         self.pending_create=None
         self.priority_requested=False
+        self.foreground_search=False
         self.seen_session=None
         self.error_window=deque(maxlen=20);self.failed_batches=0
         self.halted=self.db.halt_reason()
@@ -240,7 +241,7 @@ class LegionScanner:
 
     def schedule(self):
         # Public read queries continue even while daily automation owns the UI.
-        if not self.control_enabled or not self.enabled or self.halted or self.state.closing or not self.state.installed or self.ready_session!=self.state.installed:return
+        if self.foreground_search or not self.control_enabled or not self.enabled or self.halted or self.state.closing or not self.state.installed or self.ready_session!=self.state.installed:return
         if self.job and not self.job.done():return
         if self.seen_session==self.state.installed and not self.pending_create and time.monotonic()<self.next_request:return
         try:loop=asyncio.get_running_loop()
@@ -258,7 +259,7 @@ class LegionScanner:
         if not text:self.panel.status.setText('请输入阴司名称或ID');return
         if not self.state.installed or self.state.closing:self.panel.status.setText('请先连接游戏并完成挂载');return
         self.enable_session()
-        if self.job and not self.job.done():
+        if self.foreground_search or (self.job and not self.job.done()):
             self.pending_create=text
             self.panel.status.setText('当前查询结束后，将搜索阴司并创建区段')
             return
@@ -280,7 +281,7 @@ class LegionScanner:
             self.panel.add.setEnabled(True);self.next_request=time.monotonic()+self.db.interval()
 
     async def poll(self):
-        if not self.control_enabled or not self.enabled:return
+        if self.foreground_search or not self.control_enabled or not self.enabled:return
         if self.halted:
             self.panel.status.setText(self.halted);return
         if not self.state.installed or self.state.closing:return
@@ -355,11 +356,7 @@ class LegionScanner:
                 self.priority_requested=False
 
     def import_bloodmoon(self, groups):
-        count=self.db.import_bloodmoon(groups)
-        if count:
-            self.enable_session()
-            self.panel.refresh()
-        return count
+        return self.db.import_bloodmoon(groups)
 
     def insert_member_update(self,lid):
         self.enable_session()
@@ -372,15 +369,19 @@ class LegionScanner:
         else:
             self.panel.status.setText(f'已插入阴司 {lid} 的 {count} 名成员更新；当前查询结束后优先执行，完成后续扫')
 
+    async def read_players(self, ids):
+        if len(ids)==1:
+            return [{'id':ids[0],'value':await self.transport.legion_scan_call('player',ids[0])}]
+        replies=await self.transport.legion_scan_call('players',ids)
+        if not isinstance(replies,list) or len(replies)!=len(ids):raise RuntimeError('成员更新回执数量不匹配')
+        return replies
+
     async def update_inserted(self,queued,session):
         # Queue survives restarts; successful members are removed individually.
         ids=[str(r['pid']) for r in queued]
         self.panel.status.setText(f'优先更新阴司已发现成员：{", ".join(ids)}')
-        if len(ids)==1:
-            replies=[{'id':ids[0],'value':await self.transport.legion_scan_call('player',ids[0])}]
-        else:replies=await self.transport.legion_scan_call('players',ids)
+        replies=await self.read_players(ids)
         if not self.valid(session):return
-        if not isinstance(replies,list) or len(replies)!=len(ids):raise RuntimeError('成员更新回执数量不匹配')
         errors=[]
         for item,reply in zip(queued,replies):
             if not isinstance(reply,dict) or str(reply.get('id'))!=str(item['pid']) or reply.get('error') or 'value' not in reply:

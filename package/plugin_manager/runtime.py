@@ -199,10 +199,7 @@ class PluginRuntime(QObject):
             panel.message.setText('缓存所属平台与当前阴司数据库不一致，请切换对应平台后同步');return
         try:
             count=scanner.import_bloodmoon(payload['groups'])
-            if count:panel.store.set_legion_scan_auto_start(True)
-            suffix='；请开启阴司区段扫描总开关' if not scanner.control_enabled else ''
-            if scanner.halted:suffix+='；请先在阴司透视中恢复异常停止'
-            panel.message.setText(f'已同步 {count} 名成员到阴司数据库，重复成员自动合并；连接游戏并运行扫描时每日刷新最新资料'+suffix)
+            panel.message.setText(f'已同步 {count} 名成员的归属；在阴司透视搜索对应阴司时可查看名单并补查资料。')
         except Exception as exc:
             LOG.exception('血月成员同步失败')
             panel.message.setText(f'同步失败：{exc}')

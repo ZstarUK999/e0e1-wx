@@ -48,6 +48,9 @@ class LegionScanStore:
               found INTEGER NOT NULL DEFAULT 1,PRIMARY KEY(platform,id));
             CREATE TABLE IF NOT EXISTS scan_task_players(
               task_id INTEGER NOT NULL,player_id INTEGER NOT NULL,PRIMARY KEY(task_id,player_id));
+            CREATE TABLE IF NOT EXISTS scan_player_details(
+              platform TEXT NOT NULL,pid INTEGER NOT NULL,data TEXT NOT NULL,
+              updated_at TEXT NOT NULL,PRIMARY KEY(platform,pid));
             CREATE INDEX IF NOT EXISTS scan_player_legion ON scan_players(platform,legion_id);
             CREATE TABLE IF NOT EXISTS scan_bloodmoon_players(
               platform TEXT NOT NULL, war_id TEXT NOT NULL, pid INTEGER NOT NULL,
@@ -64,6 +67,14 @@ class LegionScanStore:
             if 'source' not in columns:
                 db.execute("ALTER TABLE scan_tasks ADD COLUMN source TEXT NOT NULL DEFAULT 'scan'")
             db.execute('CREATE TABLE IF NOT EXISTS scan_imported_players(platform TEXT,pid INTEGER,PRIMARY KEY(platform,pid))')
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE name='scan_bloodmoon_members'").fetchone():
+                db.execute('''CREATE TABLE IF NOT EXISTS scan_bloodmoon_members(
+                    platform TEXT NOT NULL, legion_id TEXT NOT NULL, pid INTEGER NOT NULL,
+                    legion_name TEXT NOT NULL,
+                    PRIMARY KEY(platform,legion_id,pid))''')
+                db.execute('''INSERT OR IGNORE INTO scan_bloodmoon_members
+                    SELECT t.platform,t.legion_id,tp.player_id,t.name FROM scan_tasks t
+                    JOIN scan_task_players tp ON tp.task_id=t.id WHERE t.source='bloodmoon' ''')
             if 'anchor_cursor' not in columns:
                 db.execute('ALTER TABLE scan_tasks ADD COLUMN anchor_cursor INTEGER NOT NULL DEFAULT 0')
                 db.execute('ALTER TABLE scan_tasks ADD COLUMN anchor_low INTEGER')
@@ -243,33 +254,67 @@ class LegionScanStore:
         return next(t for t in self.tasks() if t['id']==task['id'])
 
     def import_bloodmoon(self, groups):
-        """Save historical identity leads without replacing live player snapshots."""
-        count=0
+        """Record confirmed battle membership independently of current player profiles."""
+        memberships={}
         with self.connect() as db:
             for group in groups:
                 lid=str(group['id'])
                 if not lid.isascii() or not lid.isdigit() or int(lid)<=0:continue
-                members={int(r['id']):r for r in group.get('members',[])
+                members={int(r['id']) for r in group.get('members',[])
                     if str(r.get('id','')).isascii() and str(r.get('id','')).isdigit()
                     and 100000<=int(r['id'])<=9007199254740991}
                 if not members:continue
-                db.execute("INSERT INTO scan_legions(platform,id,name,marked) VALUES(?,?,?,1) ON CONFLICT(platform,id) DO UPDATE SET marked=1",
-                    (self.platform,lid,group.get('name','')))
-                low,high=min(members),max(members)
-                db.execute("INSERT OR IGNORE INTO scan_tasks(platform,legion_id,name,seed_low,seed_high,range_low,range_high,cursor,created_at,source) VALUES(?,?,?,?,?,?,?,?,?,'bloodmoon')",
-                    (self.platform,lid,group.get('name',''),low,high,low,high,high-low+1,now()))
-                task=db.execute('SELECT id FROM scan_tasks WHERE platform=? AND legion_id=?',(self.platform,lid)).fetchone()[0]
-                db.execute('INSERT OR IGNORE INTO scan_seed_bounds VALUES(?)',(task,))
-                for pid,member in members.items():
-                    old=db.execute('SELECT checked_at FROM scan_players WHERE platform=? AND id=?',(self.platform,pid)).fetchone()
-                    if old is None:
-                        self._player(db,dict(member,legionId=lid,legionName=group.get('name','')),fresh=False)
-                    db.execute('INSERT OR IGNORE INTO scan_task_players VALUES(?,?)',(task,pid))
-                    db.execute('INSERT OR IGNORE INTO scan_imported_players VALUES(?,?)',(self.platform,pid))
-                    if old is None or old['checked_at'][:10]!=now()[:10]:
-                        db.execute('INSERT OR IGNORE INTO scan_member_updates VALUES(?,?,?)',(self.platform,lid,pid))
-                    count+=1
-        return count
+                memberships.update({(lid,pid):group.get('name') or '' for pid in members})
+            db.executemany('''INSERT INTO scan_bloodmoon_members VALUES(?,?,?,?)
+                ON CONFLICT(platform,legion_id,pid) DO UPDATE SET legion_name=excluded.legion_name
+                WHERE excluded.legion_name<>'' AND excluded.legion_name<>scan_bloodmoon_members.legion_name''',
+                ((self.platform,lid,pid,name) for (lid,pid),name in memberships.items()))
+        return len(memberships)
+
+    def find_bloodmoon_legion(self, query):
+        with self.connect() as db:
+            rows=db.execute('''SELECT m.legion_id AS id,COALESCE(NULLIF(l.name,''),MAX(m.legion_name)) AS name
+                FROM scan_bloodmoon_members m LEFT JOIN scan_legions l ON l.platform=m.platform AND l.id=m.legion_id
+                WHERE m.platform=? AND (m.legion_id=? OR m.legion_name=? OR l.name=?) GROUP BY m.legion_id
+                ORDER BY m.legion_id=? DESC LIMIT 2''', (self.platform,query,query,query,query)).fetchall()
+        if rows and rows[0]['id']==query:return dict(rows[0])
+        if len(rows)>1:raise ValueError('存在同名阴司，请输入阴司 ID')
+        return dict(rows[0]) if rows else None
+
+    def bloodmoon_members(self, legion_id):
+        with self.connect() as db:
+            return [dict(row) for row in db.execute('''SELECT m.pid AS id,p.name,p.power,p.server_no,
+                p.server_name,p.last_online_ms,p.online,p.legion_id,p.updated_at,p.found,
+                CASE WHEN p.found=1 AND p.name<>'' AND p.power>0
+                    AND (p.server_name<>'' OR p.server_no IS NOT NULL)
+                    AND substr(p.updated_at,1,10)=? THEN 0 ELSE 1 END AS needs_refresh
+                FROM scan_bloodmoon_members m LEFT JOIN scan_players p ON p.platform=m.platform AND p.id=m.pid
+                WHERE m.platform=? AND m.legion_id=? ORDER BY m.pid''',
+                (now()[:10],self.platform,str(legion_id)))]
+
+    def player_details(self, ids):
+        details={}
+        ids=list(ids)
+        with self.connect() as db:
+            for offset in range(0,len(ids),500):
+                batch=ids[offset:offset+500]
+                placeholders=','.join('?' for _ in batch)
+                for row in db.execute(f'''SELECT pid,data,updated_at FROM scan_player_details
+                        WHERE platform=? AND pid IN ({placeholders})''',(self.platform,*batch)):
+                    details[str(row['pid'])]=(json.loads(row['data']),row['updated_at'])
+        return details
+
+    def save_player_details(self, rows):
+        stamp=now()
+        with self.connect() as db:
+            for row in rows:
+                pid=int(row['id'])
+                old=db.execute('SELECT data FROM scan_player_details WHERE platform=? AND pid=?',(self.platform,pid)).fetchone()
+                data=json.loads(old['data']) if old else {}
+                data.update(row)
+                db.execute('''INSERT INTO scan_player_details VALUES(?,?,?,?)
+                    ON CONFLICT(platform,pid) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at''',
+                    (self.platform,pid,json.dumps(data,ensure_ascii=False,allow_nan=False),stamp))
 
     def save_bloodmoon_probe(self, war_id, groups):
         """Merge live battle observations and seed the shared player index."""

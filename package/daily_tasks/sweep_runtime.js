@@ -1011,7 +1011,7 @@ function createEnergyRuntime(g, timing) {
       return name+' '+(style===2?String(Math.round(Number(value))/100)+'%':String(value));
     });
   }
-  function snapshotSections(snapshot) {
+  function snapshotSections(snapshot, personalInfluence) {
     const out = [];
     const head = [];
     [['角色ID','id'],['昵称','name'],['服务器','sName'],['等级','level'],['战力','fightPower'],
@@ -1019,7 +1019,8 @@ function createEnergyRuntime(g, timing) {
       const value = snapshot[key];
       if (value !== undefined && value !== null && value !== '' && value !== 0) head.push(title + '=' + value);
     });
-    if (head.length) out.push(head.join('  '));
+    head.push('个人势力值='+(Number.isFinite(personalInfluence) && personalInfluence>=0 ? personalInfluence : '未下发'));
+    out.push(head.join('  '));
     const wornFashion = isMap(snapshot.fashion) ? snapshot.fashion :
       (snapshot.fashion && isMap(snapshot.fashion.onUse) ? snapshot.fashion.onUse : null);
     const fashionLevels = isMap(snapshot.allFashion) ? snapshot.allFashion :
@@ -1220,22 +1221,26 @@ function createEnergyRuntime(g, timing) {
 
   function playerInformation() {
     const screen=ui().findOpen(cfg.Setting);
-    const page=screen && screen.view && screen.view.page_info;
-    if (!page || screen.isValid===false || !page.node || page.node.activeInHierarchy!==true ||
-        typeof screen.isSelf!=='boolean' || screen.isSelf!==page.isPersonal) return null;
-    if (!screen.isSelf && (!screen.info || page.info!==screen.info)) return null;
+    if (!screen || screen.isValid===false || screen.isPreview===true) return null;
+    const profile=screen.content || screen;
+    const page=profile.pageInfo || profile.view?.page_info;
+    const isSelf=profile.isSelf;
+    if (!page || profile.isValid===false || page.isValid===false || page.node?.activeInHierarchy!==true ||
+        typeof isSelf!=='boolean' || isSelf!==page.isPersonal) return null;
+    if (!isSelf && (!profile.info || page.info!==profile.info ||
+        (Number(profile.otherId)>0 && Number(profile.info.id)!==Number(profile.otherId)))) return null;
     // 本人与他人都按 player_info_dump.js 的口径解析本地快照（GDRoleSnap），含对方界面上隐藏的分区。
-    let snapshot = screen.isSelf ? (screen.info || g.ROLE) : screen.info;
+    let snapshot = isSelf ? ((profile===screen && profile.info) || g.ROLE) : profile.info;
     if (!snapshot) return null;
     // ROLE 本人与 GDRoleSnap 的属性路径不同，仅本人页面可以读取 ROLE.hero。
-    if (screen.isSelf) snapshot={...snapshot,attribute:snapshot.attribute || g.ROLE?.hero?.attribute?.attributes};
+    if (isSelf) snapshot={...snapshot,attribute:snapshot.attribute || g.ROLE?.hero?.attribute?.attributes};
     let sections;
     try {
-      sections = snapshotSections(snapshot);
+      sections = snapshotSections(snapshot, isSelf ? g.ROLE?.season?.initPower : snapshot.seasonInitPower);
     } catch (e) {
       sections = [];
     }
-    if (screen.isSelf) {
+    if (isSelf) {
       return {subject:'本人（完整信息）',pvp_estimate:pvpEstimateInput(snapshot), text:sections.length ? sections.join('\n') : '快照中没有可展示的数据'};
     }
     const hidden = hideNames(Number(snapshot.previewHide) || 0);
@@ -1314,11 +1319,13 @@ function createEnergyRuntime(g, timing) {
           const {GameService}=await g.System.import('chunks:///_virtual/define-index.ts');
           const reply=await GameService.getRolePreviewInfo({targetId:id});
           if(!reply || reply.code!==0)throw Error(String(reply && reply.error || '玩家公开资料查询失败')+' ('+String(reply && reply.code)+')');
-          const snapshot=reply.getData().preview;
+          const response=reply.getData();
+          const snapshot=response?.preview;
           if(!snapshot || Number(snapshot.id)!==id)throw Error('玩家公开资料ID不匹配');
           const hidden=hideNames(Number(snapshot.previewHide)||0);
           value={subject:'玩家 '+String(snapshot.name||'')+' · '+id,pvp_estimate:pvpEstimateInput(snapshot),
-            text:['玩家信息（公开资料快照）',hidden.length?'对方设置了隐藏：'+hidden.join('、'):'对方未设置隐藏',...snapshotSections(snapshot)].join('\n')};
+            text:['玩家信息（公开资料快照）',hidden.length?'对方设置了隐藏：'+hidden.join('、'):'对方未设置隐藏',
+              ...snapshotSections(snapshot,response.ascension?.initPower ?? snapshot.seasonInitPower)].join('\n')};
         }else value=playerInformation();
       }
       else if (op==='identity') value=identity();

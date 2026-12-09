@@ -27,5 +27,14 @@ const ctx=vm.createContext({});vm.runInContext(fs.readFileSync(__dirname+'/../pa
   assert.equal(maximum,10);assert.match(batch[1].error,/服务器限流.*9999/);
   assert.equal(batch[9].value.id,'12000109');
   await assert.rejects(()=>ctx.scanLegionPlayers(g,Array.from({length:11},(_,i)=>12000100+i)),/1至10/);
+  const detailGame={System:{import:async()=>({GameService:{getRolePreviewInfo:async({targetId})=>({
+    code:0,getData:()=>({preview:{id:targetId===12000100?targetId:0,fightPower:50,maxFightPower:80,
+      seasonModulePower:100,seasonInitPower:120},ascension:{initPower:17760000}})
+  })}})}};
+  const details=await ctx.readLegionPlayerDetailsBatch(detailGame,[12000100,12000101]);
+  assert.equal(details[0].value.fightPower,50);
+  assert.equal(details[0].value.maxFightPower,80);
+  assert.equal(details[0].value.personalInfluence,17760000);
+  assert.match(details[1].error,/ID不匹配/);
  console.log('PASS public player search, missing vs retry errors, identity and ID bounds');
 })().catch(e=>{console.error(e);process.exitCode=1;});

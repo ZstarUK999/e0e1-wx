@@ -113,7 +113,7 @@ return {resident_id:id,capabilities:['lazy-v1']};
                  ',season:'+once(('season_bloodmoon.js',))+',dismissStartup:function(){\n'+manager.joinpath('startup_cleanup.js').read_text(encoding='utf-8-sig')+'\nreturn dismissStartupPage(g);}}'
         template = manager.joinpath('douyin_bridge.js').read_text(encoding='utf-8')
         legion_source=manager.joinpath('legion_runtime.js').read_text(encoding='utf-8-sig')
-        bundle=bundle[:-1]+',legionRead:async function(id){\n'+legion_source+'\nreturn readLegionPerspective(g,id);},legionScan:async function(op,value){\n'+legion_source+'\nif(op==="player")return scanLegionPlayer(g,value);if(op==="players")return scanLegionPlayers(g,value);if(op==="search")return searchScanLegion(g,value);throw Error("未知阴司扫描操作");}}'
+        bundle=bundle[:-1]+',legionRead:async function(id){\n'+legion_source+'\nreturn readLegionPerspective(g,id);},legionScan:async function(op,value){\n'+legion_source+'\nif(op==="player")return scanLegionPlayer(g,value);if(op==="players")return scanLegionPlayers(g,value);if(op==="search")return searchScanLegion(g,value);if(op==="player_details")return readLegionPlayerDetailsBatch(g,value);throw Error("未知阴司扫描操作");}}'
         insight_source=manager.joinpath('season_insight_runtime.js').read_text(encoding='utf-8-sig')
         bundle=bundle[:-1]+',seasonInsight:async function(op,args){\n'+insight_source+'\nreturn await seasonInsight(g,op,args);}}'
         boss_source=manager.joinpath('legion_boss_runtime.js').read_text(encoding='utf-8-sig')
@@ -598,7 +598,7 @@ class DouyinTransport(PluginTransport):
     async def flag_upgrade_read(self):
         return await self._rpc('flag-upgrade-read', {}, timeout_ms=15000)
     async def legion_scan_call(self, op, value=None):
-        if op not in ('player','players','search'):raise ValueError('未知阴司扫描操作')
+        if op not in ('player','players','search','player_details'):raise ValueError('未知阴司扫描操作')
         return await self._rpc('legion-scan', {'op':op,'value':value}, timeout_ms=8000)
 
     async def damage_status(self): return await self._rpc('damage-status')

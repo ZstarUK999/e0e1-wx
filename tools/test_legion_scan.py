@@ -303,7 +303,7 @@ def test_power_units_and_numeric_sorting(tmp_path):
     info=guild();info['members'][0]['fightPower']=90000000;info['members'][1]['fightPower']=110000000
     panel.accept(info)
     assert panel.table.item(0,0).text()==info['members'][1]['id']
-    assert panel.table.item(0,2).text()=='1.1亿'
+    assert panel.table.item(0,2).text()=='11000'
     assert '总战力 4亿' in panel.summary.text()
     panel.close()
 

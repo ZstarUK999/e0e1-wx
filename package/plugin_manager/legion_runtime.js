@@ -9,6 +9,8 @@ async function readLegionPerspective(g, id) {
       if(members.length>=500)return;
       const row={id:String(m.id||key)};
       for(const k of keys)if(['string','number','boolean'].includes(typeof m[k]))row[k]=typeof m[k]==='string'?m[k].slice(0,160):m[k];
+      const personalInfluence=m.ascension?.initPower;
+      if(Number.isFinite(personalInfluence) && personalInfluence>=0)row.personalInfluence=personalInfluence;
       members.push(row);
     });
     const out={id:String(info.id),members};
@@ -85,10 +87,32 @@ async function searchScanLegion(g, text) {
   return readLegionPerspective(g,String(info.id));
 }
 
-async function scanLegionPlayers(g, ids) {
+async function readLegionPlayerDetails(g,id) {
+  const n=Number(id);
+  if(!Number.isSafeInteger(n)||n<100000)throw Error('玩家ID无效');
+  const {GameService}=await g.System.import('chunks:///_virtual/define-index.ts');
+  const reply=await GameService.getRolePreviewInfo({targetId:n});
+  if(!reply || reply.code!==0)throw Error(String(reply && reply.error || '玩家详情查询失败'));
+  const data=reply.getData(), preview=data?.preview;
+  if(Number(preview?.id)!==n)throw Error('玩家详情返回ID不匹配');
+  const row={id:String(n)};
+  for(const key of ['name','sName'])if(typeof preview[key]==='string' && preview[key])row[key]=preview[key].slice(0,160);
+  for(const key of ['fightPower','maxFightPower','level','sId','passStageId']){
+    if(Number.isFinite(preview[key]) && preview[key]>=0)row[key]=preview[key];
+  }
+  const influence=data.ascension?.initPower ?? preview.seasonInitPower;
+  if(Number.isFinite(influence) && influence>=0)row.personalInfluence=influence;
+  return row;
+}
+
+async function scanLegionPlayers(g, ids, read=scanLegionPlayer) {
   if(!Array.isArray(ids)||!ids.length||ids.length>10||new Set(ids.map(String)).size!==ids.length)throw Error('批量查询须为1至10个不同玩家ID');
   return Promise.all(ids.map(async id=>{
-    try{return {id:String(id),value:await scanLegionPlayer(g,id)};}
+    try{return {id:String(id),value:await read(g,id)};}
     catch(e){return {id:String(id),error:String(e.message||e)};}
   }));
+}
+
+async function readLegionPlayerDetailsBatch(g, ids) {
+  return scanLegionPlayers(g,ids,readLegionPlayerDetails);
 }

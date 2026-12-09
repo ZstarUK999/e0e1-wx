@@ -106,7 +106,8 @@ function fixture() {
 
 test('selected scan player uses public preview API without changing game UI',async()=>{
   const f=fixture(),original=f.g.System.import;
-  let response={code:0,getData:()=>({preview:{id:12300123,name:'扫描玩家',previewHide:0,attribute:new Map()}})};
+  const preview={id:12300123,name:'扫描玩家',previewHide:0,attribute:new Map(),seasonInitPower:9390000,seasonModulePower:20020000};
+  let response={code:0,getData:()=>({preview,ascension:{initPower:17760000}})};
   f.g.System.import=async name=>{
     const module=await original(name);
     return name.includes('define-index')?{...module,GameService:{getRolePreviewInfo:async args=>{
@@ -115,6 +116,11 @@ test('selected scan player uses public preview API without changing game UI',asy
   };
   const result=await f.runtime.dispatch('player_information',{target_id:'12300123'});
   assert.equal(result.status,'ok');assert.match(result.value.subject,/扫描玩家.*12300123/);
+  assert.match(result.value.text,/个人势力值=17760000/);
+  response={code:0,getData:()=>({preview,ascension:{initPower:0}})};
+  assert.match((await f.runtime.dispatch('player_information',{target_id:12300123})).value.text,/个人势力值=0(?:\s|$)/);
+  response={code:0,getData:()=>({preview})};
+  assert.match((await f.runtime.dispatch('player_information',{target_id:12300123})).value.text,/个人势力值=9390000/);
   assert.equal(f.inputs.length,0);
   response={code:330015,error:'未找到对方数据'};
   const failed=await f.runtime.dispatch('player_information',{target_id:'12300123'});
@@ -139,6 +145,7 @@ test('season attributes use the selected target and SeasonAttrCfg, beyond the no
   const result=await f.runtime.dispatch('player_information',{target_id:12300123});
   assert.equal(result.status,'ok');
   assert.match(result.value.text,/── 赛季属性 ──/);
+  assert.match(result.value.text,/个人势力值=未下发/);
   for(const expected of ['深渊攻击力 10300','赛季最终增伤 50%','致命一击率 33%','致命一击伤害 265%'])
     assert.ok(result.value.text.includes(expected),expected);
   assert.doesNotMatch(result.value.text,/99999|99%/);
@@ -177,6 +184,35 @@ test('self season attributes use the ROLE hero attributes and do not mutate the 
   assert.match(result.value.text,/深渊攻击力 10300/);
   assert.match(result.value.text,/致命一击率 33%/);
   assert.equal(f.role.attribute,undefined);
+});
+
+test('player information reads the themed Setting content after the active player loads',async()=>{
+  const f=fixture();f.cfg.Setting={id:'Setting'};
+  const snapshot={id:12000100,name:'新资料页',seasonInitPower:17760000};
+  const page={isPersonal:false,node:{activeInHierarchy:true},info:snapshot};
+  const profile={isSelf:false,otherId:snapshot.id,info:snapshot,pageInfo:page};
+  f.windows.set(f.cfg.Setting,{isValid:true,view:{root:{}},content:profile});
+  const read=()=>f.runtime.dispatch('player_information');
+  assert.match((await read()).value.text,/新资料页.*个人势力值=17760000/);
+
+  profile.otherId=12000101;
+  assert.equal((await read()).value,null);
+  const next={id:12000101,name:'下一位玩家'};
+  profile.info=next;
+  assert.equal((await read()).value,null);
+  page.info=next;
+  assert.match((await read()).value.text,/下一位玩家/);
+  page.node.activeInHierarchy=false;
+  assert.equal((await read()).value,null);
+
+  page.node.activeInHierarchy=true;page.isPersonal=true;
+  profile.isSelf=true;
+  f.role.season={initPower:11040000};
+  const own=(await read()).value;
+  assert.equal(own.subject,'本人（完整信息）');
+  assert.match(own.text,/个人势力值=11040000/);
+  assert.doesNotMatch(own.text,/下一位玩家/);
+  assert.equal(f.requests.length,0);
 });
 
 test('PVP inputs use raw permanent attributes, plan differences and complete Erlang gear',async()=>{
@@ -354,7 +390,7 @@ test('player information dumps the full snapshot for other players and marks hid
   const cc=await f.g.System.import('cc');
   const label=text=>({activeInHierarchy:true,children:[],getComponent:Type=>Type===cc.Label?{enabledInHierarchy:true,string:text}:null});
   const root={activeInHierarchy:true,children:[label('玩家A')],getComponent:()=>null};
-  const snapshot={name:'玩家A',level:20,fightPower:100,previewHide:2,
+  const snapshot={name:'玩家A',level:20,fightPower:100,seasonInitPower:9390000,previewHide:2,
     equipSkill:new Map([[1001,0]]),skillLevel:new Map([[1001,3]]),attribute:new Map([[42,66057]]),
     desirePlan:new Map([[1,2001]]),
     magic:{onUseMagic:201,plan:new Map([[1,{name:'方案1',entry:new Map([[1,{cfgId:301,value:500}]])}]])}};
@@ -364,6 +400,7 @@ test('player information dumps the full snapshot for other players and marks hid
   assert.equal(result.status,'ok');
   assert.match(result.value.subject,/全量快照/);
   assert.match(result.value.text,/玩家A/);
+  assert.match(result.value.text,/个人势力值=9390000/);
   assert.match(result.value.text,/── 天书 ──/);
   assert.match(result.value.text,/── 三尸 ──/);
   assert.match(result.value.text,/── 法器 ──/);
@@ -396,6 +433,7 @@ test('global ui delay slows every UI step without changing behaviour',async()=>{
 
 test('own player information renders translated snapshot sections',async()=>{
   const f=fixture();f.cfg.Setting={id:'Setting'};
+  f.role.season={initPower:11040000};
   const configs=await f.g.System.import('chunks:///_virtual/configs.ts');
   configs.SkillBookCfg={getById:()=>({name:'天书甲'})};
   configs.AttrCfg={getById:()=>({note:'技能暴击概率',style:2})};
@@ -413,6 +451,7 @@ test('own player information renders translated snapshot sections',async()=>{
   assert.equal(result.status,'ok');
   assert.equal(result.value.subject,'本人（完整信息）');
   assert.match(result.value.text,/本人甲/);
+  assert.match(result.value.text,/个人势力值=11040000/);
   assert.match(result.value.text,/── 天书 ──/);
   assert.match(result.value.text,/天书甲 Lv\.3/);
   assert.match(result.value.text,/── 三尸 ──/);

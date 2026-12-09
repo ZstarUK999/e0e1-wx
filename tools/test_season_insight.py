@@ -228,6 +228,48 @@ def test_complete_old_legion_statistics_backfill_player_reports(app, tmp_path):
     asyncio.run(run())
 
 
+def test_local_legion_reuses_cached_rankings_and_complete_reports(app, tmp_path):
+    p = panel(tmp_path)
+    requests = []
+    p.requested.connect(lambda op, args: requests.append(op))
+    p.accept_history(history())
+    p.show_ranks(dict(warId='a', legions=[dict(id=42, name='本阴司', memberNum=3)], roles=[
+        dict(id=100001, name='甲', legionId=42, score=50),
+        dict(id=100002, name='乙', legionId=42, score=40),
+        dict(id=100003, name='丙', legionId=42, score=30),
+    ]))
+    bucket = p.cache[p.account]
+    failed = '读取失败：请先刷新本阴司战场列表'
+    bucket['legion_statistics'] = {'a:42': dict(fetchedAt='cached', note=failed, rows=[
+        dict(id=100001, name='甲', legionId=42, score=50, statisticsSource=failed),
+        dict(id=100003, name='丙', legionId=42, score=30, statisticsSource='服务端结算',
+             statisticsComplete=True, killRoleNum=7, killGuardNum=0, dieNum=2),
+    ])}
+    guard = stamina_report(2, 60)
+    guard['tarRoleInfo']['roleId'] = 1
+    bucket['reports'].update({
+        'a:100001': dict(complete=True, rows=[stamina_report(1, 60), guard]),
+        'a:100002:players': dict(complete=False, rows=[report()]),
+    })
+    p.accept_history(dict(account=p.account, rows=[]))
+    requests.clear()
+    p._open_legion(0, 0)
+
+    def column(key):
+        index = next(i for i, (field, _) in enumerate(ROLES) if field == key)
+        return [p.roles.item(row, index).text() for row in range(p.roles.rowCount())]
+
+    assert requests == []
+    assert not p.refresh_legion.isEnabled()
+    assert column('statisticsSource') == ['玩家战报统计', '本地缺少完整玩家战报', '服务端结算']
+    assert column('killRoleNum') == ['1', '—', '7']
+    assert column('killGuardNum') == ['1', '—', '0']
+    assert '已完成统计 2 人' in p.message.text()
+    assert '请先刷新' not in p.message.text()
+    assert bucket['legion_statistics']['a:42']['rows'][0]['statisticsSource'] == failed
+    p.close()
+
+
 def test_all_report_pages_loaded_and_preserved(app,tmp_path):
     async def run():
         f,p,t,state,d=feature(tmp_path);p.war=history()['rows'][0];p.role={'id':100001};p.account='100001:42'

@@ -1,9 +1,10 @@
 import asyncio
 from types import SimpleNamespace
 import pytest
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QDialog, QListWidget
 from package.plugin_manager.legion_scan_store import LegionScanStore
 from package.plugin_manager.legion_scan import LegionScanPanel,LegionScanner
+from package.plugin_manager.legion import COLUMNS, LegionFeature, LegionPanel
 from package.plugin_manager.season_insight import SeasonInsightPanel
 from package.plugin_manager.store import PluginConfigStore
 from package.plugin_manager.runtime import PluginRuntime
@@ -110,28 +111,37 @@ def test_live_roster_is_independent_of_flag_snapshots_and_retains_match_name(tmp
 
 def test_import_persistent_idempotent_preserves_live_data_and_no_ranges(tmp_path):
     db=LegionScanStore(tmp_path/'scan.db')
-    db.record(12000100,dict(id=12000100,name='新名字',fightPower=999,legionId='77',legionName='新阴司'))
+    db.record(12000100,dict(id=12000100,name='新名字',fightPower=999,legionId='77',legionName='新阴司',sName='540服'))
     assert db.import_bloodmoon(groups())==2
     assert db.import_bloodmoon(groups())==2
-    task=db.tasks()[0]
-    assert task['source']=='bloodmoon' and db.candidate(task) is None
-    live=db.members(task['id'],'77')[0]
-    assert live['name']=='新名字' and live['power']==999
-    assert len(db.queued_members(10))==1
+    assert db.tasks()==[] and not db.queued_members(10)
     db=LegionScanStore(db.path)
-    assert len(db.tasks())==1 and db.candidate(db.tasks()[0]) is None
-    assert db.stale_marked_player()['id']==12000101
     with db.connect() as con:
-        con.execute("UPDATE scan_players SET checked_at='2000-01-01'")
-    # Imported members remain watched after moving to an unmarked low-power legion.
-    assert db.stale_marked_player()['id']==12000100
-    assert not LegionScanStore(db.path,platform='douyin').tasks()
+        row=con.execute('SELECT name,power,legion_id FROM scan_players').fetchone()
+    assert tuple(row)==('新名字',999,'77')
+    assert db.find_bloodmoon_legion('血月阴司')=={'id':'42','name':'血月阴司'}
+    assert [(r['id'],r['needs_refresh']) for r in db.bloodmoon_members('42')]==[(12000100,0),(12000101,1)]
+    assert not LegionScanStore(db.path,platform='douyin').bloodmoon_members('42')
 
-def test_import_transaction_rolls_back_invalid_power(tmp_path):
+def test_import_ignores_unrelated_player_fields(tmp_path):
     db=LegionScanStore(tmp_path/'scan.db')
     rows=groups();rows[0]['members'][1]['fightPower']='broken'
-    with pytest.raises(ValueError):db.import_bloodmoon(rows)
+    assert db.import_bloodmoon(rows)==2
     assert db.tasks()==[] and not db.queued_members(10)
+    assert all(r['power'] is None and r['name'] is None for r in db.bloodmoon_members('42'))
+
+
+def test_legacy_bloodmoon_task_members_remain_searchable(tmp_path):
+    db=LegionScanStore(tmp_path/'scan.db')
+    with db.connect() as con:
+        con.execute('DROP TABLE scan_bloodmoon_members')
+        con.execute('''INSERT INTO scan_tasks(id,platform,legion_id,name,seed_low,seed_high,
+            range_low,range_high,created_at,source) VALUES(1,'wechat','42','旧阴司',12000100,
+            12000100,12000100,12000100,'2000-01-01','bloodmoon')''')
+        con.execute('INSERT INTO scan_task_players VALUES(1,12000100)')
+    db=LegionScanStore(db.path)
+    assert db.find_bloodmoon_legion('旧阴司')['id']=='42'
+    assert [r['id'] for r in db.bloodmoon_members('42')]==[12000100]
 
 
 def test_live_probe_shares_player_index_without_starting_ranges_or_replacing_affiliation(tmp_path):
@@ -158,7 +168,7 @@ def test_live_probe_shares_player_index_without_starting_ranges_or_replacing_aff
     assert restored.bloodmoon_affiliations('w2')==[dict(id=12000100,legionId='77',legionName='当前阴司')]
     assert not LegionScanStore(db.path,'androws').bloodmoon_affiliations('w')
 
-def test_import_existing_scan_keeps_cursor_and_can_promote_import(tmp_path):
+def test_import_existing_scan_keeps_cursor(tmp_path):
     db=LegionScanStore(tmp_path/'scan.db')
     info=dict(id='42',name='阴司',members=[dict(id=12000100+i,job=j) for i,j in enumerate((1,2,2))])
     db.import_bloodmoon(groups())
@@ -175,36 +185,86 @@ def test_button_selected_and_whole_battle_scope(app,tmp_path):
     panel.cache[panel.account]={'ranks':{'w':{'legions':[{'id':42,'name':'甲'}], 'roles':[{'id':12000100,'legionId':42},{'id':12000110,'legionId':43}]}},
         'legion_statistics':{'w:42':dict(warId='w',legionId=42,legionName='甲',rows=[{'id':12000101}]),
         'other:42':dict(warId='other',legionId=42,rows=[{'id':12000999}])}}
+    panel.live_affiliations=lambda account,war: [dict(id=12000111,legionId=42,legionName='甲',name='仅地图出现')]
     payloads=[];panel.sync_requested.connect(payloads.append)
     panel.selected_legion={'id':42};panel.sync_legion.click()
     assert len(payloads)==1
-    assert {r['id'] for r in payloads[-1]['groups'][0]['members']}=={12000100}
+    assert payloads[-1]['groups'][0]['members']==[{'id':12000100},{'id':12000111}]
     panel.selected_legion=None;panel.sync_legion.click()
     assert {str(g['id']) for g in payloads[-1]['groups']}=={'42','43'}
     panel.close()
 
-def test_scheduler_updates_imported_members_and_daily_rechecks(app,tmp_path):
+
+def test_sync_uses_explicit_report_membership_without_guessing_from_conflicts():
+    from package.plugin_manager.season_affiliation import sync_affiliations
+
+    def report(pid,legion,preview_id=None):
+        return dict(roleInfo={'roleId':pid},rolePreview={'id':preview_id or pid,'legionId':legion})
+
+    bucket={'battle_affiliations':{'w':{'12000100':{'legionId':'42'}}},'reports':{
+        'w:12000100:players':{'rows':[report(12000100,99),report(12000101,42),report(12000102,42),
+                                    report(12000102,99),report(12000103,42,12000104)]},
+        'other:12000100:players':{'rows':[report(12000105,42)]}}}
+    assert {pid:row['legionId'] for pid,row in sync_affiliations(bucket,'w')}=={
+        '12000100':'42','12000101':'42'}
+
+def test_search_displays_imported_members_and_only_refreshes_missing_or_stale_profiles(app,tmp_path):
     async def run():
-        panel=LegionScanPanel(tmp_path/'scan.db')
+        panel=LegionPanel(PluginConfigStore(tmp_path/'plugins.json'))
         calls=[]
+        detail_calls=[]
+        has_left=False
         async def lookup(op,ids):
+            if op=='player_details':
+                detail_calls.extend(ids)
+                return [dict(id=pid,value=dict(id=pid,maxFightPower=90000,personalInfluence=17760000,level=33)) for pid in ids]
             pids=ids if isinstance(ids,list) else [ids]
             calls.extend(pids)
-            values=[dict(id=int(pid),name='最新玩家',fightPower=123,legionId='42') for pid in pids]
+            values=[dict(id=int(pid),name='最新玩家',fightPower=123,
+                         legionId='77' if has_left and pid=='12000101' else '42',sName='540服') for pid in pids]
             return [dict(id=pid,value=value) for pid,value in zip(pids,values)] if isinstance(ids,list) else values[0]
-        async def read(lid):return dict(id=lid,name='最新阴司',members=[],fightPower=1)
-        scanner=LegionScanner(SimpleNamespace(legion_scan_call=lookup,legion_read=read),SimpleNamespace(installed='s',closing=False),panel)
-        scanner.timer.stop()
+        async def read(lid):
+            assert lid=='42'
+            return dict(id=lid,name='最新阴司',members=[dict(id='12000100',name='预览成员')],memberNum=2)
+        state=SimpleNamespace(installed=None,closing=False)
+        feature=LegionFeature(SimpleNamespace(legion_scan_call=lookup,legion_read=read),state,panel)
+        scanner=feature.scanner
+        scanner.db.record(12000100,dict(id=12000100,name='今日已更新',fightPower=999,legionId='42',sName='540服'))
         scanner.import_bloodmoon(groups())
-        assert scanner.enabled
-        await scanner.step()
-        assert len(calls)==2 and not scanner.db.queued_members(10)
-        await scanner.step() # refresh legion
-        await scanner.step() # today's members skipped; no range scan
-        assert len(calls)==2
-        with scanner.db.connect() as con:con.execute("UPDATE scan_players SET checked_at='2000-01-01'")
-        await scanner.step()
-        assert len(calls)==3
+        assert not scanner.enabled
+        feature.request('血月阴司')
+        assert panel.table.rowCount()==2 and not calls
+        state.installed='s'
+        feature.request('血月阴司')
+        await feature.job
+        assert calls==['12000101']
+        assert detail_calls==['12000100','12000101']
+        influence=next(i for i,(key,_) in enumerate(COLUMNS) if key=='personalInfluence')
+        assert [panel.table.item(row,influence).text() for row in range(2)]==['1776','1776']
+        source=next(i for i,(key,_) in enumerate(COLUMNS) if key=='membershipSource')
+        assert panel.table.rowCount()==2
+        assert {panel.table.item(row,source).text() for row in range(2)}=={'阴司预览','血月探测'}
+        assert any(panel.table.item(row,1).text()=='最新玩家' for row in range(2))
+        feature.request('42')
+        await feature.job
+        assert calls==['12000101']
+        with scanner.db.connect() as con:
+            con.execute("UPDATE scan_players SET updated_at='2000-01-01' WHERE id=12000100")
+            con.execute("UPDATE scan_players SET server_name='',server_no=NULL WHERE id=12000101")
+        has_left=True
+        panel.accept(dict(id='99',name='仅自动浏览',members=[]))
+        panel.search_history.click()
+        history=panel.findChild(QDialog).findChild(QListWidget)
+        assert history.count()==1 and '最新阴司' in history.item(0).text()
+        history.itemDoubleClicked.emit(history.item(0))
+        assert panel.selected=='42' and panel.table.rowCount()==2
+        await feature.job
+        assert calls==['12000101','12000100','12000101']
+        assert detail_calls==['12000100','12000101']
+        status=next(i for i,(key,_) in enumerate(COLUMNS) if key=='membershipStatus')
+        member_status={panel.table.item(row,0).text():panel.table.item(row,status).text()
+                       for row in range(panel.table.rowCount())}
+        assert member_status=={'12000100':'在阴司','12000101':'已离开'}
         panel.close()
     asyncio.run(run())
 
@@ -217,5 +277,6 @@ def test_runtime_platform_guard_and_sync_feedback(app,tmp_path):
     PluginRuntime.sync_season_members(runtime,dict(account='抖音:1:42',groups=groups()))
     assert not scanner.db.tasks() and '不一致' in panel.message.text()
     PluginRuntime.sync_season_members(runtime,dict(account='微信:1:42',groups=groups()))
-    assert len(scanner.db.tasks())==1 and '2 名' in panel.message.text()
+    assert len(scanner.db.bloodmoon_members('42'))==2 and '2 名' in panel.message.text()
+    assert not scanner.db.tasks() and not scanner.enabled
     panel.close();scan.close()

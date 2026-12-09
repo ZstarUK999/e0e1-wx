@@ -558,12 +558,13 @@ return {{resident_id:id,capabilities:['lazy-v1']}};
         return result
 
     async def legion_scan_call(self, op, value=None):
-        if op not in ('player', 'players', 'search'):
+        if op not in ('player', 'players', 'search', 'player_details'):
             raise ValueError('未知阴司扫描操作')
         if not self.connected or self.context_id is None:
             raise RuntimeError('游戏未连接')
         source=Path(__file__).with_name('legion_runtime.js').read_text(encoding='utf-8-sig')
-        name={'player':'scanLegionPlayer','players':'scanLegionPlayers','search':'searchScanLegion'}[op]
+        name={'player':'scanLegionPlayer','players':'scanLegionPlayers','search':'searchScanLegion',
+              'player_details':'readLegionPlayerDetailsBatch'}[op]
         expression='(async()=>{'+source+'\ntry{return await '+name+'(globalThis,'+json.dumps(value)+');}catch(e){return {error:String(e.message||e)};}})()'
         result=await self._evaluate(expression,self.context_id,timeout_ms=8000)
         if isinstance(result,dict) and result.get('error'):raise RuntimeError(result['error'])

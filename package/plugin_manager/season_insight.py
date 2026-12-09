@@ -21,11 +21,11 @@ from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushB
 from .legion import NumericItem
 from .power_format import format_power
 from .native_diagnostics import checkpoint
-from .season_affiliation import LIVE, RANK, backfill_affiliations, battle_affiliation, remember_affiliations
+from .season_affiliation import LIVE, RANK, backfill_affiliations, battle_affiliation, remember_affiliations, sync_affiliations
 from .season_affiliation_inference import backfill_inferences, refresh_inferences
 from .season_legion_statistics import (
     active_revive_count, complete_player_reports, complete_reports, guard_kills,
-    guard_report, load_reports, report_cache_key, report_participants,
+    guard_report, load_reports, local_legion_statistics, report_cache_key, report_participants,
 )
 
 LOG=logging.getLogger('plugin_manager')
@@ -157,21 +157,14 @@ class SeasonInsightPanel(QWidget):
         if remember_affiliations(bucket, war, ranks.get('roles', ()), RANK):
             self.save()
         self.refresh_battle_affiliations(war)
-        def add(row):
-            affiliation = battle_affiliation(bucket, war, row.get('id'))
+        for pid, affiliation in sync_affiliations(bucket, war):
             lid = affiliation['legionId']
-            if lid is None or (selected and lid != selected):return
-            group=groups.setdefault(lid,dict(id=lid,name=affiliation['legionName'],members={}))
-            group['members'][str(row['id'])]=dict(row, **affiliation)
-        for row in ranks.get('roles',[]):add(row)
-        for row in bucket.get('battlefield_scans',{}).get(war,{}).get('rows',[]):add(row)
-        for data in bucket.get('legion_statistics',{}).values():
-            if str(data.get('warId'))==war:
-                for row in data.get('rows',[]):add(row)
-        payload=[dict(group,members=list(group['members'].values())) for group in groups.values() if group['members']]
-        if not payload:
+            if lid is None or (selected and lid != selected):continue
+            group=groups.setdefault(lid,dict(id=lid,name=affiliation['legionName'],members=[]))
+            group['members'].append({'id':int(pid)})
+        if not groups:
             self.message.setText('没有已确认本场所属阴司的成员可同步。');return
-        self.sync_requested.emit(dict(account=self.account,groups=payload))
+        self.sync_requested.emit(dict(account=self.account,groups=list(groups.values())))
 
     def refresh_history(self):
         self._force_ranks=True
@@ -367,20 +360,24 @@ class SeasonInsightPanel(QWidget):
         if not item:return
         self.selected_legion=item.data(Qt.ItemDataRole.UserRole+1)
         self.role=None;self._clear_reports()
-        self.refresh_legion.setEnabled(True);self.tabs.setCurrentIndex(1)
+        self.refresh_legion.setEnabled(bool(self.war.get('live')));self.tabs.setCurrentIndex(1)
         self.roles.setRowCount(0)
         self._request_legion()
 
     def _request_legion(self,*,force=False):
         if not self.war or not self.selected_legion:return
+        if not self.war.get('live'):
+            self.show_legion_statistics(local_legion_statistics(
+                self.cache[self.account], self.war['warId'], self.selected_legion))
+            return
         key=self.war['warId']+':'+str(self.selected_legion['id'])
         cached=self.cache[self.account].get('legion_statistics',{}).get(key)
         if cached and not force:
             self.show_legion_statistics(cached)
             from .season_legion_statistics import complete_statistics
-            if complete_statistics(cached) and (not self.war.get('live') or all(
+            if complete_statistics(cached) and all(
                     complete_reports(self.cache[self.account]['reports'], self.war['warId'], row['id'], scope)
-                    is not None for row in cached['rows'] for scope in self.report_tables)):return
+                    is not None for row in cached['rows'] for scope in self.report_tables):return
         self.requested.emit('legion_stats',dict(self.war,legionId=self.selected_legion['id'],
             legionName=self.selected_legion.get('name',''),memberNum=self.selected_legion.get('memberNum'),force=force))
 

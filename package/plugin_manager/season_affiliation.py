@@ -80,3 +80,33 @@ def battle_affiliation(bucket, war_id, player_id, *, include_inferred=False):
     name = record.get('legionName') or next((r.get('name') for r in
         bucket.get('ranks', {}).get(war_id, {}).get('legions', ()) if str(r['id']) == legion), None)
     return dict(record, legionName=name or f'阴司 #{legion}')
+
+
+def sync_affiliations(bucket, war_id):
+    """Include explicit, non-conflicting cached report memberships in roster sync."""
+    war_id = str(war_id)
+    confirmed = bucket.get('battle_affiliations', {}).get(war_id, {})
+    for pid in confirmed:
+        yield pid, battle_affiliation(bucket, war_id, pid)
+
+    candidates = {}
+    for key, snapshot in bucket.get('reports', {}).items():
+        if not key.startswith(war_id + ':') or key.endswith(':guards'):
+            continue
+        for report in snapshot.get('rows', ()):
+            for role_key, preview_key in (('roleInfo', 'rolePreview'), ('tarRoleInfo', 'tarRolePreview')):
+                preview = report.get(preview_key) or {}
+                pid = _positive_id((report.get(role_key) or {}).get('roleId'))
+                legion = _positive_id(preview.get('legionId'))
+                if (not pid or pid in confirmed or not 100000 <= int(pid) <= 9007199254740991
+                        or pid != _positive_id(preview.get('id')) or not legion):
+                    continue
+                legions = candidates.setdefault(pid, {})
+                legions[legion] = legions.get(legion) or preview.get('legionName') or ''
+
+    names = {str(row['id']): row.get('name') for row in
+             bucket.get('ranks', {}).get(war_id, {}).get('legions', ())}
+    for pid, legions in candidates.items():
+        if len(legions) == 1:
+            lid, name = next(iter(legions.items()))
+            yield pid, dict(legionId=lid, legionName=names.get(lid) or name or f'阴司 #{lid}')
