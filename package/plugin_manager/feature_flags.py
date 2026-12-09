@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 FEATURES_FILE_NAME = "features.json"
+AUCTION_TASKS = {"auction_prepare": "auction", "fengdu_auction_prepare": "fengdu_auction"}
 
 
 @dataclass(frozen=True)
@@ -71,6 +72,10 @@ def reset_cache() -> None:
 
 
 def task_enabled(task_id: str) -> bool:
+    if task_id in AUCTION_TASKS:
+        from .build_info import current as current_build
+        if current_build().is_release or not panel_enabled('daily_auctions') or not panel_enabled(AUCTION_TASKS[task_id]):
+            return False
     return current().task_enabled(task_id)
 
 

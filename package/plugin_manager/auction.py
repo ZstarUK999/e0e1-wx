@@ -6,6 +6,7 @@ import logging
 import time
 from PySide6.QtCore import Qt, Signal, QTimer
 from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QTableWidget, QTableWidgetItem, QHeaderView, QAbstractItemView
+from package.daily_tasks.scheduler import RetryableTaskError, TaskResult
 
 LOG=logging.getLogger('plugin_manager')
 
@@ -14,11 +15,17 @@ class AuctionPanel(QWidget):
     def __init__(self, store=None, *, kind='war'):
         super().__init__()
         self.kind=kind
+        self.task_id = 'fengdu_auction_prepare' if kind == 'theater' else 'auction_prepare'
         self.poll_key='fengdu_auction_poll' if kind=='theater' else 'auction_poll'
         self.title='酆都拍卖' if kind=='theater' else '拍卖助手'
         self.location='阴司 → 拍卖行 → 酆都战场' if kind=='theater' else '阴司 → 拍卖行'
         self.store=store
-        self.rows=[];self.checked=set();self.stamp=0;self.server_now=0;self.running=False;self.ready=False
+        saved = store.snapshot()['auction'][kind] if store is not None else {}
+        self.catalog = saved.get('catalog', {})
+        self.rows=[];self.checked=set(saved.get('selected', []));self.stamp=0;self.server_now=0;self.running=False;self.ready=False
+        self.connected = False
+        self.auction_visible = False
+        self.next_open = 0
         layout=QVBoxLayout(self)
         title=QLabel(self.title);title.setObjectName('panelTitle');layout.addWidget(title)
         note=QLabel('进入游戏「阴司 → 拍卖行」后读取拍品。勾选多件拍品，点击开始后，在开拍前500ms起每100ms刷新真实列表，拿到真实列表后停止刷新，固定ID并按50ms间隔每件最多发送3次一口价请求；成功或竞拍已结束即停止。离开拍卖行或断开连接会停止。')
@@ -37,54 +44,91 @@ class AuctionPanel(QWidget):
         self.start.clicked.connect(self._start);self.stop.clicked.connect(lambda:self.requested.emit('stop',{}));self.refresh.clicked.connect(lambda:self.requested.emit('status',{}))
         self.table.itemChanged.connect(self._check)
         self.timer=QTimer(self);self.timer.setInterval(100);self.timer.timeout.connect(self._countdown)
+        self.show_status({})
         self.set_ready(False)
     def _check(self,item):
         if item.column()!=0:return
         key=item.data(Qt.UserRole)
-        if item.checkState()==Qt.Checked:self.checked.add(key)
-        else:self.checked.discard(key)
+        checked = set(self.checked)
+        if item.checkState()==Qt.Checked:checked.add(key)
+        else:checked.discard(key)
+        if self.store is not None:
+            try:
+                self.store.set_auction(self.kind, selected=sorted(checked))
+            except (OSError, ValueError) as exc:
+                self.message.setText(f'保存预选失败：{exc}')
+                self.table.blockSignals(True)
+                item.setCheckState(Qt.Checked if key in self.checked else Qt.Unchecked)
+                self.table.blockSignals(False)
+                return
+        self.checked = checked
     def _start(self):
-        keys=[r['key'] for r in self.rows if r['key'] in self.checked]
+        keys=[r['key'] for r in self.rows if r['key'] in self.checked and not r.get('limited') and not (r.get('result') or 0)>0]
         if not keys:self.message.setText('请先勾选要一口价购买的拍品');return
         self.requested.emit('arm',{'keys':keys})
     def set_ready(self,ready):
+        self.connected = bool(ready)
         enabled=self.store is not None and self.store.snapshot()['ui'].get(self.poll_key, False)
         self.ready=bool(ready) and enabled
         if self.ready:self.timer.start()
         else:self.timer.stop()
         self.start.setEnabled(self.ready and not self.running and bool(self.rows))
         self.stop.setEnabled(self.ready);self.refresh.setEnabled(self.ready)
-        if not ready:self.message.setText('未连接游戏；拍卖请求已暂停')
+        if not ready:
+            self.next_open = 0
+            self.auction_visible = False
+            self.message.setText('可提前勾选目录商品；连接游戏后读取本场拍品')
     def show_status(self,data):
+        self.auction_visible = bool(data.get('visible'))
         self.running=bool(data.get('running'));self.rows=data.get('rows',[])
         self.server_now=float(data.get('now',0));self.stamp=time.monotonic()
-        self.checked.intersection_update(r['key'] for r in self.rows)
+        self.next_open = float(data.get('nextOpen', 0) or 0)
+        catalog = {row['key']: {'name': str(row.get('name', '')), 'price': str(row.get('price', ''))}
+                   for row in data.get('catalog', self.rows)}
+        if any(self.catalog.get(key) != item for key, item in catalog.items()):
+            if self.store is not None:
+                try:
+                    self.store.set_auction(self.kind, catalog=catalog)
+                except (OSError, ValueError) as exc:
+                    LOG.warning('保存%s目录失败：%s', self.title, exc)
+            self.catalog.update(catalog)
         jobs={j['key']:j for j in data.get('jobs',[])}
-        self.table.blockSignals(True);self.table.setRowCount(len(self.rows))
-        for i,r in enumerate(self.rows):
+        live = {row['key']: row for row in self.rows}
+        self.display_rows = [live[key] if key in live else {'key': key, **self.catalog[key], 'catalog_only': True}
+                             for key in dict.fromkeys([*live, *self.catalog])]
+        self.table.blockSignals(True);self.table.setRowCount(len(self.display_rows))
+        for i,r in enumerate(self.display_rows):
             check=QTableWidgetItem();check.setData(Qt.UserRole,r['key']);check.setFlags(Qt.ItemIsEnabled|Qt.ItemIsUserCheckable)
             check.setCheckState(Qt.Checked if r['key'] in self.checked else Qt.Unchecked)
             if self.running:check.setFlags(Qt.ItemIsEnabled)
             self.table.setItem(i,0,check)
             job=jobs.get(r['key'],{})
-            state=job.get('status') or ('已成交' if r.get('result',0)>0 else '待选择')
+            state=job.get('status') or ('待确认上架' if r.get('catalog_only') else '已达限购' if r.get('limited') else '已成交' if (r.get('result') or 0)>0 else '待选择')
             if job:
                 state += f" · 实发{job.get('sent',0)}次"
-            values=[str(r.get('name','')),str(r.get('price','')), '', '预览（临时ID）' if r.get('preview') else '真实', '—' if r.get('preview') else str(r['id']),state]
+            data_type = '商品目录' if r.get('catalog_only') else '本场预览' if r.get('preview') else '本场拍品'
+            values=[str(r.get('name','')),str(r.get('price','')), '', data_type, '—' if r.get('preview') else str(r.get('id','—')),state]
             for col,text in enumerate(values,1):self.table.setItem(i,col,QTableWidgetItem(text))
-        self.table.blockSignals(False);self._countdown();self.set_ready(self.ready)
+        self.table.blockSignals(False);self._countdown();self.set_ready(self.connected)
         if data.get('visible'):
-            if self.kind=='theater':
+            if not self.ready:
+                self.message.setText('已进入本场拍卖。开启拍卖助手开关后可点击「开始」。')
+            elif self.kind=='theater':
                 self.message.setText('正在等待开拍或执行购买；每件最多3次请求' if self.running else '勾选酆都拍品后点击开始。使用真实拍品ID，按服务器开拍时间购买。')
             else:self.message.setText('正在等待/查询真实拍品；每件最多3次购买请求' if self.running else '勾选拍品后点击开始。预览ID不会用于购买。')
-        else:self.message.setText(f'请在游戏中进入「{self.location}」；离开后自动停止')
+        else:self.message.setText(f'可提前勾选商品。进入「{self.location}」后确认本场拍品。')
     def _countdown(self):
         now=self.server_now+(time.monotonic()-self.stamp)*1000
-        for i,r in enumerate(self.rows):
+        for i,r in enumerate(self.display_rows):
             start=float(r.get('start',0));left=max(0,start-now)
             text=f'{left/1000:.1f}s' if start>0 and left>0 else ('已开拍' if start>0 else '未知')
             item=self.table.item(i,3)
             if item:item.setText(text)
+
+    def seconds_to_open(self):
+        elapsed = time.monotonic() - self.stamp
+        if self.connected and self.next_open > 0 and elapsed < 12:
+            return (self.next_open - self.server_now) / 1000 - elapsed
 
 class AuctionFeature:
     def __init__(self,transport,state,panel):
@@ -134,9 +178,10 @@ class AuctionFeature:
             LOG.exception('%s操作失败：%s',self.panel.title,op)
             self.panel.message.setText(f'{self.panel.title}：{exc}')
         finally:self.panel.set_ready(bool(self.state.installed) and not self.state.closing)
-    async def poll(self):
+    async def poll(self, *, read_daily=True):
         ready=bool(self.state.installed) and not self.state.closing;self.panel.set_ready(ready)
-        if not self.panel.store.snapshot()['ui'].get(self.panel.poll_key, False):
+        config = self.panel.store.snapshot()
+        if not config['ui'].get(self.panel.poll_key, False):
             if ready and self._touched:
                 try:
                     await self._call('stop',{})
@@ -144,9 +189,11 @@ class AuctionFeature:
                     self.panel.running=False
                 except Exception as exc:
                     LOG.warning('停止%s未确认，下次继续清理：%s',self.panel.title,exc)
-            return
+                    return
+            if not read_daily or not config['daily']['tasks'].get(self.panel.task_id, {}).get('enabled'):
+                return
         if not ready or (self.job and not self.job.done()):return
-        self._touched=True
+        self._touched = config['ui'].get(self.panel.poll_key, False)
         try:
             result=await self._call('status',{})
             if result is None:raise RuntimeError('游戏未连接')
@@ -163,3 +210,34 @@ class AuctionFeature:
                 result=await self._call('stop',{})
                 if result:self._accept(result)
         except Exception as exc:LOG.warning('%s退出停止未确认：%s',self.panel.title,exc)
+
+
+class AuctionPrepareTask:
+    def __init__(self, transport, panel):
+        self.transport, self.panel = transport, panel
+        self.prepared_open = None
+        self.hold_until = 0.0
+
+    def seconds_to_open(self):
+        return self.panel.seconds_to_open() if self.panel.checked or not self.panel.catalog else None
+
+    async def run(self, context, *, force_trigger=False):
+        if not self.panel.checked and self.panel.catalog and not force_trigger:
+            return TaskResult('skipped', '请先在拍卖面板勾选商品', safe_to_resume=True)
+        remaining = self.seconds_to_open()
+        opening = self.panel.next_open
+        if context.stop_requested() or (not force_trigger and (remaining is None or not 0 < remaining <= 60)):
+            return TaskResult('skipped', '当前不在开拍前一分钟内', safe_to_resume=True)
+        try:
+            status = await self.transport.auction_call('prepare', {}, kind=self.panel.kind)
+        except (RuntimeError, TimeoutError) as exc:
+            raise RetryableTaskError(str(exc)) from exc
+        if not status or not status.get('visible'):
+            raise RetryableTaskError('游戏尚未确认已进入拍卖页签')
+        self.panel.show_status(status)
+        if not force_trigger:
+            self.prepared_open = opening
+            self.hold_until = time.monotonic() + max(0, (opening - self.panel.server_now) / 1000) + 60
+        message = (f'已进入拍卖页签，保留 {len(self.panel.checked)} 项预选' if self.panel.checked else
+                   '已进入拍卖页签，等待本场商品目录')
+        return TaskResult(message=message, safe_to_resume=True)

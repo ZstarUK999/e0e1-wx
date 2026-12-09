@@ -18,7 +18,7 @@ from package.ui.offset_dialog import OffsetDialogController
 from .build_info import current as build_info
 from .debug_link import open_chrome, valid_debug_link
 from .gate import PHASE_INIT, StartupGate
-from .feature_flags import panel_enabled, task_enabled
+from .feature_flags import AUCTION_TASKS, panel_enabled, task_enabled
 from .panels import BloodmoonPanel, DailyPanel, DamagePanel, DebugPanel, DesirePanel, GlobalPanel, PlayerPanel, TaskPanel, TreasurePanel
 from .store import PluginConfigStore
 from .wheel_focus import install_wheel_focus_guard
@@ -35,6 +35,7 @@ PAGE_TASKS = {
     "pet_hatch": ("pet_hatch", "pet_fodder"),
     "mines": ("sanshi_tombs", "artifact_tombs", "sanshi_raid", "artifact_raid", "sanshi_fill", "artifact_fill"),
     "arena": ("arena",),
+    "daily_auctions": tuple(AUCTION_TASKS),
 }
 
 
@@ -127,7 +128,7 @@ class PluginWindow(QMainWindow):
         self._test_actions = {}
         self._add_page("global", GlobalPanel(self.store))
         self._add_page("daily", DailyPanel(self.store))
-        for key, title in (("energy", "日常扫荡与领取"), ("pet_hatch", "鬼仆：阴契解封与狗粮合成"), ("mines", "阴墟墓葬"), ("arena", "定时斗法")):
+        for key, title in (("energy", "日常扫荡与领取"), ("pet_hatch", "鬼仆：阴契解封与狗粮合成"), ("mines", "阴墟墓葬"), ("arena", "定时斗法"), ("daily_auctions", "定时拍卖准备")):
             if not panel_enabled(key) or not visible_tasks(key):
                 continue
             self._add_page(key, self._task_page(key, title))
@@ -169,7 +170,7 @@ class PluginWindow(QMainWindow):
             self.items["zhongkui"] = zhongkui_item
             assist_item.setExpanded(True)
         daily_item = self.items.get("daily")
-        for key, title in (("energy", "日常扫荡"), ("pet_hatch", "鬼仆"), ("mines", "阴墟墓葬"), ("arena", "定时斗法")):
+        for key, title in (("energy", "日常扫荡"), ("pet_hatch", "鬼仆"), ("mines", "阴墟墓葬"), ("arena", "定时斗法"), ("daily_auctions", "定时拍卖准备")):
             if daily_item is None or not panel_enabled(key) or not visible_tasks(key):
                 continue
             item = QTreeWidgetItem(daily_item, [title])
@@ -433,7 +434,9 @@ class PluginWindow(QMainWindow):
             return
         if confirmed is None:
             name = self.store.snapshot()["daily"]["tasks"][task_id]["name"]
-            choice = QMessageBox.question(self, "确认测试执行", f"立即测试“{name}”？\n会跳过自动触发阈值或时间窗，可能消耗现有体力／次数或发送正常招募。\n仍保留游戏限制和安全检查，不购买额外资源。", QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
+            detail = ('将打开对应拍卖页签，保留已勾选的商品。' if task_id in AUCTION_TASKS else
+                      '会跳过自动触发阈值或时间窗，可能消耗现有体力／次数或发送正常招募。\n仍保留游戏限制和安全检查，不购买额外资源。')
+            choice = QMessageBox.question(self, "确认测试执行", f"立即测试“{name}”？\n{detail}", QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
             confirmed = choice == QMessageBox.StandardButton.Yes
         if confirmed:
             # QMessageBox会运行嵌套事件循环，确认期间连接或关闭状态可能已经改变。
@@ -538,6 +541,11 @@ class PluginWindow(QMainWindow):
         self.game_connected = self.runtime_ready = False
         self._busy_task = None
         self.set_automation_ready(False)
+        for key in AUCTION_TASKS.values():
+            panel = self.pages.get(key)
+            if panel is not None:
+                panel.show_status({})
+                panel.set_ready(False)
         self.pages['season_insight'].set_ready(False)
         self.pages['season_activity'].set_ready(False)
         self.pages['flag_upgrade'].clear_session()

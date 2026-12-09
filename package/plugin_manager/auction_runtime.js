@@ -5,8 +5,11 @@ async function createAuctionAssistant(g,kind='war') {
   const load=n=>g.System.import('chunks:///_virtual/'+n);
   const [base,mods,defs,configs,dates,services,ui,cfg,data]=await Promise.all(['base-module.ts','module-manager.ts','define-index.ts','configs.ts','date-util.ts','service-manager.ts','ui-manager.ts','ui-common-cfg.ts','server-data.ts'].map(load));
   const legion=()=>mods.GET_MODULE(base.ModuleLocalType.LEGION);
+  const battle=()=>mods.GET_MODULE(base.ModuleLocalType.LEGIONBATTLE);
   const clock=()=>Number(dates.default.serverTime);
-  const visible=()=>{const p=ui.UIManager.ins.find(cfg.CommonUICfgId.LegionAuctionUI);return !!(p && p.ui && p.ui.node && p.ui.node.isValid!==false && p.ui.node.activeInHierarchy!==false && (theater?p.ui._curSelect===1:p.ui._curSelect==null || p.ui._curSelect===0));};
+  const page=()=>ui.UIManager.ins.find(cfg.CommonUICfgId.LegionAuctionUI)?.ui;
+  const isOpen=p=>p?.node && p.node.isValid!==false && p.node.activeInHierarchy!==false;
+  const visible=()=>{const p=page();return !!(isOpen(p) && (theater?p._curSelect===1:p._curSelect==null || p._curSelect===0));};
   let jobs=new Map(),timer=null,lease=0,generation=0,event=null,lastList=-Infinity,fixed=null,refreshSeq=0,acceptedSeq=0;
   const starts=new Map(),audit=[];
   const traceId=Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,8);let auditSeq=0;
@@ -28,6 +31,57 @@ async function createAuctionAssistant(g,kind='war') {
         limited:!!(l.isServerAuctionLimitReached && (theater || a.type===1) && l.isServerAuctionLimitReached(a.cfgId))};
     }).filter(Boolean);
   }
+  function nextOpen(now){
+    if(legion()?.hasLegion===false)return 0;
+    if(!theater)return Number(battle()?.getLegionWarAuctionStartTime?.()?.[0]) || 0;
+    const starts=(legion()?.theaterAuctionList || []).filter(a=>!(Number(a.result)>0) && Number(a.activeTime)>now)
+      .map(a=>Number(a.activeTime));
+    if(starts.length)return Math.min(...starts);
+    const schedule=configs.TheaterConstantCfg?.config?.AuctionTime;
+    const weekday=Number(schedule?.[0]);
+    const match=String(schedule?.[1] || '').match(/^(\d{1,2})(?::(\d{2}))?(?::(\d{2}))?$/);
+    if(!Number.isInteger(weekday) || weekday<1 || weekday>7 || !match || Number(match[1])>23 || Number(match[2] || 0)>59 || Number(match[3] || 0)>59)return 0;
+    const offset=8*3600000, day=86400000;
+    const china=new Date(now+offset);
+    const days=(weekday%7-china.getUTCDay()+7)%7;
+    const start=Math.floor((now+offset)/day)*day-offset+days*day+(Number(match[1])*3600+Number(match[2] || 0)*60+Number(match[3] || 0))*1000;
+    return start>now?start:start+7*day;
+  }
+  function catalog(current,openTime){
+    if(theater || current.length)return current;
+    const list=[], l=legion();
+    if(openTime>0 && l?.fillLegionWarFakeAuctions?.(list,openTime))return rows(list,true);
+    const candidates=new Map();
+    const rank=configs.LegionDanCfg?.getById(l?.legionInfo?.dan);
+    const rewards=[rank?.AuctionLegionWinReward || [],rank?.AuctionLegionLoseReward || []];
+    for(const battleCfg of configs.LegionBattleCfg?.list || []){
+      for(const legionRewards of rewards){
+        const counts=new Map();
+        for(const [id,count] of [...(battleCfg.AuctionServerReward || []),...legionRewards]){
+          counts.set(id,(counts.get(id) || 0)+count);
+        }
+        for(const [id,count] of counts)candidates.set(id,Math.max(candidates.get(id) || 0,count));
+      }
+    }
+    for(const [cfgId,count] of candidates){
+      for(let i=0;i<count;i++)list.push({id:i,cfgId});
+    }
+    return rows(list,false);
+  }
+  async function prepare(){
+    if(!legion()?.hasLegion)throw Error('加入阴司后才能打开拍卖行');
+    if(!isOpen(page())){
+      const opened=await ui.OPEN_UI(cfg.CommonUICfgId.LegionAuctionUI);
+      await opened?.waitAfterOpen;
+    }
+    const p=page();
+    if(!isOpen(p))throw Error('拍卖界面尚未打开');
+    if(!visible())p.setCurSelect(theater?1:0,true);
+    if(!visible())throw Error('当前拍卖页签尚未开放');
+    // The initial list response must not switch away from the requested tab.
+    if('defaultTabApplied' in p)p.defaultTabApplied=true;
+    return status();
+  }
   function stop(reason='已停止'){
     record('stop',{reason,heartbeatExpired:Date.now()>lease,visible:visible(),jobs:[...jobs.values()].map(j=>({key:j.key,id:j.id,sent:j.sent,status:j.status}))});
     generation++;if(timer!==null)g.clearInterval(timer);timer=null;
@@ -35,7 +89,10 @@ async function createAuctionAssistant(g,kind='war') {
   }
   function valid(){return Date.now()<=lease && visible() && Number(data.ROLE.id)===event.role && Number(data.ROLE.legion.legionId)===event.legion;}
   function finish(){if([...jobs.values()].every(j=>j.done)){if(timer!==null){record('complete',{jobs:[...jobs.values()].map(j=>({key:j.key,id:j.id,sent:j.sent,status:j.status}))});g.clearInterval(timer);}timer=null;}}
-  function status(){return {visible:visible(),now:clock(),rows:visible()?(fixed || rows()):[],jobs:[...jobs.values()].map(j=>({key:j.key,status:j.status,attempts:j.attempts,done:j.done,id:j.id || null,sent:j.sent || 0,lastError:j.lastError || null})),audit:audit.slice(),running:timer!==null};}
+  function status(){
+    const now=clock(),openTime=nextOpen(now),current=rows();
+    return {visible:visible(),now,nextOpen:openTime,catalog:catalog(current,openTime),rows:visible()?(fixed || current):[],jobs:[...jobs.values()].map(j=>({key:j.key,status:j.status,attempts:j.attempts,done:j.done,id:j.id || null,sent:j.sent || 0,lastError:j.lastError || null})),audit:audit.slice(),running:timer!==null};
+  }
   function bindReal(real){
     fixed=real;
     for(const j of jobs.values()){
@@ -107,7 +164,8 @@ async function createAuctionAssistant(g,kind='war') {
     finish();
   }
   return {
-    revision:4,
+    revision:5,
+    prepare,
     status(){lease=Date.now()+5000;if(!visible()){if(timer!==null)stop('已离开拍卖行');fixed=null;starts.clear();}return status();},
     arm(keys){
       if(!visible())throw Error(theater?'请先在游戏中进入阴司→拍卖行→酆都战场':'请先在游戏中进入阴司→拍卖行');
@@ -131,9 +189,9 @@ async function createAuctionAssistant(g,kind='war') {
 }
 
 async function auctionCommand(g,op,keys=[],kind='war'){
-  if(!['war','theater'].includes(kind) || !['status','arm','stop'].includes(op))throw Error('未知拍卖操作');
+  if(!['war','theater'].includes(kind) || !['status','prepare','arm','stop'].includes(op))throw Error('未知拍卖操作');
   const key=kind==='theater'?'__e0e1FengduAuctionAssistant':'__e0e1AuctionAssistant';
-  if(g[key] && g[key].revision!==4){g[key].destroy();g[key]=null;}
+  if(g[key] && g[key].revision!==5){g[key].destroy();g[key]=null;}
   if(!g[key])g[key]=await createAuctionAssistant(g,kind);
   return g[key][op](keys);
 }

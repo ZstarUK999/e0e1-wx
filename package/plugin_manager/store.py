@@ -6,6 +6,7 @@ import copy
 import json
 import math
 import os
+import re
 import tempfile
 from pathlib import Path
 
@@ -14,7 +15,7 @@ from PySide6.QtCore import QObject, Signal
 from package.daily_tasks.config import parse_config
 from package.daily_tasks.pet_hatch import PET_EGGS
 
-from .feature_flags import task_enabled
+from .feature_flags import AUCTION_TASKS, task_enabled
 from .battle_assist import default_battle_assist, validate_battle_assist
 from .paths import default_config_path
 from .polling_controls import DEFAULTS as POLLING_DEFAULTS
@@ -26,9 +27,9 @@ BLOODMOON_POWER_MAX = 9007199254740991  # JavaScript safe integer; independent f
 ACTIVITY_AVERAGE_DROP_MAX = 2147483647  # QSpinBox integer range.
 RATIO_MIN = 0.01
 
-# 九个已定义任务；构建期开关关掉的那些不进配置（见 default_config）。
+# 构建期开关关掉的任务不进配置（见 default_config）。
 TASK_IDS = ("energy", "offline_reward", "sanshi_tombs", "artifact_tombs",
-            "sanshi_raid", "artifact_raid", "sanshi_fill", "artifact_fill", "arena", "free_summon", "pet_hatch", "pet_fodder")
+            "sanshi_raid", "artifact_raid", "sanshi_fill", "artifact_fill", "arena", "free_summon", "pet_hatch", "pet_fodder", *AUCTION_TASKS)
 
 
 def _check_seconds(value, label):
@@ -80,6 +81,11 @@ def default_config() -> dict:
         'name': '狗粮自动合成', 'enabled': False, 'priority': 37, 'timeout_seconds': 3600, 'retry_seconds': 60,
         'schedule': {'kind': 'interval', 'interval_seconds': 300}, 'params': {},
     }
+    for key, name in zip(AUCTION_TASKS, ('鬼门关拍卖准备', '酆都拍卖准备')):
+        tasks[key] = {
+            'name': name, 'enabled': False, 'priority': 5, 'timeout_seconds': 15, 'retry_seconds': 2,
+            'schedule': {'kind': 'interval', 'interval_seconds': 1}, 'params': {},
+        }
     # 构建期关掉的任务不进默认配置，玩家也就无从打开。
     tasks = {key: value for key, value in tasks.items() if task_enabled(key)}
     daily = {"version": 1, "enabled": False, "timezone": "Asia/Shanghai", "poll_seconds": 1,
@@ -87,7 +93,7 @@ def default_config() -> dict:
     return {"version": 1, "daily": daily, "player": {"enabled": False},
             "ui": {**POLLING_DEFAULTS, "delay_ms": 500, "game_overlays": True, "wechat_reconnect": False, "reconnect_seconds": 300, "legion_scan_auto_start": False, "activity_average_drop": 0, "activity_include_former_members": False},
             "treasure": {"enabled": False, "auto_dump": False, "overlay": False, "refresh_seconds": 30},
-            "damage": {"enabled": False, "auto_csv": True},
+            "damage": {"enabled": False, "auto_csv": True}, "auction": _auction_config({}),
             # 三尸自动合成：kind 1贪 2嗔 3痴；expected_rate 是报告里理论曲线的默认成功率（百分数）。
             "desire": {"kind": 1, "start_quality": 1, "max_material_quality": 4,
                        "fail_limits": {"1": 4, "2": 4, "3": 4, "4": 4},
@@ -112,6 +118,32 @@ def _unique(pairs):
     return result
 
 
+def _auction_config(raw):
+    if not isinstance(raw, dict) or set(raw) - {'war', 'theater'}:
+        raise ValueError('拍卖配置只接受鬼门关和酆都')
+
+    def valid_key(key):
+        return isinstance(key, str) and re.fullmatch(r'[1-9][0-9]*:[0-9]+', key)
+
+    result = {}
+    for kind in ('war', 'theater'):
+        value = raw.get(kind, {})
+        if not isinstance(value, dict) or set(value) - {'selected', 'catalog'}:
+            raise ValueError('拍卖配置只接受商品目录与预选')
+        selected = value.get('selected', [])
+        catalog = value.get('catalog', {})
+        if not isinstance(selected, list) or not all(map(valid_key, selected)) or len(selected) != len(set(selected)):
+            raise ValueError('预选须为有效且不重复的商品')
+        if not isinstance(catalog, dict) or any(
+            not valid_key(key) or not isinstance(item, dict) or set(item) != {'name', 'price'}
+            or not isinstance(item['name'], str) or not isinstance(item['price'], str)
+            for key, item in catalog.items()
+        ):
+            raise ValueError('拍卖目录须包含有效的商品名称与价格')
+        result[kind] = {'selected': list(selected), 'catalog': copy.deepcopy(catalog)}
+    return result
+
+
 def _build_daily_tasks(raw_tasks) -> dict:
     """按本次构建的开关裁出任务表：没打包的丢掉，缺的用默认值补上。
 
@@ -133,8 +165,8 @@ def _build_daily_tasks(raw_tasks) -> dict:
 
 
 def validate_config(raw: dict) -> dict:
-    if not isinstance(raw, dict) or not {"version", "daily", "player"}.issubset(raw) or set(raw) - {"version", "daily", "player", "ui", "treasure", "damage", "desire", "bloodmoon", "battle_assist", "voice"}:
-        raise ValueError("插件配置仅允许 version/daily/player/ui/treasure/damage/desire/bloodmoon/battle_assist/voice，不接受运行状态")
+    if not isinstance(raw, dict) or not {"version", "daily", "player"}.issubset(raw) or set(raw) - {"version", "daily", "player", "ui", "treasure", "damage", "desire", "bloodmoon", "battle_assist", "voice", "auction"}:
+        raise ValueError("插件配置含未知字段")
     if type(raw["version"]) is not int or raw["version"] != 1:
         raise ValueError("插件配置 version 必须是1")
     raw_daily = raw["daily"]
@@ -225,7 +257,7 @@ def validate_config(raw: dict) -> dict:
     return {"version": 1, "daily": daily.raw, "player": dict(player), "ui": dict(ui),
             "treasure": dict(treasure), "damage": dict(damage), "desire": desire,
             "bloodmoon": bloodmoon, "battle_assist": validate_battle_assist(raw.get("battle_assist")),
-            "voice": validate_voice(raw.get("voice"))}
+            "voice": validate_voice(raw.get("voice")), "auction": _auction_config(raw.get("auction", {}))}
 
 
 def _validate_desire(raw) -> dict:
@@ -351,6 +383,14 @@ class PluginConfigStore(QObject):
 
     def snapshot(self) -> dict:
         return copy.deepcopy(self._config)
+
+    def set_auction(self, kind, *, selected=None, catalog=None):
+        raw = self.snapshot()
+        if selected is not None:
+            raw['auction'][kind]['selected'] = selected
+        if catalog is not None:
+            raw['auction'][kind]['catalog'].update(catalog)
+        self._commit(raw)
 
     def _commit(self, raw: dict) -> None:
         validated = validate_config(raw)

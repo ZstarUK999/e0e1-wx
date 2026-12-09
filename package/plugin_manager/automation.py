@@ -24,7 +24,8 @@ from package.daily_tasks.tombs import TombCycleTask, TombFillTask, TombRaidTask
 from package.daily_tasks.tomb_history import TombRaidHistory
 from package.plugin_manager.resident import ResidentGame
 
-from .feature_flags import task_enabled
+from .auction import AuctionPrepareTask
+from .feature_flags import AUCTION_TASKS, task_enabled
 from .transport import TARGET_APPID
 
 LOG = logging.getLogger('plugin_manager')
@@ -66,6 +67,10 @@ class AutomationScheduler:
             candidates[kind + '_fill'] = lambda kind=kind: TombFillTask(game, kind)
         # 构建期关掉的任务不注册处理器，pick() 自然也不会挑中它们。
         self._handlers = {key: factory() for key, factory in candidates.items() if task_enabled(key)}
+        for key, page in AUCTION_TASKS.items():
+            panel = getattr(self.view, 'pages', {}).get(page)
+            if task_enabled(key) and panel is not None:
+                self._handlers[key] = AuctionPrepareTask(self.transport, panel)
         self._task_due = {key: 0.0 for key in self._handlers}
 
     def reset_handlers(self) -> None:
@@ -175,6 +180,12 @@ class AutomationScheduler:
             if not task.enabled or key not in self._handlers or key in self._configuration_issues:
                 continue
             delay = max(0.0, self._task_due.get(key, 0) - clock)
+            if key in AUCTION_TASKS:
+                handler = self._handlers[key]
+                remaining = handler.seconds_to_open()
+                if remaining is None or remaining <= 0 or handler.prepared_open == handler.panel.next_open:
+                    continue
+                delay = max(delay, remaining - 60)
             when = now + timedelta(seconds=delay)
             if task.schedule.kind == 'daily_window':
                 start, end = task.schedule.start, task.schedule.end
@@ -194,8 +205,30 @@ class AutomationScheduler:
         """按优先级挑一个到期任务；时间窗任务还要落在窗口内。"""
         parsed = self.daily_config()
         candidates = []
+        clock = time.monotonic()
+        auction_due = []
+        reserved = False
+        for key in AUCTION_TASKS:
+            handler = self._handlers.get(key)
+            if handler is None:
+                continue
+            if handler.panel.running:
+                return None
+            if not parsed.tasks[key].enabled:
+                continue
+            remaining = handler.seconds_to_open()
+            if remaining is not None and 0 < remaining <= 60:
+                reserved = True
+                if handler.prepared_open != handler.panel.next_open and clock >= self._task_due[key]:
+                    auction_due.append((remaining, key))
+            if handler.panel.auction_visible and clock < handler.hold_until:
+                reserved = True
+        if auction_due:
+            return min(auction_due)[1]
+        if reserved:
+            return None
         for key, task in parsed.tasks.items():
-            if not task.enabled or key not in self._handlers or key in self._configuration_issues or time.monotonic() < self._task_due.get(key, 0):
+            if key in AUCTION_TASKS or not task.enabled or key not in self._handlers or key in self._configuration_issues or clock < self._task_due.get(key, 0):
                 continue
             if task.schedule.kind == 'daily_window' and not task.schedule.start <= now.time().replace(tzinfo=None) < task.schedule.end:
                 continue
@@ -209,6 +242,10 @@ class AutomationScheduler:
 
     def begin(self, task_id: str, *, manual: bool = False) -> None:
         if self.state.closing or not self.state.installed or self.state.blocked or (self.operation and not self.operation.done()):
+            return
+        if any(self._handlers[key].panel.running for key in AUCTION_TASKS if key in self._handlers):
+            if manual:
+                self.view.finish_test(task_id, '当前正在拍卖，请等待拍卖结束')
             return
         self.state.stop_operation = False
         ctx_task = copy.deepcopy(self.daily_config().tasks[task_id])

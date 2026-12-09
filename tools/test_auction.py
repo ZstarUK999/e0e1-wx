@@ -31,6 +31,50 @@ def test_auction_panel(tmp_path):
     p.timer.stop();p.deleteLater();app.processEvents()
 
 
+def test_daily_prepares_both_auction_tabs_at_one_minute(tmp_path):
+    from datetime import datetime
+    from types import SimpleNamespace
+    from package.daily_tasks.scheduler import BEIJING, TaskContext
+    from package.plugin_manager.automation import AutomationScheduler
+
+    app = QApplication.instance() or QApplication([])
+    store = PluginConfigStore(tmp_path / 'config.json')
+    window = PluginWindow(store)
+    calls = []
+    remaining = {'war': 61, 'theater': 62}
+
+    def snapshot(kind, visible=False):
+        return dict(visible=visible, now=1000, nextOpen=1000+1000*remaining[kind], rows=[],
+                    catalog=[dict(key='7:0', name='测试商品', price=8)])
+
+    async def prepare(op, payload, *, kind):
+        calls.append((op, kind))
+        return snapshot(kind, visible=True)
+
+    scheduler = AutomationScheduler(SimpleNamespace(auction_call=prepare), SimpleNamespace(), window)
+    for page, key in (('auction', 'auction_prepare'), ('fengdu_auction', 'fengdu_auction_prepare')):
+        assert key in window.task_panels
+        store.set_task_enabled(key, True)
+        panel = window.pages[page]
+        panel.set_ready(True)
+        panel.show_status(snapshot(panel.kind))
+        panel.table.item(0, 0).setCheckState(Qt.Checked)
+    assert PluginConfigStore(store.path).snapshot()['auction']['theater']['selected'] == ['7:0']
+    assert scheduler.pick(datetime.now(BEIJING)) is None
+    for page, key in (('auction', 'auction_prepare'), ('fengdu_auction', 'fengdu_auction_prepare')):
+        panel = window.pages[page]
+        remaining[panel.kind] = 60
+        panel.show_status(snapshot(panel.kind))
+        assert scheduler.pick(datetime.now(BEIJING)) == key
+        context = TaskContext(scheduler.daily_config().tasks[key], None, lambda: False)
+        assert asyncio.run(scheduler.handle(key).run(context)).status == 'success'
+        assert panel.checked == {'7:0'}
+        assert scheduler.pick(datetime.now(BEIJING)) is None
+    assert calls == [('prepare', 'war'), ('prepare', 'theater')]
+    window.deleteLater()
+    app.processEvents()
+
+
 def test_release_hidden(tmp_path,monkeypatch):
     app=QApplication.instance() or QApplication([])
     monkeypatch.setattr(build_info,'_CACHED',build_info.BuildInfo('release','test',''))

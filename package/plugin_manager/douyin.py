@@ -586,7 +586,7 @@ class DouyinTransport(PluginTransport):
     async def auction_call(self, op, payload=None, *, kind='war'):
         from .build_info import current as current_build
         if current_build().is_release:raise RuntimeError('发行版不开放拍卖助手')
-        if op not in ('status','arm','stop') or kind not in ('war','theater'):raise ValueError('未知拍卖操作')
+        if op not in ('status','prepare','arm','stop') or kind not in ('war','theater'):raise ValueError('未知拍卖操作')
         return await self._rpc('auction-call',{'op':op,'keys':(payload or {}).get('keys',[]),'kind':kind},timeout_ms=4000)
     async def season_insight(self, op, args=None):
         if op not in ('history','ranks','reports','replay','replay_status','statistics','legion_roster','guard_count','live_roster'):raise ValueError('未知血月数据操作')

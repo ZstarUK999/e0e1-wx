@@ -441,9 +441,9 @@ class PluginRuntime(QObject):
         elif self.season._injected and not config['bloodmoon']['stealth_mark']['enabled'] and self.season._marks:
             await apply('血月标注', lambda: self.season._sync_marks(config['bloodmoon']))
         if self.auction and not self.window.store.snapshot()['ui'].get('auction_poll', False):
-            await apply('拍卖', self.auction.poll)
+            await apply('拍卖', lambda: self.auction.poll(read_daily=False))
         if self.fengdu_auction and not self.window.store.snapshot()['ui'].get('fengdu_auction_poll', False):
-            await apply('酆都拍卖', self.fengdu_auction.poll)
+            await apply('酆都拍卖', lambda: self.fengdu_auction.poll(read_daily=False))
         await apply('日常浮层', self._sync_automation_overlay)
 
     async def _sync_automation_overlay(self):

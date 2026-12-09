@@ -531,7 +531,7 @@ return {{resident_id:id,capabilities:['lazy-v1']}};
         from .build_info import current as current_build
         if current_build().is_release:
             raise RuntimeError("发行版不开放拍卖助手")
-        if op not in ('status', 'arm', 'stop'):
+        if op not in ('status', 'prepare', 'arm', 'stop'):
             raise ValueError('未知拍卖助手操作')
         if kind not in ('war','theater'):
             raise ValueError('未知拍卖类型')

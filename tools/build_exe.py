@@ -46,10 +46,11 @@ MODE_DEBUG = "debug"
 KNOWN_TASKS: tuple[str, ...] = (
     "sanshi_tombs", "artifact_tombs", "sanshi_raid", "artifact_raid",
     "sanshi_fill", "artifact_fill", "energy", "offline_reward", "arena", "free_summon", "pet_hatch", "pet_fodder",
+    "auction_prepare", "fengdu_auction_prepare",
 )
 KNOWN_PANELS: tuple[str, ...] = (
     "global", "daily", "bloodmoon", "voice", "flag_upgrade", "player", "treasure", "damage", "debug",
-    "energy", "mines", "arena", "pet_hatch",
+    "energy", "mines", "arena", "pet_hatch", "daily_auctions",
 )
 
 # 运行时按 __file__ 相对定位读取的资源：源码在 package/ 下，冻结后落在

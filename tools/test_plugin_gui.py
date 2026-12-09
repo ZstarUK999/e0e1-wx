@@ -55,12 +55,12 @@ def test_store_defaults_independent_and_only_configuration(app, tmp_path):
     s, _ = modules()
     store = s.PluginConfigStore(tmp_path / "plugins.json")
     state = store.snapshot()
-    assert set(state) == {"version", "daily", "player", "ui", "treasure", "damage", "desire", "bloodmoon", "battle_assist", "voice"}
+    assert set(state) == {"version", "daily", "player", "ui", "treasure", "damage", "desire", "bloodmoon", "battle_assist", "voice", "auction"}
     assert state["ui"]["delay_ms"] == 500
     assert state["treasure"] == {"enabled": False, "auto_dump": False, "overlay": False, "refresh_seconds": 30}
     assert state["damage"] == {"enabled": False, "auto_csv": True}
     assert not state["daily"]["enabled"]
-    assert len(state["daily"]["tasks"]) == 12
+    assert len(state["daily"]["tasks"]) == 14
     assert not any(t["enabled"] for t in state["daily"]["tasks"].values())
     assert not state["player"]["enabled"]
     assert not store.path.exists()
@@ -79,7 +79,7 @@ def test_new_gui_defaults_do_not_depend_on_editable_cli_configuration(app, tmp_p
             raise ValueError("旧CLI配置损坏")
         monkeypatch.setattr(s, "load_config", invalid_legacy)
     store = s.PluginConfigStore(tmp_path / "plugins.json")
-    assert len(store.snapshot()["daily"]["tasks"]) == 12
+    assert len(store.snapshot()["daily"]["tasks"]) == 14
     assert store.snapshot()["daily"]["tasks"]["energy"]["params"]["trigger_ratio"] == 0.9
     assert not store.snapshot()["daily"]["enabled"]
 
@@ -117,8 +117,8 @@ def test_tree_navigation_and_truthful_unconnected_state(window):
     tree = window.tree
     assert [tree.topLevelItem(i).text(0) for i in range(tree.topLevelItemCount())] == ["全局设置", "日常自动化", "PVE辅助", "血月战场", "语音配置", "血月数据透视", "血月积极度考核", "战旗升级", "玩家信息透视", "摸金地图", "阴司透视", "拍卖助手", "酆都拍卖", "PVP伤害分析", "三尸合成", "调试信息"]
     root = tree.topLevelItem(1)
-    assert [root.child(i).text(0) for i in range(root.childCount())] == ["日常扫荡", "鬼仆", "阴墟墓葬", "定时斗法"]
-    assert set(window.pages) == {"global", "daily", "energy", "pet_hatch", "mines", "arena", "battle_assist", "control_chain", "zhongkui", "bloodmoon", "voice", "season_insight", "season_activity", "flag_upgrade", "player", "treasure", "legion", "auction", "fengdu_auction", "damage", "desire", "debug"}
+    assert [root.child(i).text(0) for i in range(root.childCount())] == ["日常扫荡", "鬼仆", "阴墟墓葬", "定时斗法", "定时拍卖准备"]
+    assert set(window.pages) == {"global", "daily", "energy", "pet_hatch", "mines", "arena", "daily_auctions", "battle_assist", "control_chain", "zhongkui", "bloodmoon", "voice", "season_insight", "season_activity", "flag_upgrade", "player", "treasure", "legion", "auction", "fengdu_auction", "damage", "desire", "debug"}
     assert "未接入" in window.connection_label.text()
     assert not window.game_connected
     # 血月页已接入：有开关，但游戏与插件未就绪时按钮一律不可用。
@@ -136,7 +136,7 @@ def test_tree_navigation_and_truthful_unconnected_state(window):
 
 def test_root_only_switches_and_child_switch_sync(window):
     root = window.pages["daily"]
-    assert len(root.findChildren(QCheckBox)) == 14
+    assert len(root.findChildren(QCheckBox)) == 16
     assert not root.findChildren(QSpinBox)
     root.toggles["energy"].setChecked(True)
     child = window.task_panels["energy"]

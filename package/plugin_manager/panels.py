@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget, QListWidget, QListWidgetItem,
 )
 
-from .feature_flags import task_enabled
+from .feature_flags import AUCTION_TASKS, task_enabled
 from .desire_report.aggregate import KIND_NAMES
 from .store import BLOODMOON_POWER_MAX, PRIORITY_MAX, RATIO_MIN, SECONDS_MAX, PluginConfigStore
 
@@ -51,6 +51,9 @@ class DailyPanel(QWidget):
         layout.addWidget(self.automation_state)
         self.automation_running = False
         labels = {"energy": "体力扫荡", "offline_reward": "每小时挂机收益", "free_summon": "8小时免费召唤", "pet_hatch": "阴契自动解封", "pet_fodder": "狗粮自动合成", "sanshi_tombs": "三尸墓藏收取／重开", "artifact_tombs": "法器墓藏收取／重开", "sanshi_raid": "三尸盗掠", "artifact_raid": "法器盗掠", "sanshi_fill": "三尸填土", "artifact_fill": "法器填土", "arena": "定时斗法"}
+        for task_id, task in store.snapshot()['daily']['tasks'].items():
+            if task_id in AUCTION_TASKS:
+                labels[task_id] = task['name']
         for task_id, label in labels.items():
             if not task_enabled(task_id):
                 continue
@@ -131,6 +134,10 @@ class TaskPanel(QGroupBox):
         self.advanced.hide()
         self.advanced_toggle.toggled.connect(self.advanced.setVisible)
         params = task["params"]
+        if task_id in AUCTION_TASKS:
+            note = QLabel('在对应拍卖面板勾选商品。日常自动化在游戏开拍前一分钟进入页签，购买由「开始」按钮触发。')
+            note.setWordWrap(True)
+            self.form.addRow(note)
         if task_id == "energy":
             ratio = QDoubleSpinBox()
             ratio.setRange(RATIO_MIN * 100, 100)
