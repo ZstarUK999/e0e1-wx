@@ -2152,6 +2152,7 @@ class AsyncDevtoolsWorker:
             "owner_key": str(command.get("owner_key") or "").strip(),
             "display_name": str(command.get("display_name") or "").strip(),
             "channel": str(command.get('channel') or 'wechat'),
+            "target_miniapp": str(command.get('target_miniapp') or '').strip(),
         }
         if not session["owner_key"]:
             fallback_id = int(session["record_id"] or 0)

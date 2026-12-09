@@ -637,6 +637,7 @@ class DevtoolsService(QObject):
             "owner_key": record_owner_key(record),
             "display_name": record_display_name(record),
             "channel": record.get('_channel', 'wechat'),
+            "target_miniapp": record.get('_target_miniapp', ''),
             "debug_port": normalize_devtools_port(
                 record.get("_miniapp_debug_port") if isinstance(record, dict) else None,
                 DEFAULT_MINIAPP_DEBUG_PORT,

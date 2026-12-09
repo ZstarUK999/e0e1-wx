@@ -106,6 +106,7 @@ class RealDebugEngineBridge:
         """启动真实 DebugEngine 并注册状态回调。"""
         options = BridgeOptions(cdp_port=cdp_port, debug_port=debug_port)
         options.channel = session.get('channel', 'wechat')
+        options.target_miniapp = session.get('target_miniapp', '')
         engine = DebugEngine(options, WorkerLogger())
         engine.on_status_change(lambda state: status_callback(dict(state)))
         try:

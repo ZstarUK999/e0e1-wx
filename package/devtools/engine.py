@@ -13,6 +13,7 @@ from pathlib import Path
 
 from package.devtools import offset_autodetect
 from package.devtools.connection_stability import MiniappConnectionStabilizer
+from package.devtools.constants import MINIAPP_LOCATION_PROBE, miniapp_appid_from_location
 from package.devtools.protocol_codec import wrap_debug_message_data, unwrap_debug_message_data
 from package.devtools.protocol_userscript import (
     build_cdp_add_script_command,
@@ -122,6 +123,9 @@ class DebugEngine:
         self.frida_session = None
         self.frida_script = None
         self.miniapp_clients = set()
+        self.target_miniapp = getattr(options, 'target_miniapp', '')
+        self._target_socket = None
+        self._identity_probes = {}
         self.devtools_clients = set()
         self.message_counter = 0
         self._pending_responses = {}
@@ -179,7 +183,39 @@ class DebugEngine:
     def handle_last_miniapp_socket_closed(self) -> None:
         """最后一个小程序连接关闭时立刻释放 CDP 等待，但 UI 离线状态继续防抖。"""
         self._fail_pending_miniapp_responses()
-        self.miniapp_connection.mark_disconnected_if_idle(lambda: bool(self.miniapp_clients))
+        self.miniapp_connection.mark_disconnected_if_idle(lambda: bool(self._routed_miniapps()))
+
+    def _routed_miniapps(self):
+        if not self.target_miniapp:
+            return self.miniapp_clients
+        return (self._target_socket,) if self._target_socket in self.miniapp_clients else ()
+
+    async def _identify_miniapp(self, websocket):
+        while True:
+            if self._target_socket is None:
+                command_id = self._next_cmd_id()
+                response = asyncio.get_running_loop().create_future()
+                self._identity_probes[websocket] = (command_id, response)
+                command = json.dumps({'id': command_id, 'method': 'Runtime.evaluate', 'params': {
+                    'expression': MINIAPP_LOCATION_PROBE, 'returnByValue': True,
+                }})
+                self.message_counter += 1
+                try:
+                    await websocket.send(_build_protobuf_cdp_message(command, self.message_counter))
+                    appid = await asyncio.wait_for(response, timeout=1)
+                except TimeoutError:
+                    appid = ''
+                finally:
+                    self._identity_probes.pop(websocket, None)
+                if (appid == self.target_miniapp and self._target_socket is None
+                        and websocket in self.miniapp_clients):
+                    self._target_socket = websocket
+                    self.miniapp_connection.mark_connected()
+                    self.logger.info('[miniapp] target miniapp connected')
+                    return
+                if appid and appid != self.target_miniapp:
+                    return
+            await asyncio.sleep(0.5)
 
     def _next_cmd_id(self) -> int:
         """生成递增的 CDP 命令编号。"""
@@ -231,7 +267,7 @@ class DebugEngine:
 
     async def evaluate_js(self, expression, timeout=5.0):
         """Send Runtime.evaluate via CDP and return the response dict."""
-        if not self.miniapp_clients:
+        if not self._routed_miniapps():
             raise RuntimeError("No miniapp client connected")
         cmd_id = self._next_cmd_id()
         cdp_cmd = json.dumps(
@@ -253,7 +289,7 @@ class DebugEngine:
 
     async def send_cdp_command(self, method, params=None, timeout=5.0):
         """Send an arbitrary CDP command and return the response."""
-        if not self.miniapp_clients:
+        if not self._routed_miniapps():
             raise RuntimeError("No miniapp client connected")
         cmd_id = self._next_cmd_id()
         cdp_cmd = json.dumps({"id": cmd_id, "method": method, "params": params or {}})
@@ -309,7 +345,7 @@ class DebugEngine:
         engine = self
         logger = self.logger
         bus = self.bus
-        userscripts = self.userscripts
+        userscripts = self.userscripts if not self.target_miniapp else []
         scripts_injected = False
 
         def on_proxy_message(message: str) -> None:
@@ -329,7 +365,7 @@ class DebugEngine:
             out_msg.compressAlgo = 0
             out_msg.originalSize = wrapped["originalSize"]
             encoded = out_msg.SerializeToString()
-            for websocket in list(engine.miniapp_clients):
+            for websocket in list(engine._routed_miniapps()):
                 try:
                     task = asyncio.ensure_future(websocket.send(encoded))
                     task.add_done_callback(
@@ -346,7 +382,11 @@ class DebugEngine:
             """处理单个小程序 websocket 连接的收发和断连清理。"""
             nonlocal scripts_injected
             engine.miniapp_clients.add(websocket)
-            engine.miniapp_connection.mark_connected()
+            identity_task = None
+            if engine.target_miniapp:
+                identity_task = asyncio.create_task(engine._identify_miniapp(websocket))
+            else:
+                engine.miniapp_connection.mark_connected()
             engine._emit_hook_diagnostic({'event': 'miniapp-connected', 'level': 'info'})
             logger.info("[miniapp] miniapp client connected")
 
@@ -399,7 +439,7 @@ class DebugEngine:
                         msg_category = decoded_msg.category
                     except Exception:
                         pass
-                    self._process_miniapp_message(message)
+                    self._process_miniapp_message(message, websocket)
                     if msg_category == "setupContext" and userscripts and not immediate_done:
                         immediate_done = True
                         await asyncio.sleep(0.5)
@@ -449,8 +489,17 @@ class DebugEngine:
                 logger.error(f"[miniapp] miniapp client err: {exc}")
             finally:
                 engine.miniapp_clients.discard(websocket)
+                if identity_task is not None:
+                    identity_task.cancel()
+                    await asyncio.gather(identity_task, return_exceptions=True)
                 engine._emit_hook_diagnostic({'event': 'miniapp-disconnected', 'level': 'info'})
-                if not engine.miniapp_clients:
+                if websocket is engine._target_socket:
+                    engine.handle_last_miniapp_socket_closed()
+                    # A CDP connection cannot retain execution context IDs across targets.
+                    await asyncio.gather(*(client.close() for client in tuple(engine.devtools_clients)),
+                                         return_exceptions=True)
+                    engine._target_socket = None
+                elif not engine.target_miniapp and not engine.miniapp_clients:
                     engine.handle_last_miniapp_socket_closed()
                 logger.info("[miniapp] miniapp client disconnected")
 
@@ -459,7 +508,7 @@ class DebugEngine:
         logger.info("[server] debug server waiting for miniapp to connect...")
         return server
 
-    def _process_miniapp_message(self, message: bytes) -> None:
+    def _process_miniapp_message(self, message: bytes, websocket=None) -> None:
         """解析小程序发来的 protobuf 消息并分发 CDP 响应。"""
         self.logger.main_debug(f"[miniapp] client received raw message (hex): {buffer_to_hex_string(message)}")
         unwrapped_data = None
@@ -477,6 +526,17 @@ class DebugEngine:
 
         if unwrapped_data.get("category") == "chromeDevtoolsResult":
             payload = unwrapped_data["data"].get("payload", "")
+            if self.target_miniapp and (self._target_socket is None or websocket is not self._target_socket):
+                probe = self._identity_probes.get(websocket)
+                if probe is not None:
+                    try:
+                        packet = json.loads(payload)
+                        result = packet.get('result', {}).get('result', {})
+                        if packet.get('id') == probe[0] and not probe[1].done():
+                            probe[1].set_result(miniapp_appid_from_location(result.get('value')))
+                    except (AttributeError, TypeError, ValueError):
+                        pass
+                return
             self.bus.emit_cdp_message(payload)
             self._handle_cdp_response(payload)
 
@@ -506,6 +566,9 @@ class DebugEngine:
 
         async def handler(websocket):
             """处理单个 DevTools websocket 客户端连接。"""
+            if engine.target_miniapp and not engine._routed_miniapps():
+                await websocket.close()
+                return
             engine.devtools_clients.add(websocket)
             engine._notify_status("devtools", True)
             logger.info("[cdp] CDP client connected")

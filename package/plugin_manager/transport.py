@@ -6,12 +6,12 @@ import contextlib
 import hashlib
 import json
 import logging
-import re
 import uuid
 from pathlib import Path
 
 from package.mcp_control.cdp_client import LocalCdpClient
 from package.daily_tasks.scheduler import ExecutionUncertain, RetryableTaskError, TaskDeferredError
+from package.devtools.constants import MINIAPP_LOCATION_PROBE as LOCATION_PROBE, miniapp_appid_from_location
 from package.js_injection.runtime_toggle import (
     disable_runtime_js_file,
     enable_runtime_js_file,
@@ -20,7 +20,6 @@ from package.js_injection.runtime_toggle import (
 
 LOG = logging.getLogger('plugin_manager.actions')
 TARGET_APPID = 'wx6d5e82c174635a48'
-LOCATION_PROBE = 'String(globalThis.location && globalThis.location.href || "")'
 GAME_PROBE = '''(() => {
 const game=typeof UIManager!=='undefined' && typeof ROLE!=='undefined' && typeof System!=='undefined';
 const ui=globalThis.UIManager && UIManager.ins,cfg=globalThis.CommonUICfgId;
@@ -233,9 +232,7 @@ class PluginTransport:
         return root.get('result', {}).get('value')
 
     async def _appid(self):
-        href = await self._evaluate(LOCATION_PROBE)
-        match = re.fullmatch(r'https://servicewechat\.com/(wx[0-9a-f]{16})/[^/?#]+/page-frame\.html(?:[?#].*)?', str(href))
-        return match[1] if match else ''
+        return miniapp_appid_from_location(await self._evaluate(LOCATION_PROBE))
 
     async def probe(self):
         async with self._lock:

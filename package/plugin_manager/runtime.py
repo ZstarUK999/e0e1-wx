@@ -54,6 +54,8 @@ class PluginRuntime(QObject):
                     widget.setEnabled(False)
         self.window.TARGET_APPID = self.target_appid
         self.record = {'id': 1, 'name': '遗弃之地插件管理器'}
+        if self.platform_name == '微信':
+            self.record['_target_miniapp'] = self.target_appid
         if self.platform_name == '应用宝':
             self.record.update(_channel='androws', _miniapp_debug_port=9422,
                                _devtools_cdp_port=63000, name='遗弃之地插件管理器·应用宝')
