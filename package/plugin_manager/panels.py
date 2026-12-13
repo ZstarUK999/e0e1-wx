@@ -528,10 +528,16 @@ class BloodmoonPanel(QWidget):
     mark_requested = Signal(bool)
     diagnose_requested = Signal()
     reset_requested = Signal()
+    rebuild_requested = Signal(object)
+
+    SUB_SWITCHES = (('speed_up', '启用自动赶路'), ('attack', '启用自动挑战'),
+                    ('stealth_mark', '启用隐匿标注与状态检查'),
+                    ('voice_assist', '启用语音辅助（水旗潜行且战力高于我方最高驻守者；声音与测试在“语音配置”）'))
 
     def __init__(self, store: PluginConfigStore):
         super().__init__()
         self.store = store
+        self._recording_status = None
         # 这一页分组多，直接铺会被压扁：整页放进滚动区，各分组按内容取高度。
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -544,6 +550,13 @@ class BloodmoonPanel(QWidget):
         heading = QLabel("血月战场")
         heading.setObjectName("panelTitle")
         layout.addWidget(heading)
+        # 顶部状态条：总开关、就绪、正在运行的子功能、录制状态，一眼看全。
+        self.master_status = QLabel()
+        self.master_status.setObjectName("bloodmoonStatusBar")
+        self.master_status.setWordWrap(True)
+        self.master_status.setStyleSheet("QLabel#bloodmoonStatusBar{padding:6px 10px;border-radius:6px;"
+                                         "background:rgba(127,127,127,0.12);}")
+        layout.addWidget(self.master_status)
         note = QLabel("战旗探测读取已同步的旗帜数据；自动赶路、自动挑战直接调用游戏接口，"
                       "赶路间隔可调，剩余8～10秒最多再尝试一次，低于8秒停止。\n"
                       "显示已同步的隐匿玩家头像和行军路线；自动挑战仍按节点驻留资格选敌。")
@@ -557,9 +570,15 @@ class BloodmoonPanel(QWidget):
                                  "战旗探测需点击“开始探测”；诊断和复位不受总开关控制。")
         self.master_note.setWordWrap(True)
         layout.addWidget(self.master_note)
-        self.master_status = QLabel()
-        self.master_status.setWordWrap(True)
-        layout.addWidget(self.master_status)
+        self.sub_switches = {}
+        for key, title in self.SUB_SWITCHES:
+            box = QCheckBox(title)
+            box.setObjectName('bloodmoon.' + key + '.enabled')
+            box.toggled.connect(lambda on, key=key: self._patch({key: {'enabled': on}}))
+            self.sub_switches[key] = box
+
+        self.record_box = self._build_record_box()
+        layout.addWidget(self.record_box)
 
         self.probe_box = QGroupBox("入场战旗探测（按阴司分组，战力降序）")
         probe_layout = QVBoxLayout(self.probe_box)
@@ -582,8 +601,6 @@ class BloodmoonPanel(QWidget):
         self.probe_top.setObjectName("bloodmoon.flag_probe.top_members")
         probe_form.addRow("每个阴司默认显示", self.probe_top)
         probe_layout.addLayout(probe_form)
-        self.probe_save = QPushButton("保存探测设置")
-        probe_layout.addWidget(self.probe_save)
         self.probe_subject = QLabel("未开始探测")
         self.probe_subject.setWordWrap(True)
         probe_layout.addWidget(self.probe_subject)
@@ -597,6 +614,7 @@ class BloodmoonPanel(QWidget):
 
         self.speed_box = QGroupBox("自动赶路（直接请求）")
         speed_layout = QVBoxLayout(self.speed_box)
+        speed_layout.addWidget(self.sub_switches['speed_up'])
         speed_form = QFormLayout()
         self.speed_times = QSpinBox()
         self.speed_times.setRange(0, 99)
@@ -613,8 +631,6 @@ class BloodmoonPanel(QWidget):
         self.speed_interval.setToolTip("0：读取游戏 MarchSpeedUpCD；正数：使用自定义秒数，支持三位小数（例如0.25秒）。8～10秒窗口内最多尝试一次，仍遵守请求间隔；低于8秒不发送。")
         speed_form.addRow("赶路请求间隔（0跟随游戏）", self.speed_interval)
         speed_layout.addLayout(speed_form)
-        self.speed_save = QPushButton("保存加速设置")
-        speed_layout.addWidget(self.speed_save)
         self.speed_status = QLabel("未启用")
         self.speed_status.setWordWrap(True)
         speed_layout.addWidget(self.speed_status)
@@ -622,6 +638,7 @@ class BloodmoonPanel(QWidget):
 
         self.attack_box = QGroupBox("自动攻击（当前节点扫描、直接请求）")
         attack_layout = QVBoxLayout(self.attack_box)
+        attack_layout.addWidget(self.sub_switches['attack'])
         attack_form = QFormLayout()
         self.attack_limit = QDoubleSpinBox()
         self.attack_limit.setDecimals(4)
@@ -669,8 +686,6 @@ class BloodmoonPanel(QWidget):
         attack_hint.setWordWrap(True)
         attack_layout.addWidget(attack_hint)
         attack_layout.addLayout(attack_form)
-        self.attack_save = QPushButton("保存攻击设置")
-        attack_layout.addWidget(self.attack_save)
         self.attack_status = QLabel("未启用")
         self.attack_status.setWordWrap(True)
         attack_layout.addWidget(self.attack_status)
@@ -678,11 +693,17 @@ class BloodmoonPanel(QWidget):
 
         self.mark_box = QGroupBox("隐匿玩家头像与行军路线")
         mark_layout = QVBoxLayout(self.mark_box)
+        mark_layout.addWidget(self.sub_switches['stealth_mark'])
         mark_note = QLabel("使用已同步的行军数据，显示隐匿玩家的队列头像、行军动画和路线。"
                            "关闭血月功能后恢复游戏原来的显示规则；尚在行军的目标不会因此变为可挑战目标。")
         mark_note.setWordWrap(True)
         mark_layout.addWidget(mark_note)
         layout.addWidget(self.mark_box)
+
+        self.voice_box = QGroupBox("语音辅助")
+        voice_layout = QVBoxLayout(self.voice_box)
+        voice_layout.addWidget(self.sub_switches['voice_assist'])
+        layout.addWidget(self.voice_box)
 
         bottom = QHBoxLayout()
         self.diagnose_button = QPushButton("诊断当前战场数据")
@@ -704,11 +725,125 @@ class BloodmoonPanel(QWidget):
         self.probe_stop.clicked.connect(lambda: self.probe_requested.emit(False))
         self.diagnose_button.clicked.connect(self.diagnose_requested.emit)
         self.reset_button.clicked.connect(self.reset_requested.emit)
-        for button, patch in ((self.probe_save, self._probe_patch), (self.speed_save, self._speed_patch),
-                              (self.attack_save, self._attack_patch)):
-            button.clicked.connect(lambda _checked=False, fn=patch: self._save(fn))
+        # 参数即改即存：数值框只在回车、方向键或失焦时提交，避免输入中途的半截数字被保存。
+        for widget, patch in ((self.probe_refresh, self._probe_patch), (self.probe_top, self._probe_patch),
+                              (self.speed_times, self._speed_patch), (self.speed_interval, self._speed_patch),
+                              (self.attack_limit, self._attack_patch), (self.attack_lead, self._attack_patch),
+                              (self.attack_interval, self._attack_patch)):
+            widget.setKeyboardTracking(False)
+            widget.valueChanged.connect(lambda _value, fn=patch: self._save(fn))
         store.changed.connect(self.sync)
         self.sync(store.snapshot())
+        self.refresh_recordings()
+
+    def _build_record_box(self) -> QGroupBox:
+        box = QGroupBox("录制本场血月（只读，战后生成回放网页）")
+        layout = QVBoxLayout(box)
+        self.record_enabled = QCheckBox("进入血月战场时自动录制整场")
+        self.record_enabled.setObjectName("bloodmoon.recording.enabled")
+        self.record_enabled.setToolTip("原样保存游戏收到的战场数据（开场整帧、每个差量包、定时关键帧和地图几何），"
+                                       "离开战场后在 logs/season_recordings/ 生成回放网页。不受血月总开关控制，不发任何请求。")
+        layout.addWidget(self.record_enabled)
+        self.record_status = QLabel("未开启录制")
+        self.record_status.setWordWrap(True)
+        layout.addWidget(self.record_status)
+        self.record_list = QTreeWidget()
+        self.record_list.setHeaderLabels(["录制场次", "时长", "保存时间"])
+        self.record_list.setRootIsDecorated(False)
+        self.record_list.setMinimumHeight(110)
+        self.record_list.setMaximumHeight(220)
+        self.record_list.setColumnWidth(0, 360)
+        layout.addWidget(self.record_list)
+        row = QHBoxLayout()
+        self.record_open = QPushButton("打开回放")
+        self.record_rebuild = QPushButton("重新生成回放")
+        self.record_folder = QPushButton("打开录制文件夹")
+        self.record_refresh = QPushButton("刷新")
+        for button in (self.record_open, self.record_rebuild, self.record_folder, self.record_refresh):
+            row.addWidget(button)
+        layout.addLayout(row)
+        self.record_enabled.toggled.connect(lambda on: self._patch({'recording': {'enabled': on}}))
+        self.record_list.itemDoubleClicked.connect(lambda *_: self._open_recording())
+        self.record_list.currentItemChanged.connect(lambda *_: self._recording_selected())
+        self.record_open.clicked.connect(self._open_recording)
+        self.record_rebuild.clicked.connect(self._rebuild_recording)
+        self.record_folder.clicked.connect(self._open_record_folder)
+        self.record_refresh.clicked.connect(self.refresh_recordings)
+        return box
+
+    def _selected_recording(self):
+        item = self.record_list.currentItem()
+        return item.data(0, Qt.ItemDataRole.UserRole) if item is not None else None
+
+    def _recording_selected(self):
+        row = self._selected_recording()
+        self.record_open.setEnabled(bool(row and row['done']))
+        self.record_rebuild.setEnabled(bool(row))
+
+    def refresh_recordings(self):
+        from .season_recording import list_recordings
+        current = self._selected_recording()
+        self.record_list.clear()
+        for row in list_recordings():
+            duration = row.get('duration')
+            span = f"{int(duration // 60)}分{int(duration % 60)}秒" if duration else ''
+            title = row['title'] if row['done'] else f"{row['title']}（未生成回放）"
+            item = QTreeWidgetItem([title, span, row['saved']])
+            item.setData(0, Qt.ItemDataRole.UserRole, row)
+            item.setToolTip(0, str(row['folder']))
+            self.record_list.addTopLevelItem(item)
+            if current and row['folder'] == current['folder']:
+                self.record_list.setCurrentItem(item)
+        self._recording_selected()
+
+    def _open_path(self, path) -> None:
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
+        path = Path(path)
+        if not path.exists():
+            self.message.setText(f"文件不存在：{path}")
+            return
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(path.resolve())))
+
+    def _open_recording(self):
+        row = self._selected_recording()
+        if row and row['done']:
+            self._open_path(row['html'])
+
+    def _rebuild_recording(self):
+        row = self._selected_recording()
+        if row:
+            self.set_recording_message(f"正在生成回放：{row['folder']}")
+            self.rebuild_requested.emit(row['folder'])
+
+    def _open_record_folder(self):
+        from .season_recording import RECORD_DIR
+        row = self._selected_recording()
+        folder = row['folder'] if row else RECORD_DIR
+        Path(folder).mkdir(parents=True, exist_ok=True)
+        self._open_path(folder)
+
+    def set_recording_message(self, text: str) -> None:
+        self.record_status.setText(text)
+
+    def set_recording_status(self, status: dict) -> None:
+        self._recording_status = status if isinstance(status, dict) else None
+        if not self._recording_status:
+            return
+        session = status.get('session') or {}
+        if status.get('recording'):
+            text = (f"录制中：战场 {session.get('warId') or '?'}，地图几何{'已取到' if session.get('geometry') else '等待加载'}；"
+                    f"游戏内待取 {status.get('buffered', 0)} 条")
+        elif status.get('enabled'):
+            text = "录制已开启：等待进入血月战场"
+        else:
+            text = "未开启录制"
+        if status.get('dropped'):
+            text += f"；缓冲满丢弃 {status['dropped']} 条（已补关键帧）"
+        if status.get('lastError'):
+            text += f"；最近异常：{(status['lastError'] or {}).get('where')}"
+        self.record_status.setText(text)
+        self._update_status_bar()
 
     def _patch(self, patch: dict) -> None:
         try:
@@ -746,14 +881,7 @@ class BloodmoonPanel(QWidget):
 
     def sync(self, state):
         bloodmoon = state.get("bloodmoon") or {}
-        if not hasattr(self, 'sub_switches'):
-            self.sub_switches = {}
-            for key, title in (('speed_up', '自动加速'), ('attack', '自动挑战'), ('stealth_mark', '隐匿标注与状态检查'), ('voice_assist', '开启语音辅助（水旗潜行且战力高于我方最高驻守者；声音与测试在“语音配置”）')):
-                box = QCheckBox(title)
-                box.setObjectName('bloodmoon.' + key + '.enabled')
-                self.layout().insertWidget(2, box)
-                box.toggled.connect(lambda on, key=key: self._patch({key: {'enabled': on}}))
-                self.sub_switches[key] = box
+        set_checked(self.record_enabled, bool((bloodmoon.get('recording') or {}).get('enabled')))
         for key, box in self.sub_switches.items():
             set_checked(box, bool((bloodmoon.get(key) or {}).get('enabled')))
         probe = bloodmoon.get("flag_probe") or {}
@@ -770,33 +898,57 @@ class BloodmoonPanel(QWidget):
         set_checked(self.enabled, bool(bloodmoon.get("enabled")))
         interval = float(speed.get("interval_seconds", 0))
         if self.speed_interval.value() != interval:
+            blocker = QSignalBlocker(self.speed_interval)
             self.speed_interval.setValue(interval)
+            del blocker
         limit_wan = attack.get('power_limit', 0) / 10000
         if self.attack_limit.value() != limit_wan:
+            blocker = QSignalBlocker(self.attack_limit)
             self.attack_limit.setValue(limit_wan)
+            del blocker
         for widget, value in ((self.probe_refresh, probe.get("refresh_seconds", 5)),
                               (self.probe_top, probe.get("top_members", 3)),
                               (self.speed_times, speed.get("max_times", 15)),
                               (self.attack_lead, attack.get("lead_ms", 200)),
                               (self.attack_interval, attack.get("interval_ms", 200))):
             if widget.value() != value:
+                blocker = QSignalBlocker(widget)
                 widget.setValue(int(value))
+                del blocker
         self.set_ready(getattr(self, '_ready', False))
 
     def set_ready(self, ready: bool) -> None:
         """游戏与插件未就绪时，除总开关外一律禁用。"""
-        for widget in (self.probe_start, self.probe_save, self.diagnose_button, self.reset_button,
-                       self.speed_save, self.attack_save):
+        for widget in (self.probe_start, self.diagnose_button, self.reset_button):
             widget.setEnabled(bool(ready))
         self._ready = bool(ready)
         master = bool((self.store.snapshot().get('bloodmoon') or {}).get('enabled'))
         active = bool(ready) and master
         self.probe_start.setEnabled(active and not getattr(self, '_probe_running', False))
         self.probe_stop.setEnabled(bool(ready) and getattr(self, '_probe_running', False))
-        self.master_status.setText('总开关已关闭：全部血月功能暂停' if not master else
-                                   ('总开关已开启：按各子功能开关运行' if ready else '总开关已开启：等待游戏与插件就绪'))
         if not ready:
             self.probe_stop.setEnabled(False)
+        self._update_status_bar()
+
+    def _update_status_bar(self) -> None:
+        bloodmoon = self.store.snapshot().get('bloodmoon') or {}
+        master, ready = bool(bloodmoon.get('enabled')), getattr(self, '_ready', False)
+        names = {'speed_up': '赶路', 'attack': '挑战', 'stealth_mark': '隐匿标注', 'voice_assist': '语音'}
+        running = [names[key] for key, _title in self.SUB_SWITCHES if (bloodmoon.get(key) or {}).get('enabled')]
+        if getattr(self, '_probe_running', False):
+            running.insert(0, '战旗探测')
+        if not master:
+            text = '总开关已关闭：全部血月功能暂停'
+        elif not ready:
+            text = '总开关已开启：等待游戏与插件就绪'
+        else:
+            text = '总开关已开启：按各子功能开关运行' + ('（' + '、'.join(running) + '）' if running else '（未开启任何子功能）')
+        status = self._recording_status or {}
+        if status.get('recording'):
+            text += ' · 正在录制'
+        elif (bloodmoon.get('recording') or {}).get('enabled'):
+            text += ' · 录制待命'
+        self.master_status.setText(text)
 
     def set_probe_running(self, running: bool) -> None:
         self._probe_running = bool(running)

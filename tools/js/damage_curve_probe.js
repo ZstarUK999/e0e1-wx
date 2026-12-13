@@ -25,7 +25,7 @@
 //     g = PVPInitVariable^floor(t) × PVPBaseBonus      ← 时间权重，指数放大
 //     selfScore += g*p,  otherScore += g*f              （2040、46556-46565）
 //   胜负：任一方分数 > 2×PVPInitScore（2044、46562）或 PVPLimitTime 到时比分高者胜
-//   覆盖 battleType：mine(8) / battlefieldDuel(16) / arena(19) / season(20) / goodFriend(26)
+//   覆盖 battleType：mine(8) / battlefieldDuel(16) / arena(19) / season(20) / goodFriend(26) / crossArena(28)
 //
 // ── 跳过战斗 ──
 //   好友切磋(26) 的跳过是本地快进：一次同步调用里把整场跑完（46623），
@@ -67,12 +67,12 @@ var E0E1_PATH_NAMES = { 1: "主觉醒", 2: "主阶", 3: "分阶", 4: "副觉醒"
 // 天书类技能在同一本天书里的角色
 var E0E1_BOOK_KINDS = { 4: "主技能", 13: "召唤物", 17: "施法" };
 // battleType → PVPType（game.js:10437 + 30197）
-var E0E1_PVP_TYPE = { 8: 1, 16: 2, 19: 3, 20: 5, 26: 6 };
+var E0E1_PVP_TYPE = { 8: 1, 16: 2, 19: 3, 20: 5, 26: 6, 28: 3 };  // 28 跨服斗法与斗法共用 PVPType=3（抖音 0.1.82 起）
 var E0E1_BATTLE_STATS_BOSS = "BossDamage";
 // battleType 中文名（EBattleType，game.js:37128）
 var E0E1_BATTLE_TYPE_NAMES = {
   8: "阴墟", 13: "酆都战场", 16: "酆都战场决斗", 19: "竞技场／斗法", 20: "血月战场",
-  24: "帧同步对决", 25: "帧同步对决(peer)", 26: "好友切磋"
+  24: "帧同步对决", 25: "帧同步对决(peer)", 26: "好友切磋", 28: "跨服斗法"
 };
 // 只有好友切磋的「跳过」是本地快进（模拟跑完整场），其它 PVP 走服务端结算会丢数据
 var E0E1_SKIP_SAFE_TYPES = { 26: true };
@@ -605,7 +605,8 @@ var E0E1_EXTRA_ATTRS = [
  [103,'暴击抵抗'],[108,'对精英增伤'],[109,'对首领增伤'],[110,'对空增伤'],[111,'对地增伤'],
  [112,'灼烧增伤'],[113,'挑战增伤（目标生命>80%）'],[114,'审判增伤（目标生命<20%）'],
  [119,'天书减伤'],[120,'符咒减伤'],[125,'主线增伤'],[126,'主线减伤'],[127,'首领/精英通用增伤'],
- [128,'首领/精英通用减伤'],[129,'PVP最终增伤'],[130,'法术爆伤抵抗'],[132,'法术暴击抵抗'],[134,'法器减伤'],
+ [128,'首领/精英通用减伤'],[129,'PVP最终增伤'],
+ [135,'对被控目标增伤'],[136,'被控目标减伤'],[137,'法器PVP最终增伤'],[138,'法器PVP增伤'],[139,'法器PVP减伤'],[130,'法术爆伤抵抗'],[132,'法术暴击抵抗'],[134,'法器减伤'],
  [233,'紫天书增伤'],[234,'紫天书减伤'],[235,'橙天书增伤'],[236,'橙天书减伤'],[237,'红天书增伤'],[238,'红天书减伤'],
  [601,'鬼仆暴击率'],[602,'鬼仆爆伤'],[705,'灼烧符咒系数加成'],[706,'爆发符咒系数加成'],
  [1002,'护盾转增伤比例'],[1003,'被控减伤'],[1004,'齐射弹射转伤'],
@@ -782,7 +783,14 @@ function e0e1ReadAttrContext(world) {
   try {
     var hero=world.getFightHero && world.getFightHero();
     var mi=world.options && world.options.mineInfo, metrics=mi && mi.pvpMetrics;
-    if(metrics) out.opponentPvpRed=Number((mi.isSelf ? metrics.otherPvpDmgRed : metrics.selfPvpDmgRed)||0)/10000;
+    if(metrics) {
+      out.opponentPvpRed=Number((mi.isSelf ? metrics.otherPvpDmgRed : metrics.selfPvpDmgRed)||0)/10000;
+      // 抖音 0.1.82 起：法器/法器宝石技能额外抵扣对方法器PVP减伤，最终减伤在PVP里也改读对局指标。
+      if(metrics.selfArtifactPvpDmgRed!==undefined || metrics.otherArtifactPvpDmgRed!==undefined)
+        out.opponentArtifactPvpRed=Number((mi.isSelf ? metrics.otherArtifactPvpDmgRed : metrics.selfArtifactPvpDmgRed)||0)/10000;
+      if(metrics.selfFinalDmgRed!==undefined || metrics.otherFinalDmgRed!==undefined)
+        out.opponentFinalRed=Number((mi.isSelf ? metrics.otherFinalDmgRed : metrics.selfFinalDmgRed)||0)/10000;
+    }
     var hp=e0e1AttrNumber(hero && hero.compLife && hero.compLife.max);
     var shield=e0e1AttrNumber(hero && hero.compArmor && hero.compArmor.current);
     if(hp>0) out.shieldRatio=Math.max(0,shield || 0)/hp;
@@ -1189,8 +1197,9 @@ function e0e1AttrZone(key) {
   if([113,114].indexOf(key)>=0) return '类型增伤区 / 高低血量';
   if([115,116,119,120,131,133,134].indexOf(key)>=0 || key>=225 && key<=238) return '类型增伤区 / 天书、符咒及技能';
   if([708,709].indexOf(key)>=0) return '类型增伤区 / 普攻';
-  if([117,118].indexOf(key)>=0) return 'PVP增伤区（对局指标优先）';
-  if([123,124,129].indexOf(key)>=0) return '最终增伤区';
+  if([117,118,138,139].indexOf(key)>=0) return 'PVP增伤区（对局指标优先）';
+  if([135,136].indexOf(key)>=0) return '普通增伤区 / 被控目标（触发时）';
+  if([123,124,129,137].indexOf(key)>=0) return '最终增伤区';
   if([101,102,103,106,107,130,132,601,602].indexOf(key)>=0 || key>=217 && key<=224) return '暴击区（触发时）';
   if([705,706].indexOf(key)>=0) return '技能系数区';
   if([200103,200104].indexOf(key)>=0) return '赛季最终增伤区';
@@ -1264,7 +1273,17 @@ function e0e1FactorParts(ctx,inputs,factors,context) {
   if(isPvp && metrics && context && context.opponentPvpRed!==undefined) {
     (parts.pvp || (parts.pvp=[])).push({side:'opponent',key:118,label:'对面PVP减伤',value:-context.opponentPvpRed});
   } else if(isPvp) add('pvp','target',118);
-  add('final','self',123);if(isPvp) add('final','self',129);add('final','target',124);
+  var artifactPvp=isPvp && [15,16].indexOf(sft)>=0;
+  if(artifactPvp){
+    add('pvp','self',138);
+    if(metrics && context && context.opponentArtifactPvpRed!==undefined)
+      (parts.pvp || (parts.pvp=[])).push({side:'opponent',key:139,label:'对面法器PVP减伤',value:-context.opponentArtifactPvpRed});
+    else add('pvp','target',139);
+  }
+  add('final','self',123);if(isPvp) add('final','self',129);if(artifactPvp) add('final','self',137);
+  if(isPvp && metrics && context && context.opponentFinalRed!==undefined)
+    (parts.final || (parts.final=[])).push({side:'opponent',key:124,label:'对面最终减伤',value:-context.opponentFinalRed});
+  else add('final','target',124);
   if(ctx.isCrit) add('crit','self',102);
   if(ctx.isSkillCrit) {
     if(book && book.type===4) add('skillCrit','self',602);
@@ -1289,7 +1308,7 @@ function e0e1ReadSettlement(ctx){
   return {inputDamage:e0e1AttrNumber(ctx.damage),hpBefore:e0e1AttrNumber(life && life.current),hpMax:e0e1AttrNumber(life && life.max),
     shieldBefore:e0e1AttrNumber(target && target.compArmor && target.compArmor.current),
     parry:attrs && attrs.get ? e0e1AttrNumber(attrs.get(410)) : null,immunity:attrs && attrs.get ? e0e1AttrNumber(attrs.get(1006)) : null,
-    hpHold:hold ? e0e1AttrNumber(hold.minPercent) : null,capMax:cap ? e0e1AttrNumber(cap.maxDamageSecond) : null,
+    hpHold:hold ? (hold.minRate!==undefined ? e0e1AttrNumber(hold.minRate)/(Number(hold.constructor && hold.constructor.RATE_SCALE)||10000) : e0e1AttrNumber(hold.minPercent)) : null,capMax:cap ? e0e1AttrNumber(cap.maxDamageSecond) : null,
     capUsed:cap ? e0e1AttrNumber(cap.curSecondDamage) : null,blockShield:!!component('CompBlockBlockShield'),
     ignoreArmor:!!ctx.ignoreArmor,reallyDamage:!!ctx.reallyDamage};
 }

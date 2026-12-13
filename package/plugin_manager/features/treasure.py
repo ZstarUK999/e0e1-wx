@@ -28,6 +28,9 @@ class TreasureFeature:
 
     async def handle(self, op: str, args: dict) -> None:
         try:
+            if op == 'overlay':
+                on = bool(args.get('on'))
+                self.panel.store.set_treasure({'enabled': True, 'overlay': True} if on else {'overlay': False})
             await self._ensure_injected()
             if op == 'dump':
                 dump = await self.transport.treasure_dump()
@@ -39,16 +42,34 @@ class TreasureFeature:
                 self.panel.set_map(text, subject)
                 LOG.info('摸金地图已导出：%s', subject)
             elif op == 'overlay':
-                message = await self.transport.treasure_overlay(bool(args.get('on')))
-                self._overlay = bool(args.get('on'))
+                message = await self._set_overlay(on)
                 LOG.info('摸金地图标注：%s', message)
                 self.panel.set_message(str(message))
             else:
                 message = await self.transport.treasure_status()
-                self.panel.set_message(str(message))
+                self.panel.set_message(self.format_overlay_status(message))
         except Exception as exc:
             LOG.error('摸金操作失败：%s', exc)
             self.panel.set_message(f'摸金操作失败：{exc}')
+
+    async def _set_overlay(self, on: bool):
+        message = await self.transport.treasure_overlay(on)
+        if on and message in (None, '未找到 gameContext', '摸金脚本尚未注入'):
+            raise RuntimeError(message or '游戏未确认开启摸金标注')
+        self._overlay = on
+        return message
+
+    @staticmethod
+    def format_overlay_status(status) -> str:
+        if not isinstance(status, dict):
+            return str(status) if status else '摸金标注尚未启动'
+        if not status.get('running'):
+            return '摸金标注已关闭'
+        if not status.get('mapOpen'):
+            return '摸金标注已开启，等待进入摸金地图'
+        if not status.get('cells'):
+            return '已进入摸金地图，等待游戏加载格子'
+        return f"已标注 {status.get('labels', 0)} 格，共识别 {status['cells']} 格"
 
     async def _ensure_injected(self) -> None:
         if self._injected:
@@ -106,8 +127,7 @@ class TreasureFeature:
         try:
             await self._ensure_injected()
             if self._overlay is None or bool(treasure.get('overlay')) != self._overlay:
-                message = await self.transport.treasure_overlay(bool(treasure.get('overlay')))
-                self._overlay = bool(treasure.get('overlay'))
+                message = await self._set_overlay(bool(treasure.get('overlay')))
                 LOG.info('摸金地图标注：%s', message)
             if treasure.get('auto_dump') and time.monotonic() >= self._next_dump:
                 self._next_dump = time.monotonic() + treasure.get('refresh_seconds', 30)
@@ -120,3 +140,4 @@ class TreasureFeature:
                         LOG.info('摸金地图更新：%s', subject)
         except Exception as exc:
             LOG.error('摸金地图检查失败：%s', exc)
+            self.panel.set_message(f'摸金地图检查失败：{exc}')

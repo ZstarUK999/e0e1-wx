@@ -106,7 +106,9 @@ def default_config() -> dict:
                           "attack": {"enabled": False, "power_ratio": 100, "power_limit": 0,
                                      "max_battles": 0, "wait_seconds": 0, "lowest_power_first": False,
                                      "lead_ms": 200, "dynamic_lead": False, "interval_ms": 200, "mode": "event"},
-                          "stealth_mark": {"enabled": False}, "voice_assist": {"enabled": False}}}
+                          "stealth_mark": {"enabled": False}, "voice_assist": {"enabled": False},
+                          # 整场录制只读游戏收到的数据，独立于血月总开关。
+                          "recording": {"enabled": False}}}
 
 
 def _unique(pairs):
@@ -307,7 +309,7 @@ def _validate_bloodmoon(raw) -> dict:
     if raw is None:
         raw = {}
     if not isinstance(raw, dict) or set(raw) - set(default):
-        raise ValueError("bloodmoon配置只接受 enabled/flag_probe/speed_up/attack/stealth_mark/voice_assist")
+        raise ValueError("bloodmoon配置只接受 enabled/flag_probe/speed_up/attack/stealth_mark/voice_assist/recording")
     merged = copy.deepcopy(default)
     for key, value in copy.deepcopy(raw).items():
         if isinstance(value, dict) and isinstance(merged.get(key), dict):
@@ -316,6 +318,9 @@ def _validate_bloodmoon(raw) -> dict:
             merged[key] = value
     if type(merged["enabled"]) is not bool:
         raise ValueError("bloodmoon.enabled 必须是布尔开关")
+    recording = merged["recording"]
+    if not isinstance(recording, dict) or set(recording) != {"enabled"} or type(recording["enabled"]) is not bool:
+        raise ValueError("bloodmoon.recording 只接受布尔开关 enabled")
     probe = merged["flag_probe"]
     if not isinstance(probe, dict) or set(probe) - {"refresh_seconds", "top_members"}:
         raise ValueError("bloodmoon.flag_probe 只接受 refresh_seconds/top_members")

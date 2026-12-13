@@ -111,6 +111,28 @@ def test_treasure_poll_injects_once_and_toggles_overlay(app, tmp_path):
     assert panel.text.toPlainText().startswith("第2层")
 
 
+def test_treasure_manual_toggle_and_status_survive_config_poll(app, tmp_path):
+    feature, _, panel, store = _feature(app, tmp_path, TreasureFeature, TreasurePanel)
+
+    async def status():
+        return {"running": True, "mapOpen": True, "cells": 7, "labels": 6}
+
+    async def run():
+        await feature.handle("overlay", {"on": True})
+        assert store.snapshot()["treasure"]["enabled"] and store.snapshot()["treasure"]["overlay"]
+        await feature.poll(store.snapshot())
+        assert feature.transport.calls == ["treasure_inject", ("overlay", False), ("overlay", True)]
+        feature.transport.treasure_status = status
+        await feature.handle("status", {})
+        assert panel.message.text() == "已标注 6 格，共识别 7 格"
+        await feature.handle("overlay", {"on": False})
+        await feature.poll(store.snapshot())
+        assert feature.transport.calls[-2:] == [("overlay", True), ("overlay", False)]
+        assert not store.snapshot()["treasure"]["overlay"]
+
+    asyncio.run(run())
+
+
 def test_damage_poll_stops_collection_when_disabled(app, tmp_path):
     feature, state, panel, _ = _feature(app, tmp_path, DamageFeature, DamagePanel)
 

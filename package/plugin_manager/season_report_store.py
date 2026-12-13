@@ -26,6 +26,15 @@ class SeasonReportStore:
             command='INSERT OR IGNORE' if only_missing else 'INSERT OR REPLACE'
             db.execute(command+' INTO reports(account,key,payload) VALUES(?,?,?)',(account,key,payload))
 
+    def load_war(self, account, war_id):
+        """只读一个账号一场战场的战报（键以 '<warId>:' 开头），不必解析整个库。"""
+        prefix=f'{war_id}:'
+        result={}
+        with self.connect() as db:
+            for key,payload in db.execute('SELECT key,payload FROM reports WHERE account=? AND substr(key,1,?)=?',(account,len(prefix),prefix)):
+                result[key]=json.loads(payload)
+        return result
+
     def load(self):
         result={}
         with self.connect() as db:

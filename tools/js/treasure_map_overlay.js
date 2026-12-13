@@ -45,6 +45,7 @@ var E0E1_TIMER = null;
 var E0E1_LABEL_NODES = {};
 var E0E1_NODE_CLASS = null;
 var E0E1_LABEL_CLASS = null;
+var E0E1_VISIBLE_CELLS = 0;
 
 // ── 跨上下文 ──
 
@@ -70,7 +71,13 @@ function e0e1ResolveGameWindow() {
 function e0e1FindMapUi() {
   var game = e0e1ResolveGameWindow();
   var ins = game && game.UIManager && game.UIManager.ins;
-  if (!ins || !ins.viewParams) return null;
+  if (!ins) return null;
+  var cfg = game.CommonUICfgId?.TreasureActionMapUI;
+  if (cfg && typeof ins.findOpen === 'function') {
+    var map = ins.findOpen(cfg);
+    if (map) return map;
+  }
+  if (!ins.viewParams) return null;
   for (var key in ins.viewParams) {
     var param = ins.viewParams[key];
     if (!param || !param.showing || !param.ui) continue;
@@ -140,7 +147,7 @@ function e0e1MakeLabel(cellNode, text, rgb) {
   try {
     label.horizontalAlign = 1;
     label.verticalAlign = 1;
-    label.overflow = 1;
+    label.overflow = 0;
     label.enableWrapText = false;
   } catch (error) {}
   try {
@@ -165,6 +172,7 @@ function e0e1ClearLabels() {
 }
 
 function e0e1Update() {
+  E0E1_VISIBLE_CELLS = 0;
   var game = e0e1ResolveGameWindow();
   if (!game) return;
 
@@ -174,7 +182,7 @@ function e0e1Update() {
     if (Object.keys(E0E1_LABEL_NODES).length) e0e1ClearLabels();
     return;
   }
-  if (!e0e1FindClasses(game)) return;
+  var canLabel = e0e1FindClasses(game);
 
   var alive = {};
   var children = root.children || [];
@@ -183,8 +191,9 @@ function e0e1Update() {
     if (!node) continue;
     var cell = e0e1CellOf(node);
     if (!cell) continue;
+    E0E1_VISIBLE_CELLS++;
     var style = E0E1_CELL_LABELS[cell.roomType];
-    if (!style) continue;
+    if (!style || !canLabel) continue;
 
     var key = String(node.uuid || node.name || i);
     alive[key] = true;
@@ -242,6 +251,8 @@ function e0e1Stop() {
 function e0e1Status() {
   return {
     running: !!E0E1_TIMER,
+    mapOpen: !!e0e1FindMapUi(),
+    cells: E0E1_TIMER ? E0E1_VISIBLE_CELLS : 0,
     labels: Object.keys(E0E1_LABEL_NODES).length,
     hasNodeClass: !!E0E1_NODE_CLASS,
     hasLabelClass: !!E0E1_LABEL_CLASS
@@ -271,6 +282,13 @@ async function e0e1Install() {
     game = e0e1ResolveGameWindow();
   }
   if (!game) return { ok: false, message: "未找到 gameContext，请确认游戏已加载" };
+  try {
+    var cc = await game.System.import('cc');
+    E0E1_NODE_CLASS = cc.Node;
+    E0E1_LABEL_CLASS = cc.Label;
+  } catch (error) {
+    // 老版本可从已经挂载的界面组件取得类。
+  }
   e0e1Expose("treasureMapOverlayOn", e0e1Start);
   e0e1Expose("treasureMapOverlayOff", e0e1Stop);
   e0e1Expose("treasureMapOverlayStatus", e0e1Status);

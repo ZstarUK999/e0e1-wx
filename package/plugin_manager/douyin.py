@@ -110,7 +110,7 @@ return {resident_id:id,capabilities:['lazy-v1']};
                 (scripts/name).read_text(encoding='utf-8-sig') + '\n})();' for name in names) + '\nreturn true;}'
         bundle = '{resident:function(id){\n'+resident+'\n},damageEnable:function(){return '+damage+'\n;},'+ \
                  'damageStop:function(){return '+stop+'\n;},perf:'+once(('runtime_perf_probe.js',))+',treasure:'+once(('treasure_map_dump.js',))+',treasureOverlay:'+once(('treasure_map_overlay.js',))+ \
-                 ',season:'+once(('season_bloodmoon.js',))+',dismissStartup:function(){\n'+manager.joinpath('startup_cleanup.js').read_text(encoding='utf-8-sig')+'\nreturn dismissStartupPage(g);}}'
+                 ',season:'+once(('season_bloodmoon.js',))+',seasonRecorder:'+once(('season_recorder.js',))+',dismissStartup:function(){\n'+manager.joinpath('startup_cleanup.js').read_text(encoding='utf-8-sig')+'\nreturn dismissStartupPage(g);}}'
         template = manager.joinpath('douyin_bridge.js').read_text(encoding='utf-8')
         legion_source=manager.joinpath('legion_runtime.js').read_text(encoding='utf-8-sig')
         bundle=bundle[:-1]+',legionRead:async function(id){\n'+legion_source+'\nreturn readLegionPerspective(g,id);},legionScan:async function(op,value){\n'+legion_source+'\nif(op==="player")return scanLegionPlayer(g,value);if(op==="players")return scanLegionPlayers(g,value);if(op==="search")return searchScanLegion(g,value);if(op==="player_details")return readLegionPlayerDetailsBatch(g,value);throw Error("未知阴司扫描操作");}}'
@@ -611,6 +611,10 @@ class DouyinTransport(PluginTransport):
     async def treasure_status(self): return await self._rpc('treasure-status')
     async def season_inject(self): return await self._rpc('season-inject',timeout_ms=20000)
     async def season_call(self,name,payload=None): return await self._rpc('season-call',{'name':name,'payload':payload or {}},timeout_ms=30000)
+    async def season_record(self, op, payload=None):
+        if op not in ('configure', 'status', 'pull', 'stop'):
+            raise ValueError('不支持的录制命令')
+        return await self._rpc('season-record', {'op': op, 'payload': payload or {}}, timeout_ms=30000)
 
     async def close(self):
         # Remove persistent damage registration and stop its current controller.

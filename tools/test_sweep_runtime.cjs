@@ -186,6 +186,32 @@ test('self season attributes use the ROLE hero attributes and do not mutate the 
   assert.equal(f.role.attribute,undefined);
 });
 
+test('player information shows public and local artifact sanshi without adding them to ordinary sanshi estimates',async()=>{
+  const f=fixture(),original=f.g.System.import;
+  f.cfg.Setting={id:'Setting'};
+  const configs=await original('chunks:///_virtual/configs.ts');
+  configs.DesireCfg={getById:id=>({name:'套件'+id,attr:new Map([[117,id===702?5000:1000]])})};
+  const preview={id:12000100,desirePlan:new Map([[65536,701]]),allDesirePlan:new Map(),
+    magicDesirePlan:new Map([[131072,702]]),allMagicDesirePlan:new Map([[2,new Map([[131072,703]])]])};
+  f.g.System.import=async name=>{
+    const module=await original(name);
+    return name.includes('define-index')?{...module,GameService:{getRolePreviewInfo:async()=>({code:0,getData:()=>({preview})})}}:module;
+  };
+  const remote=(await f.runtime.dispatch('player_information',{target_id:preview.id})).value;
+  assert.match(remote.text,/── 法器三尸 ──\n  \[当前\] 槽2#1 套件702/);
+  assert.match(remote.text,/\[方案2\] 槽2#1 套件703/);
+  assert.equal(remote.pvp_estimate.desire.best,35.2);
+
+  f.role.artifactDesire={planOnUsed:2,bag:new Map([[9001,{cfgId:704}],[9002,{cfgId:705}]]),
+    plan:new Map([[2,new Map([[131072,9001]])],[3,new Map([[131072,9002]])]])};
+  f.windows.set(f.cfg.Setting,{content:{isSelf:true,pageInfo:{isPersonal:true,node:{activeInHierarchy:true}}}});
+  const own=(await f.runtime.dispatch('player_information')).value;
+  assert.match(own.text,/── 法器三尸 ──\n  \[当前\] 槽2#1 套件704/);
+  assert.match(own.text,/\[方案2\]\[当前使用\] 槽2#1 套件704/);
+  assert.match(own.text,/\[方案3\] 槽2#1 套件705/);
+  assert.equal(f.role.allMagicDesirePlan,undefined);
+});
+
 test('player information reads the themed Setting content after the active player loads',async()=>{
   const f=fixture();f.cfg.Setting={id:'Setting'};
   const snapshot={id:12000100,name:'新资料页',seasonInitPower:17760000};
@@ -213,6 +239,28 @@ test('player information reads the themed Setting content after the active playe
   assert.match(own.text,/个人势力值=11040000/);
   assert.doesNotMatch(own.text,/下一位玩家/);
   assert.equal(f.requests.length,0);
+});
+
+test('empty alternate sanshi plans use the 35.2 percent PVP estimate without changing the current value',async()=>{
+  const f=fixture(),original=f.g.System.import;
+  const configs=await original('chunks:///_virtual/configs.ts');
+  configs.DesireCfg={getById:id=>({name:'三尸',attr:new Map([[117,id===1?1000:4000]])})};
+  const preview={id:12300123,desirePlan:new Map([[65536,1]]),allDesirePlan:new Map()};
+  f.g.System.import=async name=>{
+    const module=await original(name);
+    return name.includes('define-index')?{...module,GameService:{getRolePreviewInfo:async()=>({code:0,getData:()=>({preview})})}}:module;
+  };
+  const read=async()=>(await f.runtime.dispatch('player_information',{target_id:preview.id})).value;
+  let result=await read();
+  assert.equal(result.pvp_estimate.desire.current,10);
+  assert.equal(result.pvp_estimate.desire.best,35.2);
+  assert.equal(result.pvp_estimate.desire.best_id,'default');
+  assert.match(result.text,/最高 35\.2%（默认估算） − 当前 10% = \+25\.2%/);
+
+  preview.desirePlan=new Map([[65536,2]]);
+  result=await read();
+  assert.equal(result.pvp_estimate.desire.best,40);
+  assert.equal(result.pvp_estimate.desire.extra,0);
 });
 
 test('PVP inputs use raw permanent attributes, plan differences and complete Erlang gear',async()=>{

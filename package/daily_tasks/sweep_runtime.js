@@ -921,6 +921,15 @@ function createEnergyRuntime(g, timing) {
     return {up,down,total:up+down,missing};
   }
 
+  const DEFAULT_DESIRE_PVP = 35.2;
+
+  function bestDesirePvp(current, plans) {
+    if (!plans.length && current.total < DEFAULT_DESIRE_PVP) {
+      return {id:'default', title:'默认估算', total:DEFAULT_DESIRE_PVP};
+    }
+    return plans.reduce((best, plan) => plan.total > best.total ? plan : best, current);
+  }
+
   function pvpEstimateInput(snapshot) {
     const missing=[];
     const value=(map,key)=>Number(map && (typeof map.get==='function'?(map.get(key)??map.get(String(key))):map[key]))||0;
@@ -931,14 +940,14 @@ function createEnergyRuntime(g, timing) {
       return score;
     };
     const currentDesire=desireScore(snapshot.desirePlan);
-    let bestDesire=currentDesire,bestDesireId='当前';const desirePlans=[];
+    const desirePlans=[];
     eachMap(snapshot.allDesirePlan,30,(plan,id)=>{
       const score=desireScore(plan);
       let up=0,down=0;
       eachMap(plan,200,id=>{const row=rowOf('DesireCfg',id);if(row){up+=value(row.attr,117)/100;down+=value(row.attr,118)/100;}});
       desirePlans.push({id:String(id),up,down,total:score});
-      if(score>bestDesire){bestDesire=score;bestDesireId=String(id);}
     });
+    const bestDesire=bestDesirePvp({id:'当前',total:currentDesire},desirePlans);
     const magic=snapshot.magic,magicPlans=[];
     if(magic)eachMap(magic.plan,30,(plan,id)=>{
       const totals=magicPlanPvp(plan);
@@ -972,7 +981,7 @@ function createEnergyRuntime(g, timing) {
     if(!isMap(snapshot.attribute))missing.push('玩家属性未下发');
     else if((!snapshot.attribute.has(117)&&!snapshot.attribute.has('117'))||(!snapshot.attribute.has(118)&&!snapshot.attribute.has('118')))missing.push('PVP增伤或减免属性未下发');
     if(!isMap(snapshot.desirePlan))missing.push('当前三尸方案未下发');
-    if(!isMap(snapshot.allDesirePlan))missing.push('三尸其他方案未下发');
+    if(!desirePlans.length)missing.push('三尸其他方案未下发');
     if(!magic || !isMap(magic.plan) || !currentMagic)missing.push('当前法器方案未下发');
     if(!isMap(snapshot.equipment))missing.push('当前脸谱装备未下发');
     let erlangSnapshot=null;
@@ -981,7 +990,7 @@ function createEnergyRuntime(g, timing) {
       catch(e){missing.push('完整二郎历史快照无法序列化');}
     }
     return {player_id:String(snapshot.id||''),base_up:value(snapshot.attribute,117)/100,base_down:value(snapshot.attribute,118)/100,
-      desire:{current:currentDesire,best:bestDesire,best_id:bestDesireId,extra:Math.max(0,bestDesire-currentDesire),plans:desirePlans},
+      desire:{current:currentDesire,best:bestDesire.total,best_id:bestDesire.id,extra:Math.max(0,bestDesire.total-currentDesire),plans:desirePlans},
       magic:{current_id:magic && magic.onUsePlan,current_name:currentMagic && currentMagic.name,current:currentMagic && currentMagic.pvp,
         best:bestMagic && bestMagic.pvp,best_id:bestMagic && bestMagic.id,best_name:bestMagic && bestMagic.name,
         plans:magicPlans,extra:bestMagic && currentMagic?Math.max(0,bestMagic.pvp-currentMagic.pvp):0},
@@ -1066,12 +1075,12 @@ function createEnergyRuntime(g, timing) {
       combines.length ? ['天书组合：', ...combines.map(line => '  ' + line)] : []);
     if (bookLines.length) out.push('── 天书 ──\n  ' + bookLines.join('\n  '));
 
-    const desireTotals=[];
     const desire = (planMap, title) => {
       const lines = [];
       const grouped = {};
       let up = 0, down = 0;
       eachMap(planMap, 80, (id, key) => {
+        if (!(Number(id)>0)) return;
         const slot = Math.floor(Number(key) / 65536);
         const name = nameOf('DesireCfg', id) || ('三尸ID'+id+'（名称未识别）');
         const desc = descOf('DesireCfg', id);
@@ -1086,20 +1095,32 @@ function createEnergyRuntime(g, timing) {
         lines.push(title + ' 槽' + slot + '#' + (index + 1) + ' ' + text);
       }));
       const fmt=n=>String(Math.round(n*100)/100);
-      desireTotals.push({title,total:up+down});
       lines.push(title + ' 常驻属性汇总：PVP增伤 ' + fmt(up) + '%、PVP减伤 ' + fmt(down) + '%、PVP合计 '+fmt(up+down)+'%');
-      return lines;
+      return {title,total:up+down,lines};
     };
-    const desireLines = desire(snapshot.desirePlan, '[当前]');
     const signature=map=>isMap(map)?JSON.stringify(Array.from(map.entries()).map(([k,v])=>[String(k),String(v)]).sort((a,b)=>a[0].localeCompare(b[0]))):null;
-    eachMap(snapshot.allDesirePlan, 30, (planMap, planId) => {
-      const current=signature(planMap)===signature(snapshot.desirePlan);
-      desireLines.push(...desire(planMap, '[方案' + planId + ']'+(current?'[当前使用]':'')));
-    });
-    const currentDesireTotal=desireTotals[0] || {title:'[当前]',total:0};
-    const bestDesireTotal=desireTotals.reduce((best,p)=>p.total>best.total?p:best,currentDesireTotal);
+    const describePlans = (current, all) => {
+      const plans=[], active=signature(current);
+      eachMap(all, 30, (plan, id) => {
+        const selected=active!==null && signature(plan)===active;
+        plans.push(desire(plan, '[方案' + id + ']'+(selected?'[当前使用]':'')));
+      });
+      return plans;
+    };
+    const currentDesireTotal=desire(snapshot.desirePlan, '[当前]');
+    const desirePlans=describePlans(snapshot.desirePlan,snapshot.allDesirePlan);
+    const desireLines=currentDesireTotal.lines.concat(desirePlans.flatMap(plan=>plan.lines));
+    const bestDesireTotal=bestDesirePvp(currentDesireTotal,desirePlans);
     desireLines.push('三尸补差：最高 '+Math.round(bestDesireTotal.total*100)/100+'%（'+bestDesireTotal.title+'） − 当前 '+Math.round(currentDesireTotal.total*100)/100+'% = +'+Math.round(Math.max(0,bestDesireTotal.total-currentDesireTotal.total)*100)/100+'%');
     if (desireLines.length) out.push('── 三尸 ──\n  ' + desireLines.join('\n  '));
+
+    const currentArtifactDesire=snapshot.magicDesirePlan;
+    const artifactDesireLines=isMap(currentArtifactDesire) && currentArtifactDesire.size
+      ? desire(currentArtifactDesire,'[当前]').lines : ['当前装备未下发或为空'];
+    for (const plan of describePlans(currentArtifactDesire,snapshot.allMagicDesirePlan)) {
+      artifactDesireLines.push(...plan.lines);
+    }
+    out.push('── 法器三尸 ──\n  ' + artifactDesireLines.join('\n  '));
 
     const equipLines = [];
     const levelMap = snapshot.equipmentLevel;
@@ -1233,7 +1254,23 @@ function createEnergyRuntime(g, timing) {
     let snapshot = isSelf ? ((profile===screen && profile.info) || g.ROLE) : profile.info;
     if (!snapshot) return null;
     // ROLE 本人与 GDRoleSnap 的属性路径不同，仅本人页面可以读取 ROLE.hero。
-    if (isSelf) snapshot={...snapshot,attribute:snapshot.attribute || g.ROLE?.hero?.attribute?.attributes};
+    if (isSelf) {
+      snapshot={...snapshot,attribute:snapshot.attribute || g.ROLE?.hero?.attribute?.attributes};
+      const artifact=g.ROLE?.artifactDesire;
+      if (isMap(artifact?.plan) && isMap(artifact.bag)) {
+        const plans=new Map();
+        eachMap(artifact.plan, 30, (slots,planId) => {
+          const equipped=new Map();
+          eachMap(slots, 80, (instanceId,slot) => {
+            const id=artifact.bag.get(instanceId)?.cfgId;
+            if (Number(id)>0) equipped.set(slot,id);
+          });
+          plans.set(planId,equipped);
+        });
+        snapshot.magicDesirePlan=plans.get(artifact.planOnUsed) ?? plans.get(String(artifact.planOnUsed));
+        snapshot.allMagicDesirePlan=plans;
+      }
+    }
     let sections;
     try {
       sections = snapshotSections(snapshot, isSelf ? g.ROLE?.season?.initPower : snapshot.seasonInitPower);

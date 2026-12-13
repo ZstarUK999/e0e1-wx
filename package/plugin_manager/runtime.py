@@ -24,7 +24,7 @@ from .state import RuntimeState
 from .reconnect import WechatReconnect
 from .legion import LegionFeature
 from .auction import AuctionFeature
-from .transport import PluginTransport, TARGET_APPID, CdpConnectionPending
+from .transport import PluginTransport, TARGET_APPID, CdpConnectionPending, ContextDestroyed
 
 LOG = logging.getLogger('plugin_manager')
 
@@ -68,6 +68,9 @@ class PluginRuntime(QObject):
         self.damage = DamageFeature(self.transport, self.state, window.pages['damage'], window.store)
         self.desire = DesireFeature(self.transport, self.state, window.pages['desire'], window.store)
         self.season = SeasonFeature(self.transport, self.state, window.pages['bloodmoon'], window.store)
+        from .season_recording import SeasonRecordingFeature
+        self.season_recording = SeasonRecordingFeature(self.transport, self.state, window.pages['bloodmoon'])
+        window.pages['bloodmoon'].rebuild_requested.connect(self.season_recording.rebuild)
         from .voice_service import VoiceFeature
         self.voice = VoiceFeature(self.transport, self.state, window.pages['voice'], window.store, self.season)
         self.season.voice = self.voice
@@ -75,6 +78,8 @@ class PluginRuntime(QObject):
         self.season_insight = SeasonInsightFeature(self.transport,self.state,window.pages['season_insight'],self.damage,
             busy=lambda:self.automation.busy or self.desire.busy, activity=window.pages['season_activity'],
             activity_settlements=window.pages['legion'].bloodmoon)
+        self.season_recording.reports_path = window.store.path.with_name('season_reports.sqlite3')
+        self.season_recording.fetch_reports = self._fetch_war_reports
         from .flag_upgrade import FlagUpgradeFeature
         self.flag_upgrade = FlagUpgradeFeature(self.transport, self.state, window.pages['flag_upgrade'])
         self.legion=LegionFeature(self.transport,self.state,window.pages['legion'])
@@ -170,11 +175,63 @@ class PluginRuntime(QObject):
         if self._player_request_job and not self._player_request_job.done():return
         self._player_request_job=asyncio.create_task(self._fetch_scanned_player())
 
+    async def _fetch_war_reports(self, war_id):
+        """给录制回放用：按血月透视"全场扫描"拉本场玩家对战战报（走透视自己的任务槽，忙时不抢）。"""
+        insight = self.season_insight
+        panel = insight.panel
+
+        async def wait_job():
+            job = insight.job
+            if job is not None:
+                try:
+                    await asyncio.shield(job)
+                except Exception:
+                    pass
+
+        def find_war():
+            bucket = panel.cache.get(panel.account or '', {}) if panel.account else {}
+            return (bucket.get('wars') or {}).get(war_id)
+
+        def scanned():
+            bucket = panel.cache.get(panel.account or '', {}) if panel.account else {}
+            return bool(((bucket.get('battlefield_scans') or {}).get(war_id) or {}).get('complete'))
+
+        # 本地已有这场完整的全场扫描（战报已缓存在 season_reports.sqlite3）就直接用，不再请求。
+        if scanned():
+            return True
+        if insight.job is not None and not insight.job.done():
+            LOG.info('血月回放：透视正忙，跳过拉取战报 %s', war_id)
+            return False
+        war = find_war()
+        if not war:
+            insight.request('history', {})
+            await wait_job()
+            war = find_war()
+        if not war or not war.get('live'):
+            LOG.info('血月回放：透视历史里没有可拉取的战场 %s', war_id)
+            return False
+        insight.request('scan', dict(war))
+        await wait_job()
+        return True
+
     def bloodmoon_affiliations(self, account, war_id):
         db=self.legion.scanner.db
-        if _season_account_platform(account)==db.platform:
-            return db.bloodmoon_affiliations(war_id)
-        return []
+        rows=db.bloodmoon_affiliations(war_id) if _season_account_platform(account)==db.platform else []
+        # 本机录过这场时，用录制名单补上实战地图没抓到的玩家（录制里每个玩家都带本场阴司）
+        from .season_recording import recording_roster
+        try:
+            recorded=recording_roster(war_id)
+        except Exception as exc:
+            LOG.debug('读取血月录制名单失败：%s', exc)
+            recorded=[]
+        known={int(row['id']):row for row in rows if row.get('id') is not None}
+        for row in recorded:
+            current=known.get(int(row['id']))
+            if current is None:
+                rows.append(dict(row))
+            elif not current.get('legionId'):
+                current.update(legionId=row['legionId'],legionName=row.get('legionName') or current.get('legionName') or '')
+        return rows
 
     async def _capture_bloodmoon_roster(self, epoch, now):
         read = getattr(self.transport, 'season_insight', None)
@@ -444,6 +501,16 @@ class PluginRuntime(QObject):
         if self.fengdu_auction and not self.window.store.snapshot()['ui'].get('fengdu_auction_poll', False):
             await apply('酆都拍卖', lambda: self.fengdu_auction.poll(read_daily=False))
         await apply('日常浮层', self._sync_automation_overlay)
+
+    async def _poll_recording(self):
+        # 录制只读且与血月自动化无关：失败只记日志，不能卡住其它功能的轮询。
+        try:
+            await self.season_recording.poll(self.window.store.snapshot())
+        except ContextDestroyed:
+            raise
+        except Exception as exc:
+            LOG.warning('血月录制本轮失败：%s', exc)
+            self.season_recording.configured = None
 
     async def _sync_automation_overlay(self):
         sync = getattr(self.transport, 'automation_overlay', None)
@@ -739,6 +806,7 @@ class PluginRuntime(QObject):
                 feature_stage('血月战场')
                 await self.season.poll(self.window.store.snapshot())
                 await self._sync_battle_assist_timing(self.window.store.snapshot())
+                await self._poll_recording()
                 self.timer.setInterval(self.season.scan_interval_ms if config.get('bloodmoon', {}).get('enabled') else 1000)
                 player_visible = self.window.stack.currentWidget() is self.window.pages['player']
                 if player_visible and self.window.store.snapshot()['player']['enabled'] and self._player_target_id is None:

@@ -212,6 +212,10 @@ def _boss_buffs(raw,catalog,meta):
     return rows
 
 
+# PVP 战斗类型（EBattleType）：阴墟、酆都决斗、斗法、血月、好友切磋、跨服斗法（0.1.82 新增）。
+PVP_BATTLE_TYPES=(8,16,19,20,26,28)
+
+
 def attr_zone(key):
     if key in (410,1006):return 'BOSS扣血结算机制（非增伤乘区）'
     if key in (1,2,3,19,20):return '攻击区'
@@ -221,8 +225,9 @@ def attr_zone(key):
     if key in (113,114):return '类型增伤区 / 高低血量'
     if key in (115,116,119,120,131,133,134) or 225<=key<=238:return '类型增伤区 / 天书、符咒及技能'
     if key in (708,709):return '类型增伤区 / 普攻'
-    if key in (117,118):return 'PVP增伤区（对局指标优先）'
-    if key in (123,124,129):return '最终增伤区'
+    if key in (117,118,138,139):return 'PVP增伤区（对局指标优先）'
+    if key in (123,124,129,137):return '最终增伤区'
+    if key in (135,136):return '普通增伤区 / 被控目标（触发时）'
     if key in (101,102,103,106,107,130,132,601,602) or 217<=key<=224:return '暴击区（触发时）'
     if key in (705,706):return '技能系数区'
     if key in (200103,200104):return '赛季最终增伤区'
@@ -259,14 +264,22 @@ def factor_parts(hit,inputs,factors,context,catalog,battle_type):
     if sft in (15,16):add('skillType','self',133);add('skillType','target',134)
     pair('getQualityAttrTypeSpecialSkill','skillType')
     if cfg.get('type')==1:add('attackBonus','self',708);add('attackBonus','target',709)
-    is_pvp=battle_type in (8,16,19,20,26)
+    is_pvp=battle_type in PVP_BATTLE_TYPES
     if is_pvp:
         add('pvp','self',117)
         if 'opponentPvpRed' in context:parts['pvp'].append(dict(side='opponent',key=118,label='对面PVP减伤',value=-context['opponentPvpRed']))
         else:add('pvp','target',118)
+    # 抖音 0.1.82 起：法器(15)/法器宝石(16)技能在PVP里另算法器PVP增减伤与法器PVP最终增伤。
+    artifact_pvp=is_pvp and sft in (15,16)
+    if artifact_pvp:
+        add('pvp','self',138)
+        if 'opponentArtifactPvpRed' in context:parts['pvp'].append(dict(side='opponent',key=139,label='对面法器PVP减伤',value=-context['opponentArtifactPvpRed']))
+        else:add('pvp','target',139)
     add('final','self',123)
     if is_pvp:add('final','self',129)
-    add('final','target',124)
+    if artifact_pvp:add('final','self',137)
+    if is_pvp and 'opponentFinalRed' in context:parts['final'].append(dict(side='opponent',key=124,label='对面最终减伤',value=-context['opponentFinalRed']))
+    else:add('final','target',124)
     if hit.get('isCrit'):add('crit','self',102)
     if hit.get('isSkillCrit'):
         if book.get('type')==4:add('skillCrit','self',602)
@@ -279,7 +292,7 @@ def factor_parts(hit,inputs,factors,context,catalog,battle_type):
         if actual is None:continue
         expected=actual if zone in ('targetType','hp','skillType','attackBonus') else actual-1
         rest=expected-sum(r['value'] for r in rows)
-        if abs(rest)>1e-8:rows.append(dict(label='对局减伤指标/倍率下限修正' if zone=='pvp' and 'opponentPvpRed' in context else '条件效果、倍率下限或未拆分部分',value=rest))
+        if abs(rest)>1e-8:rows.append(dict(label='对局减伤指标/倍率下限修正' if zone in ('pvp','final') and ('opponentPvpRed' in context or 'opponentFinalRed' in context) else '条件效果、倍率下限或未拆分部分',value=rest))
     return dict(parts)
 
 

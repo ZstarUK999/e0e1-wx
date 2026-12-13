@@ -2,6 +2,14 @@
 
 核对基线：抖音缓存包 `tt310e47b3ae06acc002/0.1.71`，以及对应的客户端技能效果实现。只读取客户端数据，未触发游戏操作。
 
+## 2026-12-12：抖音 0.1.82 兼容核对（静态推断，待实测）
+
+- 挂钩点未变：`BattleManager.createBattle` / `detachBattleWorlds`、`DualScorePvpBattleManager.skipBattleLocalFastForward`、`ArenaDualScorePvpBattleManager.start`、`characterHelper.subLife`、`$skillDamageCollect`、`timeBattleTickSignal`。血月（20）仍是服务端结算 PVP，走 `ArenaDualScorePvpBattleManager.mountBattles → createBattle`，`mineInfo` 仍是 `selfScoreInfo/otherScoreInfo`；战报回放 `replaySeasonBattleReport(report, roleId, hideWatch)` 签名不变。
+- 战斗数值从 DecimalNumber 改为 BN，但 `subLife` 返回值与 `DamageMultiplier` 各字段仍是普通 number，记录不受影响。
+- 新增并已接入：法器(15)/法器宝石(16)技能在 PVP 里加 `DMG_PVP_ARTIFACT(138)`、减对面 `DMG_PVP_ARTIFACT_RED(139)`（对局指标 `pvpMetrics.*ArtifactPvpDmgRed` 优先），最终增伤加 `DMG_ARTIFACT_FINAL_PVP(137)`；PVP 最终减伤改读对局指标 `pvpMetrics.*FinalDmgRed`。采集端新增 `opponentArtifactPvpRed` / `opponentFinalRed` 上下文。另采 135/136（对被控目标增伤/减伤，触发条件未拆，归入未拆分部分）。
+- `CompHpHold.minPercent` 改为 `minRate`（÷`RATE_SCALE`=1e4），诊断字段已兼容新旧。
+- 新增跨服斗法 battleType 28（PVPType 与斗法同为 3），已列入 PVP 类型。
+
 ## 2026-10-26：记录与分析分离
 
 - 安装采集器必定启用 `recordOnly`。游戏中只复制真实伤害事件、原生命中乘区、扣血前后状态、属性来源及逐秒分数/属性；不做伤害分类、分桶、来源反查、乘区拆解、分数复算或图表计算，也不再导入额外模拟所需的公式模块。

@@ -1,26 +1,163 @@
-# e0e1-wx · 工作手册
+# e0e1-wx · 工作手册（Agent.md）
 
-面向后续会话的上下文文档。目标小程序/小游戏：**遗弃之地**
-- 主体包：`wx6d5e82c174635a48/65`（小游戏，Cocos Creator 3.8.5）
-- 插件包：`wxaed5ace05d92b218/43`
+面向后续 AI 会话的上下文文档。先读第 1–7 节了解工程全貌与约定，再按需查第 8 节之后的逆向知识库。
+
+目标游戏：**遗弃之地**（Cocos Creator 3.8.5 小游戏）
+- 微信主体包：`wx6d5e82c174635a48/65`；插件包：`wxaed5ace05d92b218/43`
+- 抖音 PC：`tt310e47b3ae06acc002`（`0.1.70`/`0.1.71`）；另有应用宝（androws）渠道
+
+最后整理：2026-12-12（基于 `5d30694` 及之后的未提交改动）。
 
 ---
 
 ## 1. 工程定位
 
-`e0e1-wx` 是一套 **微信小程序/小游戏逆向分析工作台**，能力分三层：
+仓库里有**三个相对独立的产品**，共用 `package/` 下的底层模块：
 
-| 层 | 目录 | 作用 |
+| 产品 | 入口 | 作用 |
 |---|---|---|
-| 抓包与解包 | `package/decompiler`、`package/monitor` | 抓取小程序包、反编译 wxapkg、输出可读 JS |
-| 调试注入 | `package/devtools`、`package/js_injection` | Frida hook WMPF → 建立 CDP 服务 → 向页面注入 JS |
-| 分析工具 | `tools/` | 探针脚本、注入脚本、静态审计脚本 |
+| e0e1-wx-gui（分析工作台） | `python main.py` | 继承自开源 e0e1-wx-gui：小程序包监控、wxapkg 反编译、正则检索、DevTools CDP、JS 注入、路由跳转、云函数审计、加解密、MCP 控制。见 `README.md`、`tools.md` |
+| e0e1-wx-plugins（插件管理器） | `python plugin_main.py [--platform wechat\|douyin\|androws]` | **当前主要开发对象**。面向玩家的游戏辅助：日常任务自动化、血月战场、伤害分析、三尸合成、摸金地图、阴司透视、拍卖、战旗升级、语音辅助等。打包为 Windows exe 分发 |
+| 插件后台 | `server/backend`（目录内 `python -m app.main`；线上由 systemd `e0e1-server` 管理） | FastAPI 管理端（HTTP 8000）+ gRPC mTLS 插件通道（8001），负责登录鉴权、license、版本发布与增量更新、日志收集；`server/web/` 是管理端静态前端 |
 
-入口：`python main.py`（GUI）。反编译产物在 `output/`。
+近期提交（2026-10 至 12 月）几乎全部集中在插件管理器及其 JS 运行时、血月/阴司/拍卖功能和多平台连接上。
 
 ---
 
-## 2. 调试链路
+## 2. 目录结构
+
+```
+main.py                 分析工作台入口（package.ui.main_window + package.runtime.launch）
+plugin_main.py          插件管理器入口（装配在 package/plugin_manager/app.py；也承接 --wechat-native-ui 子进程）
+package/
+  runtime/              qasync 事件循环、单实例锁、高 DPI、进程启动/关闭、任务总线
+  ui/                   工作台 GUI（PySide6）
+  devtools/             Frida hook WMPF → CDP 服务（engine.py、offset_autodetect、protocol_*、androws）
+  js_injection/         JS 注入（once / runtime_toggle 持久注入）
+  mcp_control/          MCP 控制服务 + 本地 CDP 客户端（LocalCdpClient，插件管理器也复用）
+  decompiler/ monitor/ applet_*/ cloud_audit/ crypto/ content_scanner/ regex_rules/ code_optimizer/ miniapp_jump/ cleanup/ storage/ config/
+                        工作台各功能模块
+  daily_tasks/          日常任务：scheduler.py（单实例串行调度）+ 各任务 py + daily_runtime.js / sweep_runtime.js
+  plugin_manager/       插件管理器（见第 3 节）
+server/backend/         后台：app/{db,domain,grpc,http}、tests/、tools/（gen_certs、gen_proto、set_admin）
+server/web/             管理端前端（原生 JS）
+tools/
+  build_exe.py          PyInstaller 打包（onedir，release/debug 两种模式）
+  publish.py            构建 + 上传 + 发布到后台
+  features.json         构建期功能开关 profile
+  hook.js / hook_androws.js / config/win|androws/addresses.*.json   Frida hook 及 WMPF 版本偏移配置
+  js/                   可直接 CDP 注入的探针/导出脚本（见第 11 节）
+  test_*.py / test_*.cjs  测试（离线、fake CDP/假游戏，不连微信）
+  fixtures/             测试数据
+  cdp_*.py / audit_*.py / extract_*.py / _*.py/.ps1   调试探针与一次性逆向脚本
+docs/                   各功能的设计/行为说明（第 6 节索引）
+output/ logs/ build/ dist/ .venv/   产物与本地环境（均不入库）
+```
+
+根目录的 `血月*.md`、`阴司成员_*.csv`、`加了欧气.html` 等是调研笔记或导出数据，不是代码。`SKILL.md` 是给 MCP 渗透评估用的通用 skill（与本游戏无直接关系）；`.codebuddy/skills/reverse-engineer-anything` 与 `mcp.json`（REA + Ghidra）是逆向辅助配置。
+
+---
+
+## 3. 插件管理器架构（`package/plugin_manager/`）
+
+分层（设计见 `docs/superpowers/specs/2026-10-15-plugin-manager-architecture-design.md`）：
+
+| 层 | 文件 | 职责 |
+|---|---|---|
+| 装配 | `app.py`、`paths.py`、`logging_setup.py`、`native_diagnostics.py` | 单实例锁、日志、崩溃堆栈、待安装更新，再起窗口 |
+| 连接 | `session.py`、`transport.py`（CDP，微信）、`douyin.py` + `douyin_bridge.js`（改抖音缓存 game.js + 本地文件邮箱，不是 CDP）、`androws.py`（应用宝） | 只回答"现在能不能操作游戏"；`gate.py` 是连接就绪前的门禁界面 |
+| 微信进程/界面 | `wechat_launch.py`、`wechat_native_launch.py` + `wechat_native_controls.js`（Frida 读 Qt 控件树点击）、`wechat_reconnect.js`、`reconnect.py`、`blank_recovery.py` | 启动/重开游戏、顶号恢复、白屏黑屏恢复（见 `docs/wechat-image-recovery.md`） |
+| 编排 | `runtime.py`（PluginRuntime）、`automation.py`（日常调度）、`resident.py`（驻留脚本操作封装）、`lazy_runtime.py`（JS 运行时懒加载工厂） | 把会话、调度、功能接到窗口 |
+| 功能 | `features/`（damage/desire/season/treasure）、`legion*.py`、`auction.py`、`season_*.py`、`flag_upgrade*.py`、`battle_assist.py`、`player_pvp.py`、`voice_*.py` | 业务功能；对应的游戏内逻辑在同名 `*_runtime.js` |
+| 报告 | `damage_report/`、`desire_report/`、`season_*_html.py` | 本地 HTML 报告（内联 SVG，GUI 与 CLI 共用模板） |
+| 界面 | `window.py`、`panels.py`、`wheel_focus.py` | 左侧树 + 功能面板 |
+| 发布 | `build_info.py`、`feature_flags.py`、`server_client.py`（gRPC mTLS）、`license.py` + `ed25519.py`（离线验签）、`updater.py`（增量更新）、`grpc_stub/` | release 构建才连后台；源码运行/debug 构建一律"调试版，跳过鉴权" |
+
+运行时数据位置：配置 `%APPDATA%`（Qt GenericConfigLocation）`/e0e1/e0e1-wx-plugins/plugins.json`；日志源码运行时在配置目录 `logs/plugin_manager.log`，打包后在 exe 同级目录。`store.py` 只存配置，不存任务进度/玩家快照/连接状态。
+
+---
+
+## 4. 技术栈
+
+- Python 3.10+（Windows 10/11），虚拟环境 `.venv/`（`requirements.txt`）
+- GUI：PySide6 6.10 + qasync；异步：asyncio、websockets、httpx
+- 调试注入：Frida 17（hook `WeChatAppEx.exe` / WMPF）→ 自建裸 WebSocket CDP
+- 游戏内逻辑：纯 JS 运行时脚本（ES 风格，由 CDP 注入或静态编进抖音 game.js）
+- 通信/发布：gRPC + protobuf（`server/backend/app/grpc/plugin.proto`，改后用 `server/backend/tools/gen_proto.py` 重新生成两侧 stub）、Ed25519 license
+- 其他：opencv/Pillow/pyautogui（截图与点击）、edge-tts/sounddevice/miniaudio/av（语音）、PyInstaller（打包）
+- 后台：FastAPI + uvicorn + SQLAlchemy + pydantic-settings + JWT/bcrypt，Linux systemd 部署（`e0e1-server.service`、`install.sh`）
+- 测试：pytest（Qt 用 `QT_QPA_PLATFORM=offscreen`）+ Node 内置 `node:test`（`.cjs`，用 `vm` 跑假游戏）
+
+---
+
+## 5. 构建、运行与测试
+
+所有命令在仓库根目录执行（PowerShell）。
+
+```powershell
+# 环境
+python -m venv .venv; .\.venv\Scripts\Activate.ps1; pip install -r requirements.txt
+
+# 运行
+python main.py                            # 分析工作台
+python plugin_main.py                     # 插件管理器（先选平台）
+python plugin_main.py --platform douyin   # 跳过平台选择
+
+# 测试（全部离线，不会操作真实游戏）
+python -m pytest tools/test_plugin_runtime.py -q          # 必须用 python -m，tests 直接 import package.*
+node tools/test_sweep_runtime.cjs                         # 或 node --test tools/test_xxx.cjs
+cd server/backend; python -m pytest tests -q              # 后台
+
+# 打包
+build_debug.bat [版本号]                  # debug 构建（带控制台，不连后台）→ build/debug/
+python tools/build_exe.py --dry-run       # 查看 PyInstaller 命令；--mode release 需 --target host:port
+publish.bat [版本号]                      # 构建 + 上传 + 发布（调用 tools/publish.py）
+```
+
+- 改了 JS 运行时，跑对应的 `tools/test_*.cjs`；改了 Python 侧功能，跑对应的 `tools/test_*.py`。只跑相关测试即可，全量很慢。
+- 新增运行时资源文件（js/png/ps1 等按 `__file__` 读取的）必须加进 `tools/build_exe.py` 的 `RESOURCES`，否则冻结后静默读不到。
+- 新增可开关的任务/面板要登记到 `build_exe.py` 的 `KNOWN_TASKS` / `KNOWN_PANELS`；`features.json` 里没写的项一律视为开启。
+- ⚠ `publish.bat`（已 gitignore）和 `publish.bat.temp`（**已入库**）里写着后台管理员密码，不要在输出、日志或提交中复制这些值；新增凭据走环境变量或 `.env`（`server/backend/.env.example`）。
+
+---
+
+## 6. 功能文档索引（`docs/`）
+
+改某个功能前先读对应文档，行为变更后同步更新它：
+
+| 文档 | 功能 |
+|---|---|
+| `douyin-plugin-guide.md`、`douyin-minigame-re.md` | 平台选择、抖音注入机制 |
+| `wechat-image-recovery.md` | 微信控件定位、游戏重开与白/黑屏恢复 |
+| `background-controls.md` | 后台功能开关语义 |
+| `battle-assist.md` | PVE 辅助 · 控制链 |
+| `damage-source-audit.md` | 伤害报告：记录与分析分离、用词核对 |
+| `bloodmoon-audit-2026-10-17.md`、`bloodmoon-audit/` | 血月功能复核（微信/抖音包比对） |
+| `legion-cross-battle.md`、`legion-scan.md` | 阴司透视：跨服战场、区段扫描 |
+| `auction-assistant.md`、`fengdu-auction.md` | 拍卖助手、酆都拍卖（仅开发版） |
+| `flag-upgrade.md` | 战旗升级预测 |
+| `player-pvp-estimate.md` | 玩家详情 PVP 加成预估 |
+| `voice_assist.md` | 血月水旗语音辅助 |
+| `superpowers/specs/*` | 插件管理器分层、后台鉴权与更新设计 |
+
+---
+
+## 7. 开发约定
+
+- **语言**：代码注释、docstring、日志、界面文案、文档、提交信息都用中文。每个模块开头一段 docstring 说明"这个模块只负责什么"。
+- **分层**：连接层只管"能不能操作游戏"，调度层只管"下一个跑谁"，功能逻辑放 `features/` 或独立模块，游戏内操作放 `*_runtime.js`；Python 只下发配置、读低频摘要。
+- **游戏操作安全**：明确未执行的操作可重试（`RetryableTaskError` / `TaskDeferredError`），**结果未知的一律不重试**（`ExecutionUncertain`），合成、购买等不可逆操作必须有服务端回执确认。
+- **只读优先**：探针、导出、透视功能不得触发游戏内写操作；会消耗资源的功能需显式开关，后台新增开关默认关闭。
+- **多平台**：微信 / 抖音 / 应用宝复用同一份 JS 运行时与功能代码，差异只在 transport；平台相关数据按平台隔离（如 `player_pvp.py`）。
+- **发行版与开发版**：拍卖类等功能只在开发版出现，发行版既隐藏面板也不打包对应 JS（见 `feature_flags.py`、`build_info.py`）。
+- **向后兼容配置**：升级旧 `plugins.json` 时保留用户原值，新增项给默认值。
+- **测试不碰真游戏**：新测试用 fake CDP / `vm` 假游戏 / fixtures；需要真机验证的结论在文档里标"待实测"。
+- **结论标注**：区分「已实测」与「静态推断」，静态行号引用（如 `game.js:160584`）基于当前反编译版本，换版本需复核。
+- 不要提交 `dist/ build/ logs/ output/ .venv/`、证书、`server/backend/data/`、`.env`、`license.bin`、`build.json`。
+
+---
+
+## 8. 调试链路（微信 WMPF）
 
 ```
 微信 → WeChatAppEx.exe(WMPF) --frida hook--> 开放调试
@@ -45,7 +182,7 @@
 
 ---
 
-## 3. 运行时上下文结构（最关键的一条）
+## 9. 运行时上下文结构（最关键的一条）
 
 小程序页面里有 **4 个 frame**，游戏在 `name="gameContext"` 的 iframe 里：
 
@@ -80,7 +217,7 @@ top (servicewechat.com, keys≈264)      ← CDP Runtime.evaluate 默认打到�
 
 ---
 
-## 4. 已做的工程侧代码修改
+## 10. 已做的工程侧代码修改
 
 | 文件 | 改动 |
 |---|---|
@@ -96,7 +233,7 @@ top (servicewechat.com, keys≈264)      ← CDP Runtime.evaluate 默认打到�
 
 ---
 
-## 5. 注入脚本（`tools/js/`，自动被扫描）
+## 11. 注入脚本（`tools/js/`，自动被扫描）
 
 统一约定：
 - 跨进 `gameContext` 用 `e0e1ResolveGameWindow()`
@@ -152,7 +289,9 @@ PVP 图用后者（对敌方英雄口径），因为分数只按 `BossDamage` �
 **插件管理器的「PVP伤害分析」节点**（`package/plugin_manager/`，入口 `python plugin_main.py`）已经把上面两步自动化了：
 打开开关后持久注入采集脚本，进 PVP 自动采双方，战斗结束自动在 `logs/` 生成报告，
 面板显示分数与双方拆解，「打开图表报告」按钮用系统浏览器打开。
-渲染代码在 `package/plugin_manager/damage_report.py`，GUI 与 CLI 共用一份模板。
+渲染代码在 `package/plugin_manager/damage_report/`（`report.py` / `template.py`），GUI 与 CLI 共用一份模板。
+| `season_bloodmoon.js` | 血月战场数据探针 | — |
+| `runtime_perf_probe.js` | 运行时性能探针 | — |
 | `block_popups_runtime.js`、`test_injection.js`、`wx_environment_probe.js` | 工程自带样例 | — |
 
 注入：
@@ -163,7 +302,7 @@ python tools/cdp_inject.py --port 62000 --toggle tools/js/treasure_map_overlay.j
 
 ---
 
-## 6. 逆向结论速查
+## 12. 逆向结论速查
 
 ### 数据在哪
 
@@ -393,7 +532,7 @@ World 一创建就同步挂上（`e0e1PatchBattleManager` / `e0e1TryAttachWorld`
 
 ---
 
-## 7. 安全审计结论（开发者视角）
+## 13. 安全审计结论（开发者视角）
 
 ### 已确认的信息泄露（客户端持有但不该给用户看）
 
@@ -426,7 +565,7 @@ World 一创建就同步挂上（`e0e1PatchBattleManager` / `e0e1TryAttachWorld`
 
 ---
 
-## 8. 常用命令
+## 14. 常用命令
 
 ```powershell
 # 起 GUI
@@ -457,7 +596,7 @@ UIManager.ins.open(CommonUICfgId.Setting, false, <targetId>)
 
 ---
 
-## 9. 待办 / 已知未决
+## 15. 待办 / 已知未决
 
 1. **实测 `reissueStage` 与关卡 `endStageBattle`** —— 需要能构造协议包直接发的工具（目前没有）。这是唯一能把两个 🔴 定性的办法。
 2. **黄泉货舫** —— 不在已反编译代码里。分包只解了 `game`，`feed_v1 / feed1 / feed2` 未解。
@@ -467,7 +606,7 @@ UIManager.ins.open(CommonUICfgId.Setting, false, <targetId>)
 
 ---
 
-## 10. 用户协作偏好
+## 16. 用户协作偏好
 
 - 偏好「抽代码 → 定点 hook → 可直接在 DevTools 跑的注入脚本」，不要泛泛而谈
 - 图片无法被当前模型读取，需要信息时用文字或跑脚本输出纯文本

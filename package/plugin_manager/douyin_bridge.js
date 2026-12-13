@@ -382,8 +382,14 @@
         const fn = args.on ? g.treasureMapOverlayOn : g.treasureMapOverlayOff;
         return typeof fn === 'function' ? String(fn()) : '摸金脚本尚未注入';
       }
-      case 'treasure-status': return typeof g.treasureMapOverlayStatus === 'function' ? String(g.treasureMapOverlayStatus()) : '摸金脚本尚未注入';
+      case 'treasure-status': return typeof g.treasureMapOverlayStatus === 'function' ? g.treasureMapOverlayStatus() : '摸金脚本尚未注入';
       case 'season-inject': return staticScripts.season();
+      case 'season-record': {
+        if (!['configure','status','pull','stop'].includes(args.op)) throw new Error('不支持的录制命令');
+        if (!g.e0e1SeasonRecorder) await staticScripts.seasonRecorder();
+        const recorder = g.e0e1SeasonRecorder;
+        return recorder ? await recorder[args.op](args.payload || {}) : {ok:false,status:'unavailable',message:'录制脚本尚未注入'};
+      }
       case 'season-call': {
         const allowed = ['reset','diagnose','stop','marks','flags','playerPower','voiceSnapshot','voiceRoster','march','speedUp','candidates','attack','automationConfigure','automationEvents'];
         if (!allowed.includes(args.name)) throw new Error('不支持的血月命令');

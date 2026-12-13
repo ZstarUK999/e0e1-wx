@@ -235,7 +235,8 @@ async function e0e1Install() {
       console.log("[e0e1][摸金地图] 当前没有 TREASURE 数据");
       return null;
     }
-    return e0e1Emit(e0e1BuildDump(current));
+    var dump = e0e1BuildDump(current);
+    return dump.layers.length ? e0e1Emit(dump) : null;
   };
   if (globalThis.__treasureMapAutoDump === undefined || globalThis.__treasureMapAutoDump === null) {
     globalThis.__treasureMapAutoDump = false;

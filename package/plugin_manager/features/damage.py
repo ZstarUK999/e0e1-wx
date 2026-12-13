@@ -293,7 +293,7 @@ class DamageFeature:
     @staticmethod
     def _is_pvp_data(data) -> bool:
         # Official dual-score, client-result and frame-sync PvP battle types.
-        allowed = {8, 16, 18, 19, 20, 24, 25, 26}
+        allowed = {8, 16, 18, 19, 20, 24, 25, 26, 28}  # 28 跨服斗法（抖音 0.1.82 新增）
         types = [side.get('battleType') for key in ('self', 'other', 'pvp')
                  if isinstance(side := data.get(key), dict) and side.get('battleType') is not None]
         return bool(types) and all(value in allowed for value in types)

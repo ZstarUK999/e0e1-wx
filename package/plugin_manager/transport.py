@@ -490,7 +490,7 @@ return {{resident_id:id,capabilities:['lazy-v1']}};
     async def treasure_status(self):
         return await self._evaluate(
             '(() => {const g = globalThis; return typeof g.treasureMapOverlayStatus === "function" '
-            '? String(g.treasureMapOverlayStatus()) : "摸金脚本尚未注入";})()', self.context_id, timeout_ms=10000)
+            '? g.treasureMapOverlayStatus() : "摸金脚本尚未注入";})()', self.context_id, timeout_ms=10000)
 
     # ── 伤害曲线：持久注入 tools/js 里的采集脚本，并调用它暴露的函数 ──
     DAMAGE_SCRIPT = "damage_curve_probe.js"
@@ -633,6 +633,22 @@ return {{resident_id:id,capabilities:['lazy-v1']}};
             '(() => {const a = globalThis.e0e1Season; if (!a || typeof a.' + name + ' !== "function") '
             'return {ok:false, status:"unavailable", message:"血月脚本尚未注入"}; '
             'return a.' + name + '(' + args + ');})()', self.context_id, timeout_ms=30000)
+
+    # ── 血月整场录制：只读录制脚本，缺失（首次或上下文重建）时现注入 ──
+    SEASON_RECORDER_SCRIPT = "season_recorder.js"
+
+    async def season_record(self, op: str, payload: dict | None = None):
+        if op not in ('configure', 'status', 'pull', 'stop'):
+            raise ValueError('不支持的录制命令')
+        args = json.dumps(payload or {}, ensure_ascii=False, allow_nan=False)
+        call = ('(async () => {const a = globalThis.e0e1SeasonRecorder; if (!a) return null; '
+                'return await a.' + op + '(' + args + ');})()')
+        result = await self._evaluate(call, self.context_id, timeout_ms=30000)
+        if result is None:
+            source = (Path(__file__).resolve().parents[2] / "tools" / "js" / self.SEASON_RECORDER_SCRIPT).read_text(encoding="utf-8")
+            await self._evaluate(f"(async () => {{\n{source}\n}})()", self.context_id, timeout_ms=20000)
+            result = await self._evaluate(call, self.context_id, timeout_ms=30000)
+        return result
 
     async def damage_reset(self):
         return await self._evaluate(

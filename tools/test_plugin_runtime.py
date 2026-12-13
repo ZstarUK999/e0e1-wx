@@ -152,6 +152,7 @@ def test_treasure_overlay_reloads_for_new_wechat_session(app, tmp_path):
 
         async def overlay(on):
             calls.append((on, transport.session_id))
+            return '摸金地图标注已开启' if on else '摸金地图标注已关闭'
 
         transport.treasure_inject = inject
         transport.treasure_overlay = overlay

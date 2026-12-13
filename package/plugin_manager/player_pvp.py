@@ -41,8 +41,9 @@ class PlayerPvpHistory:
         lines.append('属性合计 '+percent(estimate['base'])+'（增伤 '+percent(stats['base_up'])+'＋减免 '+percent(stats['base_down'])+'）')
         lines.append('三尸补差 '+percent(estimate['desire_extra'])+'；法器补差 '+percent(estimate['magic_extra']))
         desire=stats['desire']
+        desire_source='默认估算' if desire.get('best_id')=='default' else '方案'+str(desire.get('best_id','—'))
         lines.append('三尸方案：当前 '+percent(desire['current'])+'；最高 '+percent(desire['best'])+
-            '（方案'+str(desire.get('best_id','—'))+'），补差 '+percent(estimate['desire_extra']))
+            '（'+desire_source+'），补差 '+percent(estimate['desire_extra']))
         magic=stats['magic']
         lines.append('法器方案：当前 '+percent(magic['current'])+'；最高 '+percent(magic['best'])+
             '（方案'+str(magic.get('best_id','—'))+'「'+str(magic.get('best_name') or '未命名')+'」），补差 '+percent(estimate['magic_extra']))
