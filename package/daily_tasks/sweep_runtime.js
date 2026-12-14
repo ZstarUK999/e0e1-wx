@@ -1406,7 +1406,7 @@ function createEnergyRuntime(g, timing) {
     args=args || {};
     const overlay=g.__e0e1AutomationOverlay;
     const stopAllowed=['inspect','identity','capture','home','restore','player_information','reward_info','tomb_state','arena_state','free_summon_state','pet_hatch_state','pet_fodder_state',
-      'routine_clock','market_state','market_pool','privilege_state','legion_bargain_state','cross_arena_members','arena_rank_list','black_fog_state'];
+      'routine_clock','market_state','market_pool','privilege_state','black_fog_state'];
     if(overlay && overlay.shouldStop() && !stopAllowed.includes(op))
       return {status:'unavailable',message:'已请求退出托管，未发起新的游戏操作'};
     if(overlay) {
@@ -1414,7 +1414,7 @@ function createEnergyRuntime(g, timing) {
       if(names[op])overlay.setOperation(names[op]);
     }
     const readOnly=['inspect','capture','player_information','reward_info','desire_bag_stats','desire_compose_probe','identity','pet_fodder_state',
-      'routine_clock','market_state','market_pool','privilege_state','legion_bargain_state','cross_arena_members','arena_rank_list','black_fog_state'].includes(op);
+      'routine_clock','market_state','market_pool','privilege_state','black_fog_state'].includes(op);
     if (guard.busy && !readOnly) return {status:'uncertain',message:'已有正常UI操作未完成'};
     if (guard.uncertain && !readOnly) return {status:'uncertain',message:'前次操作结果未知，需核对恢复记录'};
     const diagnostics=[];
