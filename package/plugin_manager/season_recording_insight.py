@@ -18,6 +18,11 @@ ROLE_COLUMNS = [('rank', '排名'), ('name', '玩家'), ('legionName', '本场�
 
 
 def default_data_dir() -> Path | None:
+    """插件数据目录：Windows 即 %LOCALAPPDATA%/e0e1/e0e1-wx-plugins，Mac 见 paths.data_dir。"""
+    from .paths import data_dir
+    found = data_dir()
+    if found is not None:
+        return found
     root = os.environ.get('LOCALAPPDATA')
     return Path(root) / 'e0e1' / 'e0e1-wx-plugins' if root else None
 

@@ -7,8 +7,9 @@ import tempfile
 
 
 def cache_path():
-    base=Path(os.environ.get('LOCALAPPDATA',str(Path.home()/'AppData'/'Local')))
-    return base/'e0e1'/'e0e1-wx-plugins'/'wechat_launch_positions.json'
+    from .paths import data_dir
+    base=data_dir() or Path(os.environ.get('LOCALAPPDATA',str(Path.home()/'AppData'/'Local')))/'e0e1'/'e0e1-wx-plugins'
+    return base/'wechat_launch_positions.json'
 
 
 def load():

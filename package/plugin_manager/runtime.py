@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import sys
 import time
 import threading
 from datetime import datetime
@@ -116,7 +117,8 @@ class PluginRuntime(QObject):
         from .runtime_memory import RuntimeMemoryMonitor
         self.memory_monitor=RuntimeMemoryMonitor()
         from .blank_recovery import BlankScreenRecovery
-        self.blank_recovery = BlankScreenRecovery(restart=self._restart_blank_game) if self.platform_name == '微信' else None
+        self.blank_recovery = BlankScreenRecovery(restart=self._restart_blank_game) if self.platform_name == '微信' and sys.platform == 'win32' else None
+        # 白屏黑屏恢复靠 Win32 截图+窗口激活，Mac 上暂不支持（游戏需手动重开）。
         self._recovery_job = None
         from .restart_resume import RestartResume
         self.restart_resume = RestartResume()
@@ -1272,11 +1274,13 @@ class PluginRuntime(QObject):
             await self.transport.close()
             # 插件操作全部收尾后才停止内部调试worker；不停止微信进程。
         finally:
-            from .wechat_ui_worker import close as close_wechat_ui
-            await close_wechat_ui()
-            from .wechat_launch import close_native
-            try:await close_native()
-            except Exception as exc:LOG.warning('微信原生会话收尾失败：%s',exc)
+            if sys.platform == 'win32':
+                # 微信控件会话（PowerShell UIA + Win32）只在 Windows 上会被拉起。
+                from .wechat_ui_worker import close as close_wechat_ui
+                await close_wechat_ui()
+                from .wechat_launch import close_native
+                try:await close_native()
+                except Exception as exc:LOG.warning('微信原生会话收尾失败：%s',exc)
             # 前面的游戏清理失败时也必须回收监听 9421 的 worker。
             self.service.shutdown(wait=True)
             self.state.installed = self.state.configured = None

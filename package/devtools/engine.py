@@ -662,34 +662,63 @@ class DebugEngine:
 
         return [main_pid], version
 
+    @staticmethod
+    def _mac_wmpf_version(version_text: str) -> int:
+        """从 WeChatAppEx.app 的 CFBundleVersion 取 WMPF 版本号。
+
+        旧版微信 3.x 形如 "1.11633.x"（取第二段）；4.x 的格式未实测，取第一个 >=10000 的数字段兜底。
+        """
+        parts = [int(part) for part in re.findall(r"\d+", version_text or "")]
+        if len(parts) >= 2 and parts[1] >= 10000:
+            return parts[1]
+        return next((part for part in parts if part >= 10000), 0)
+
+    @staticmethod
+    def _mac_info_plist(process_path: str) -> Path | None:
+        """由进程路径 .../WeChatAppEx.app/Contents/MacOS/WeChatAppEx 找到同一 bundle 的 Info.plist。"""
+        path = Path(process_path)
+        for parent in path.parents:
+            if parent.suffix == ".app" and parent.name.startswith("WeChatAppEx"):
+                plist = parent / "Contents" / "Info.plist"
+                return plist if plist.exists() else None
+        fallback = Path("/Applications/WeChat.app/Contents/MacOS/WeChatAppEx.app/Contents/Info.plist")
+        return fallback if fallback.exists() else None
+
     def _find_wmpf_pids_darwin(self):
-        """macOS: find WeChatAppEx PIDs and the bundled version number."""
-        try:
-            output = subprocess.check_output(
-                ["pgrep", "-f", "/MacOS/WeChatAppEx.app/Contents/MacOS/WeChatAppEx"],
-                text=True,
-            ).strip()
-            pids = [int(pid) for pid in output.splitlines() if pid.strip()]
-        except (subprocess.CalledProcessError, ValueError):
-            pids = []
-        if not pids:
-            raise RuntimeError("[frida] WeChatAppEx process not found on macOS")
+        """macOS：找 WeChat.app 内嵌的 WeChatAppEx 主进程和 WMPF 版本号。
 
-        try:
-            version_output = subprocess.check_output(
-                [
-                    "defaults",
-                    "read",
-                    "/Applications/WeChat.app/Contents/MacOS/WeChatAppEx.app/Contents/Info.plist",
-                    "CFBundleVersion",
-                ],
-                text=True,
-            ).strip()
-            version = int(version_output.split(".")[1])
-        except Exception:
-            raise RuntimeError("[frida] cannot detect WeChatAppEx version from Info.plist")
+        与 Windows 一样按父进程出现次数挑主进程（子进程是 Helper/渲染进程）。
+        ⚠ 微信 Mac 4.x 的进程布局与版本号格式均未实测，见 docs/mac-port.md。
+        """
+        import plistlib
 
-        return pids, version
+        frida = self._load_frida()
+        processes = frida.get_local_device().enumerate_processes(scope="metadata")
+        candidates = [
+            process for process in processes
+            if process.name.startswith("WeChatAppEx")
+            and "wechat.app/" in str(process.parameters.get("path", "")).casefold()
+        ]
+        if not candidates:
+            raise RuntimeError("[frida] macOS 上没找到 WeChatAppEx 进程，请先在微信里打开一次小程序")
+        names = {process.pid: process for process in candidates}
+        parents = [process.parameters.get("ppid", 0) or 0 for process in candidates]
+        # 父进程本身也是 WeChatAppEx 的，那个父进程就是主进程；否则取名字恰好为 WeChatAppEx 的那个。
+        main = next((names[pid] for pid, _ in Counter(parents).most_common() if pid in names), None)
+        if main is None:
+            main = next((process for process in candidates if process.name == "WeChatAppEx"), candidates[0])
+
+        plist = self._mac_info_plist(str(main.parameters.get("path", "")))
+        if plist is None:
+            raise RuntimeError("[frida] 找不到 WeChatAppEx.app 的 Info.plist，无法判断 WMPF 版本")
+        with plist.open("rb") as handle:
+            info = plistlib.load(handle)
+        version_text = str(info.get("CFBundleVersion") or info.get("CFBundleShortVersionString") or "")
+        version = self._mac_wmpf_version(version_text)
+        self.logger.info(f"[frida] macOS WeChatAppEx pid={main.pid} CFBundleVersion={version_text!r} -> {version}")
+        if version == 0:
+            raise RuntimeError(f"[frida] 无法从 CFBundleVersion={version_text!r} 解析 WMPF 版本")
+        return [main.pid], version
 
     async def _start_frida(self):
         """在线程中启动 Frida 链路，避免阻塞 DevTools worker 的事件循环。"""

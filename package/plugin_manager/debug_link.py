@@ -23,6 +23,9 @@ def chrome_candidates() -> list[str]:
         base = os.environ.get(env)
         if base:
             candidates.append(str(Path(base) / "Google" / "Chrome" / "Application" / "chrome.exe"))
+    # macOS：Chrome 装在 /Applications 或用户自己的 ~/Applications。
+    for root in (Path("/Applications"), Path.home() / "Applications"):
+        candidates.append(str(root / "Google Chrome.app" / "Contents" / "MacOS" / "Google Chrome"))
     return [candidate for candidate in candidates if candidate]
 
 
