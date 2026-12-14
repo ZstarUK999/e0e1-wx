@@ -12,6 +12,33 @@ from package.plugin_manager.features import SeasonFeature
 from package.plugin_manager.panels import BloodmoonPanel
 from package.plugin_manager.state import RuntimeState
 from package.plugin_manager.store import PluginConfigStore
+from package.plugin_manager.features import season as season_module
+
+
+@pytest.fixture(autouse=True)
+def flag_probe_logic_enabled(request, monkeypatch):
+    """战旗探测已永久停用；其余用例仍验证保留的探测逻辑，所以临时打开。"""
+    if request.node.name!='test_flag_probe_is_permanently_disabled':
+        monkeypatch.setattr(season_module, 'FLAG_PROBE_DISABLED', False)
+
+
+def test_flag_probe_is_permanently_disabled(tmp_path):
+    app=QApplication.instance() or QApplication([])
+    assert season_module.FLAG_PROBE_DISABLED is True
+    store=PluginConfigStore(tmp_path/'plugins.json')
+    panel=BloodmoonPanel(store)
+    assert panel.probe_box.isHidden() and panel.voice_box.isHidden()
+    calls=[]
+    class Transport:
+        async def season_call(self,name,payload=None):calls.append(name);return {'ok':True}
+        async def season_inject(self):calls.append('inject')
+    state=RuntimeState();state.installed='s'
+    feature=SeasonFeature(Transport(),state,panel,store)
+    feature.set_probing(True)
+    assert feature._probing is False
+    asyncio.run(feature.handle('probe',{'on':True}))
+    assert feature._probing is False and calls==[]
+    panel.close()
 
 
 @pytest.fixture(scope="module")

@@ -589,8 +589,8 @@ class DouyinTransport(PluginTransport):
         if op not in ('status','prepare','arm','stop') or kind not in ('war','theater'):raise ValueError('未知拍卖操作')
         return await self._rpc('auction-call',{'op':op,'keys':(payload or {}).get('keys',[]),'kind':kind},timeout_ms=4000)
     async def season_insight(self, op, args=None):
-        if op not in ('history','ranks','reports','replay','replay_status','statistics','legion_roster','guard_count','live_roster'):raise ValueError('未知血月数据操作')
-        return await self._rpc('season-insight',{'op':op,'args':args or {}},timeout_ms=3000 if op=='live_roster' else 15000)
+        if op not in ('history','ranks','reports','replay','replay_status','statistics','legion_roster','guard_count','live_roster','passive'):raise ValueError('未知血月数据操作')
+        return await self._rpc('season-insight',{'op':op,'args':args or {}},timeout_ms=3000 if op in ('live_roster','passive') else 15000)
     async def legion_read(self, legion_id=None):
         return await self._rpc('legion-read', {'id':legion_id}, timeout_ms=8000)
     async def legion_boss_read(self):

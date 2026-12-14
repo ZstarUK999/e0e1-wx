@@ -148,6 +148,7 @@ publish.bat [版本号]                      # 构建 + 上传 + 发布（调用
 - **分层**：连接层只管"能不能操作游戏"，调度层只管"下一个跑谁"，功能逻辑放 `features/` 或独立模块，游戏内操作放 `*_runtime.js`；Python 只下发配置、读低频摘要。
 - **游戏操作安全**：明确未执行的操作可重试（`RetryableTaskError` / `TaskDeferredError`），**结果未知的一律不重试**（`ExecutionUncertain`），合成、购买等不可逆操作必须有服务端回执确认。
 - **只读优先**：探针、导出、透视功能不得触发游戏内写操作；会消耗资源的功能需显式开关，后台新增开关默认关闭。
+- **被动截获优先（2026-12-14 起）**：为降低服务器负载，不再新增插件自己发起的批量/轮询请求。阴司区段扫描、血月全场扫描、战旗探测、语音辅助已永久隐藏关闭（`SCAN_DISABLED` / `FLAG_PROBE_DISABLED` / `VOICE_DISABLED`）。血月透视排名/战报、本阴司战绩、跨服 Boss 只读游戏界面已收到的回包：`season_insight_runtime.js` 的 `e0e1PassiveInstall` 在 `Isolate.prototype.send` 上挂只读钩子，玩家打开对应游戏界面时复制回包到 `globalThis.__e0e1Passive`；`runtime.py` 的 `_poll_passive_capture` 每 5 秒看一次，有新数据就自动重读。
 - **多平台**：微信 / 抖音 / 应用宝复用同一份 JS 运行时与功能代码，差异只在 transport；平台相关数据按平台隔离（如 `player_pvp.py`）。
 - **发行版与开发版**：拍卖类等功能只在开发版出现，发行版既隐藏面板也不打包对应 JS（见 `feature_flags.py`、`build_info.py`）。
 - **向后兼容配置**：升级旧 `plugins.json` 时保留用户原值，新增项给默认值。

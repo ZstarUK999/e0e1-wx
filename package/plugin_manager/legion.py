@@ -88,7 +88,8 @@ class LegionPanel(QWidget):
         self.tabs.addTab(member_page, '阴司成员')
         from .legion_scan import LegionScanPanel
         self.scan=LegionScanPanel(store.path.with_name('legion_scan.sqlite3'))
-        self.tabs.addTab(self.scan,'区段扫描')
+        # 区段扫描已永久停用：只保留它的阴司数据库给其他功能用，页面不再显示。
+        self.scan.hide()
         from .legion_boss import LegionBossPanel
         self.boss=LegionBossPanel()
         self.tabs.addTab(self.boss,'跨服战场')
@@ -304,7 +305,7 @@ class LegionFeature:
             self.panel.boss.message.setText('阴司查询正在进行，请稍后刷新');return
         self.job=asyncio.create_task(self.fetch_boss())
     async def fetch_boss(self):
-        panel=self.panel.boss;panel.refresh.setEnabled(False);panel.message.setText('正在拉取本阴司成员战报、战败次数、贡献排名及Boss伤害…');session=self.state.installed
+        panel=self.panel.boss;panel.refresh.setEnabled(False);panel.message.setText('正在整理游戏里已打开过的跨服战场排名、贡献和日志…');session=self.state.installed
         try:
             await self.scanner.wait_operation()
             if self.state.closing or session!=self.state.installed:return
@@ -379,63 +380,19 @@ class LegionFeature:
             self.panel.search_history.setEnabled(True)
 
     async def _refresh_bloodmoon_members(self,data,session):
+        """只显示本地已有的成员资料。
+
+        2026-12-14 起不再逐个成员发好友查询 / 玩家详情请求（降低服务器负载）：
+        成员资料来自阴司预览本身、血月同步和玩家在游戏里打开过的界面。
+        """
         db=self.scanner.db
         lid=str(data['id'])
-        pending=[str(row['id']) for row in db.bloodmoon_members(lid) if row['needs_refresh']]
-        if not hasattr(self.transport,'legion_scan_call'):return
-        workers=db.workers()
-        for offset in range(0,len(pending),workers):
-            ids=pending[offset:offset+workers]
-            self.panel.message.setText(f'正在补查血月成员资料 {offset}/{len(pending)}…')
-            try:
-                replies=await self.scanner.read_players(ids)
-            except Exception as exc:
-                LOG.warning('血月成员资料查询失败：阴司=%s，%s',lid,exc)
-                break
-            if self.state.closing or session!=self.state.installed:return
-            for pid,reply in zip(ids,replies):
-                if isinstance(reply,dict) and str(reply.get('id'))==pid and not reply.get('error') and 'value' in reply:
-                    db.record(int(pid),reply['value'])
-        await self._refresh_member_details(data,lid,session)
         if self.state.closing or session!=self.state.installed or self.panel.selected!=lid:return
         self.panel.show_data(self.panel.history.rows.get(lid) or data)
         remaining=sum(row['needs_refresh'] for row in db.bloodmoon_members(lid))
         if remaining:
-            self.panel.message.setText(self.panel.message.text()+f'；仍有 {remaining} 人资料待补查。')
+            self.panel.message.setText(self.panel.message.text()+f'；{remaining} 人只有血月同步的ID，资料需在游戏里查看后才会补全。')
 
-    async def _refresh_member_details(self,data,lid,session):
-        db=self.scanner.db
-        members={str(row['id']):row for row in data['members']}
-        for row in db.bloodmoon_members(lid):
-            members.setdefault(str(row['id']),{})
-        today=datetime.now().date().isoformat()
-        cached=db.player_details(members)
-        preview_fresh=data.get('saved_at','')[:10]==today
-        pending=[pid for pid,row in members.items() if pid.isascii() and pid.isdecimal() and int(pid)>=100000
-                 and (not preview_fresh or any(row.get(key) in (None,'') for key in MEMBER_DETAIL_FIELDS)
-                      or not (row.get('sName') or row.get('sId')))
-                 and cached.get(pid,({},''))[1][:10]!=today]
-        workers=db.workers()
-        for offset in range(0,len(pending),workers):
-            if self.state.closing or session!=self.state.installed:return
-            ids=pending[offset:offset+workers]
-            self.panel.message.setText(f'正在补查玩家个人详情 {offset}/{len(pending)}…')
-            try:
-                replies=await self.transport.legion_scan_call('player_details',ids)
-                if not isinstance(replies,list) or len(replies)!=len(ids):
-                    raise RuntimeError('玩家详情回执数量不匹配')
-            except Exception as exc:
-                LOG.warning('阴司成员详情查询失败：阴司=%s，%s',lid,exc)
-                return
-            if self.state.closing or session!=self.state.installed:return
-            rows=[]
-            for pid,reply in zip(ids,replies):
-                if not isinstance(reply,dict) or str(reply.get('id'))!=pid or reply.get('error'):
-                    continue
-                value=reply.get('value')
-                if isinstance(value,dict) and str(value.get('id'))==pid:
-                    rows.append(value)
-            db.save_player_details(rows)
     async def wait_operation(self):
         if self.job and not self.job.done():await asyncio.shield(self.job)
         await self.scanner.wait_operation()

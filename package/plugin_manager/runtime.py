@@ -79,7 +79,8 @@ class PluginRuntime(QObject):
             busy=lambda:self.automation.busy or self.desire.busy, activity=window.pages['season_activity'],
             activity_settlements=window.pages['legion'].bloodmoon)
         self.season_recording.reports_path = window.store.path.with_name('season_reports.sqlite3')
-        self.season_recording.fetch_reports = self._fetch_war_reports
+        # 录制结束后不再自动走全场扫描拉战报（已永久停用）；回放只用游戏里打开过、被动截获的战报。
+        self.season_recording.fetch_reports = None
         from .flag_upgrade import FlagUpgradeFeature
         self.flag_upgrade = FlagUpgradeFeature(self.transport, self.state, window.pages['flag_upgrade'])
         self.legion=LegionFeature(self.transport,self.state,window.pages['legion'])
@@ -109,6 +110,7 @@ class PluginRuntime(QObject):
         self._overlay_error = False
         self._next_battle_timing = 0.0
         self._next_bloodmoon_roster = 0.0
+        self._passive_seen = None   # (实例, {类别: 序号})：被动截获各类数据上次处理到哪
         self._next_energy = 0.0
         self._next_summary = time.monotonic() + 3600
         from .runtime_memory import RuntimeMemoryMonitor
@@ -244,6 +246,7 @@ class PluginRuntime(QObject):
         if read is None or now < self._next_bloodmoon_roster:
             return
         self._next_bloodmoon_roster = now + 5
+        await self._poll_passive_capture(read, epoch)
         try:
             snapshot = await read('live_roster', {})
             if not snapshot or self.state.closing or self.session.stale(epoch):
@@ -252,6 +255,56 @@ class PluginRuntime(QObject):
                                     snapshot['warId'], snapshot['rows'])
         except Exception as exc:
             LOG.debug('读取或保存血月实战名单失败：%s', exc)
+
+    async def _poll_passive_capture(self, read, epoch):
+        """被动截获：确保游戏内钩子在位，并在玩家打开对应游戏界面后自动读取新数据。
+
+        读取只查游戏里已收到的回包副本，不向服务器发请求；忙时跳过，下一拍再看。
+        """
+        try:
+            status = await read('passive', {})
+        except Exception as exc:
+            LOG.debug('被动截获状态读取失败：%s', exc)
+            return
+        if not isinstance(status, dict) or self.state.closing or self.session.stale(epoch):
+            return
+        kinds = {key: int(value) for key, value in (status.get('kinds') or {}).items()
+                 if isinstance(value, (int, float))}
+        session = self.state.installed
+        if self._passive_seen is None or self._passive_seen[0] != session:
+            # 新连接：只记下起点；游戏里已有的副本等玩家手动读取或下次变化时再处理。
+            self._passive_seen = (session, dict(kinds))
+            if not status.get('installed'):
+                LOG.info('被动截获钩子未就绪：%r', status)
+            return
+        seen = self._passive_seen[1]
+        changed = {key for key, value in kinds.items() if value > seen.get(key, 0)}
+        if not changed:
+            return
+        LOG.info('被动截获到新数据：%s', sorted(changed))
+        insight = self.season_insight
+        insight_idle = insight.job is None or insight.job.done()
+        handled = set()
+        if 'boss' in changed and hasattr(self.transport, 'legion_boss_read'):
+            if self.legion.job is None or self.legion.job.done():
+                self.legion.request_boss()
+                handled.add('boss')
+        if insight_idle and 'activity' in changed:
+            insight.request('activity', {})
+            handled.add('activity')
+        elif insight_idle and 'ranks' in changed:
+            insight.panel.refresh_history()
+            handled.add('ranks')
+        elif insight_idle and 'reports' in changed:
+            panel = insight.panel
+            if panel.war and panel.role and panel.war.get('live'):
+                panel.requested.emit('reports', dict(panel.war, roleId=panel.role['id'], reportFilter='players',
+                                                     includeGuards=True))
+            handled.add('reports')
+        handled.update(changed - {'boss', 'activity', 'ranks', 'reports'})
+        # 没处理成的（忙）留到下一拍；处理过的记下序号。
+        for key in handled & changed:
+            seen[key] = kinds[key]
 
     def sync_season_members(self, payload):
         panel=self.window.pages['season_insight']

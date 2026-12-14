@@ -364,7 +364,7 @@
         return staticScripts.auctionCall(args.op,args.keys || [],args.kind || 'war');
       }
       case 'season-insight': {
-        if(!['history','ranks','reports','replay','replay_status','statistics','legion_roster','guard_count'].includes(args.op))throw Error('未知血月数据操作');
+        if(!['history','ranks','reports','replay','replay_status','statistics','legion_roster','guard_count','passive'].includes(args.op))throw Error('未知血月数据操作');
         return staticScripts.seasonInsight(args.op,args.args || {});
       }
       case 'legion-read': return staticScripts.legionRead(args.id);

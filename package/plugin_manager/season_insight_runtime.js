@@ -1,4 +1,100 @@
-// Historical reads use the same LegionService methods as the game rank/report UIs.
+// 血月历史数据：只读游戏界面已收到、被动截获的回包，不再自己请求（2026-12-14 起）。
+// ── 被动截获（2026-12-14）──
+// 为降低服务器负载，插件不再自己请求血月排名、战绩、战报、跨服战场等数据。
+// 这里只在游戏统一的服务出口 Isolate.prototype.send 上挂一个只读钩子：玩家在游戏里打开对应界面时，
+// 游戏自己发出的请求一回来，就把回包（游戏调用 getData 时拿到的同一份数据）复制一份记下来。
+// 钩子不发请求、不改参数和回包，异常一律吞掉；读数据的各个 op 只查这里的缓存。
+const E0E1_PASSIVE_VERSION='2026-12-14-passive-v1';
+const E0E1_PASSIVE_CMDS=['legion_getlegionseasoninfo','legion_getseasonbflegionrank','legion_getseasonbfrolerank',
+  'legion_getseasonbfroleresult','legion_getseasonbattlereportdetail','legion_getlegionpreview','legion_getlegioninfo',
+  'legion_getbattlefieldinfo','battlefield_getbattlefieldrolebossdmgrank','battlefield_getbattlefieldrolerank',
+  'battlefield_getlegionbattlelog','game_getrolepreviewinfo','goodfriend_search'];
+const E0E1_PASSIVE_LIMIT=600;
+function e0e1PassivePlain(value){
+  const isMap=x=>x && typeof x.get==='function' && typeof x.entries==='function' && typeof x.set==='function';
+  return JSON.parse(JSON.stringify(value===undefined?null:value,(k,v)=>{
+    if(typeof v==='bigint')return String(v);
+    if(isMap(v))return Object.fromEntries(v.entries());
+    if(v instanceof Set)return [...v];
+    return v;
+  }));
+}
+function e0e1PassiveKind(cmd){
+  if(cmd.startsWith('battlefield_') || cmd==='legion_getbattlefieldinfo')return 'boss';
+  if(cmd==='legion_getseasonbattlereportdetail')return 'reports';
+  if(cmd==='legion_getseasonbflegionrank' || cmd==='legion_getseasonbfrolerank')return 'ranks';
+  if(cmd==='legion_getseasonbfroleresult' || cmd==='legion_getlegionseasoninfo')return 'activity';
+  if(cmd==='legion_getlegioninfo' || cmd==='legion_getlegionpreview')return 'legion';
+  return 'player';
+}
+function e0e1PassiveInstall(g,defs){
+  let store=g.__e0e1Passive;
+  if(!store || store.version!==E0E1_PASSIVE_VERSION){
+    store={version:E0E1_PASSIVE_VERSION,seq:0,replies:new Map(),kinds:{},errors:0,lastError:''};
+    g.__e0e1Passive=store;
+  }
+  const proto=defs && defs.Isolate && defs.Isolate.prototype;
+  if(!proto || typeof proto.send!=='function')return store;
+  if(proto.send.__e0e1Passive===E0E1_PASSIVE_VERSION)return store;
+  // 旧版本钩子先还原再挂，避免层层嵌套。
+  let original=proto.send;
+  while(original && original.__e0e1Passive && original.__e0e1Original)original=original.__e0e1Original;
+  const watched=new Set(E0E1_PASSIVE_CMDS);
+  const record=(cmd,params,data)=>{
+    const s=g.__e0e1Passive;if(!s)return;
+    const legion=Number(g.ROLE && g.ROLE.legion && g.ROLE.legion.legionId)||0;
+    const entry={seq:++s.seq,cmd,params:e0e1PassivePlain(params||{}),data:e0e1PassivePlain(data),
+      at:Date.now(),account:String(g.ROLE && g.ROLE.id)+':'+String(legion)};
+    // 同一命令同一参数只留最新一份；总量有上限，最旧的先丢。
+    const key=cmd+'|'+JSON.stringify(entry.params);
+    s.replies.delete(key);s.replies.set(key,entry);
+    while(s.replies.size>E0E1_PASSIVE_LIMIT)s.replies.delete(s.replies.keys().next().value);
+    s.kinds[e0e1PassiveKind(cmd)]=entry.seq;
+  };
+  const wrapper=function(cmd,params){
+    const result=original.apply(this,arguments);
+    try{
+      const name=typeof cmd==='string'?cmd.toLowerCase():'';
+      if(watched.has(name) && result && typeof result.then==='function'){
+        // 先于游戏自己的 await 续体执行：只替换这一份回包的 getData，游戏调用时顺手复制，不额外解码。
+        result.then(reply=>{
+          try{
+            if(!reply || reply.code!==0 || typeof reply.getData!=='function' || reply.__e0e1Passive)return;
+            const getData=reply.getData;let copied=false;
+            reply.__e0e1Passive=true;
+            reply.getData=function(){
+              const data=getData.apply(this,arguments);
+              if(!copied){copied=true;try{record(name,params,data);}catch(e){const s=g.__e0e1Passive;if(s){s.errors++;s.lastError=String(e&&e.message||e);}}}
+              return data;
+            };
+          }catch(e){}
+        },()=>{});
+      }
+    }catch(e){}
+    return result;
+  };
+  wrapper.__e0e1Passive=E0E1_PASSIVE_VERSION;wrapper.__e0e1Original=original;
+  proto.send=wrapper;
+  return store;
+}
+// 取最近一份截获的回包：cmd 全小写，where 里的字段必须与游戏请求参数一致（只比较给出的字段）。
+function e0e1PassiveFind(g,cmd,where,account){
+  const s=g.__e0e1Passive;
+  if(!s)return null;
+  const list=[...s.replies.values()].reverse();
+  for(const entry of list){
+    if(entry.cmd!==cmd || (account && entry.account!==account))continue;
+    if(Object.entries(where||{}).every(([k,v])=>String(entry.params[k])===String(v)))return entry;
+  }
+  return null;
+}
+function e0e1PassiveAll(g,cmd,where,account){
+  const s=g.__e0e1Passive;
+  if(!s)return [];
+  return [...s.replies.values()].filter(entry=>entry.cmd===cmd && (!account || entry.account===account) &&
+    Object.entries(where||{}).every(([k,v])=>String(entry.params[k])===String(v)));
+}
+
 async function seasonInsight(g, op, args) {
   args=args||{};
   const chunk=n=>g.System.import('chunks:///_virtual/'+n);
@@ -7,6 +103,14 @@ async function seasonInsight(g, op, args) {
   const isMap=x=>x && typeof x.get==='function' && typeof x.entries==='function';
   const plain=x=>JSON.parse(JSON.stringify(x,(k,v)=>isMap(v)?Object.fromEntries(v.entries()):v));
   const entries=x=>isMap(x)?[...x.entries()]:Object.entries(x||{});
+  const passive=e0e1PassiveInstall(g,defs);
+  if(op==='passive'){
+    // 只报告钩子状态和各类数据最近一次截获的序号，插件据此决定要不要重新读取。
+    const proto=defs.Isolate && defs.Isolate.prototype;
+    return {installed:!!(proto && proto.send && proto.send.__e0e1Passive===E0E1_PASSIVE_VERSION),
+      version:E0E1_PASSIVE_VERSION,seq:passive.seq,kinds:{...passive.kinds},count:passive.replies.size,
+      errors:passive.errors,lastError:passive.lastError};
+  }
   if(op==='live_roster'){
     const map=m?.isInSeasonScene?.() && m.getSeasonMapData?.();
     const warId=String(map?.id || '');
@@ -27,18 +131,34 @@ async function seasonInsight(g, op, args) {
     }
     return {warId,rows};
   }
-  const manager=await chunk('service-manager.ts');
   const state=g.__e0e1SeasonInsight || (g.__e0e1SeasonInsight={wars:new Map(),reports:new Map(),replay:null});
   const legionId=Number(g.ROLE.legion && g.ROLE.legion.legionId)||0;
   const account=String(g.ROLE.id)+':'+String(legionId);
   if(state.account!==account){state.account=account;state.wars.clear();state.reports.clear();}
-  async function request(name,params){
-    if(typeof defs.LegionService[name]!=='function')throw Error('游戏接口不可用：'+name);
-    const r=await manager.SERVICE(defs.LegionService[name],params,false);
-    if(String(g.ROLE.id)+':'+String(Number(g.ROLE.legion && g.ROLE.legion.legionId)||0)!==account)
-      throw Error('查询期间角色或阴司发生变化，请重新刷新战场列表');
-    if(!r || r.err)throw Error(r && r.err && r.err.error || '读取血月数据失败：'+name);
-    return r.resp;
+  // 游戏界面打开过才有数据；提示玩家去哪个界面看。
+  const HINTS={
+    getLegionSeasonInfo:'阴司的血月战绩/赛季界面',
+    getSeasonBfLegionRank:'该场血月的阴司排名',
+    getSeasonBfRoleRank:'该场血月的个人排名',
+    getSeasonBfRoleResult:'该场血月的本阴司战绩',
+    getLegionPreview:'该阴司的详情',
+    getLegionInfo:'本阴司成员列表',
+  };
+  function captured(name,where,{optional=false}={}){
+    const hit=e0e1PassiveFind(g,('legion_'+name).toLowerCase(),where,account);
+    if(hit)return hit.data;
+    if(optional)return null;
+    throw Error('游戏里还没打开过'+(HINTS[name]||name)+'，请先在游戏里打开后再读取（插件不再主动请求）');
+  }
+  // bTimeId 接口只对应服务端当前保留的那一场：用截获的赛季信息或角色历史核对 warId。
+  function seasonWarOf(bTimeId){
+    const latest=captured('getLegionSeasonInfo',{},{optional:true});
+    const info=entries(latest && latest.legionSeason && latest.legionSeason.bTimeInfos).find(([id])=>Number(id)===Number(bTimeId));
+    if(info)return String(info[1].warId);
+    // 截获过赛季信息就以它为准（不在里面说明这场已不是服务端当前保留的记录）。
+    if(latest)return null;
+    const own=entries(g.ROLE.season && g.ROLE.season.hisWarMap).find(([id])=>Number(id)===Number(bTimeId));
+    return own?String(own[1].warId):null;
   }
   function battlefield(args){
     const war=state.wars.get(String(args.warId));
@@ -47,7 +167,8 @@ async function seasonInsight(g, op, args) {
   }
   if(op==='history'){
     if(!legionId)throw Error('当前角色未加入阴司');
-    const response=await request('getLegionSeasonInfo',{}), season=response.legionSeason;
+    // 赛季信息只用游戏界面收到过的那份；没打开过时只有角色自带的历史战场。
+    const response=captured('getLegionSeasonInfo',{},{optional:true}), season=response && response.legionSeason;
     const rows=new Map();
     function add(bTimeId,info,seasonId){
       if(!info || !info.warId || info.legionId && Number(info.legionId)!==legionId)return;
@@ -66,21 +187,24 @@ async function seasonInsight(g, op, args) {
       add(id,info,g.ROLE.season.seasonId);
     for(const [id,info] of entries(season && season.bTimeInfos))add(id,info,season.seasonId);
     return plain({account,legionId,rows:[...rows.values()].sort((a,b)=>b.bTimeId-a.bTimeId),
-      note:'游戏当前保留的本阴司战场记录；已查询的排名和战报另存本地快照。'});
+      note:(season?'游戏当前保留的本阴司战场记录':'只有角色自带的历史战场；在游戏里打开阴司血月战绩界面后可补全')+
+        '。插件只读游戏界面收到过的数据，在游戏里看过的排名、战绩和战报才会出现。'});
   }
   if(op==='legion_roster'){
     if(args.own===true){
       if(!legionId)throw Error('当前角色未加入阴司');
+      // 先用游戏内存里的本阴司信息（打开过阴司界面就有），其次用截获的成员列表回包；不再主动请求。
       const [{GET_MODULE},{ModuleLocalType}]=await Promise.all([chunk('module-manager.ts'),chunk('base-module.ts')]);
       const module=GET_MODULE(ModuleLocalType.LEGION);
-      const response=await module.sendGetLegionInfo(legionId);
-      if(String(g.ROLE.id)+':'+String(Number(g.ROLE.legion && g.ROLE.legion.legionId)||0)!==account)
-        throw Error('查询期间角色或阴司发生变化，请重新拉取');
-      const info=response && (response.legion || response);
-      if(!info || Number(info.id)!==legionId || !info.members || typeof info.members.forEach!=='function')
-        throw Error('无法读取本阴司当前成员名单');
+      let info=module && module.legionInfo;
+      if(!info || Number(info.id)!==legionId || !info.members){
+        const response=captured('getLegionInfo',{legionId},{optional:true});
+        info=response && (response.legion || response);
+      }
+      if(!info || Number(info.id)!==legionId || !info.members)
+        throw Error('游戏里还没打开过本阴司成员列表，请先在游戏里打开阴司成员界面（插件不再主动请求）');
       const ids=[],memberPowers={};
-      info.members.forEach((member,key)=>{
+      entries(info.members).forEach(([key,member])=>{
         const id=Number(member.id || key),power=member.fightPower;
         ids.push(id);
         if((typeof power==='number' || typeof power==='string' && power.trim()) &&
@@ -94,7 +218,7 @@ async function seasonInsight(g, op, args) {
     battlefield(args);
     const id=Number(args.legionId);
     if(!Number.isSafeInteger(id)||id<=0)throw Error('阴司ID无效');
-    const response=await request('getLegionPreview',{legionId:id});
+    const response=captured('getLegionPreview',{legionId:id});
     const info=response && response.legion;
     if(!info || Number(info.id)!==id)throw Error('阴司预览返回ID不匹配');
     const members=entries(info.members).map(([key,m])=>({
@@ -108,15 +232,9 @@ async function seasonInsight(g, op, args) {
   }
   if(op==='statistics'){
     const war=battlefield(args);
-    async function verify(){
-      const latest=await request('getLegionSeasonInfo',{});
-      const info=entries(latest.legionSeason && latest.legionSeason.bTimeInfos).find(([id])=>Number(id)===war.bTimeId);
-      if(!info || String(info[1].warId)!==war.warId)
-        throw Error('该战场已不在服务端当前战绩记录中，无法拉取统计');
-    }
-    await verify();
-    const result=await request('getSeasonBfRoleResult',{bTimeId:war.bTimeId});
-    await verify();
+    if(seasonWarOf(war.bTimeId)!==war.warId)
+      throw Error('该战场已不在游戏当前战绩记录中，只能查看本地快照');
+    const result=captured('getSeasonBfRoleResult',{bTimeId:war.bTimeId});
     if(!result || !Array.isArray(result.result))throw Error('血月战绩返回结构异常');
     const seen=new Set();
     const rows=result.result.map(row=>{
@@ -142,21 +260,23 @@ async function seasonInsight(g, op, args) {
     const war=battlefield(args);
     // bTimeId endpoints are scoped by the server to the legion's current
     // retained record. Verify warId before using them for a historical row.
-    const latest=await request('getLegionSeasonInfo',{});
-    const info=entries(latest.legionSeason && latest.legionSeason.bTimeInfos).find(([id])=>Number(id)===war.bTimeId);
-    if(!info || String(info[1].warId)!==war.warId)throw Error('该战场已不在服务端当前排名记录中，可查看本地快照');
-    const legions=await request('getSeasonBfLegionRank',{bTimeId:war.bTimeId});
-    const roles=await request('getSeasonBfRoleRank',{bTimeId:war.bTimeId});
+    if(seasonWarOf(war.bTimeId)!==war.warId)throw Error('该战场已不在游戏当前排名记录中，可查看本地快照');
+    // 阴司排名、个人排名各自来自游戏排名界面的两个分页；看过哪个就用哪个。
+    const legions=captured('getSeasonBfLegionRank',{bTimeId:war.bTimeId},{optional:true});
+    const roles=captured('getSeasonBfRoleRank',{bTimeId:war.bTimeId},{optional:true});
+    if(!legions && !roles)captured('getSeasonBfRoleRank',{bTimeId:war.bTimeId});
     const scorePer=configs.SeasonConstantCfg && configs.SeasonConstantCfg.config && configs.SeasonConstantCfg.config.ScorePer;
     const scoreRule=Array.isArray(scorePer) && scorePer.length===3 && scorePer.every(n=>Number.isFinite(n)&&n>=0)?scorePer:undefined;
-    return plain({warId:war.warId,legions:legions.rank||[],roles:roles.rank||[],scoreRule});
+    return plain({warId:war.warId,legions:legions && legions.rank||[],roles:roles && roles.rank||[],scoreRule,
+      partial:!legions || !roles});
   }
   if(op==='guard_count'){
     const war=battlefield(args),roleId=Number(args.roleId);
     if(!Number.isSafeInteger(roleId)||roleId<=0)throw Error('玩家ID无效');
-    // Use the game's bounded first page; end=0 can mean "all records".
-    const result=await request('getSeasonBattleReportDetail',{warId:war.warId,roleId,start:0,end:14,
-      filter:defs.EMSeasonBattleReportType.guard});
+    const pages=e0e1PassiveAll(g,'legion_getseasonbattlereportdetail',
+      {warId:war.warId,roleId,filter:defs.EMSeasonBattleReportType.guard},account);
+    const result=pages.length?pages[pages.length-1].data:null;
+    if(!result)throw Error('游戏里还没打开过该玩家的攻城战报（插件不再主动请求）');
     if(!result || !Number.isSafeInteger(result.total)||result.total<0)throw Error('攻城战报未返回有效总次数');
     return {warId:war.warId,roleId,total:result.total};
   }
@@ -169,10 +289,23 @@ async function seasonInsight(g, op, args) {
     const filters=new Map([['all',defs.EMSeasonBattleReportType.all],
       ['players',defs.EMSeasonBattleReportType.role],['guards',defs.EMSeasonBattleReportType.guard]]);
     if(!filters.has(reportFilter))throw Error('战报筛选参数无效');
-    const result=await request('getSeasonBattleReportDetail',{warId:war.warId,roleId,start,end,filter:filters.get(reportFilter)});
-    if(!Array.isArray(result?.battleReports)||!Number.isSafeInteger(result.total)||result.total<0)
-      throw Error('战报分页返回结构异常');
-    const reports=result.battleReports;
+    // 把游戏战报界面翻过的各页按位置拼起来；只用与最新一页总数一致的分页（总数变了说明有新战报插到前面）。
+    const pages=e0e1PassiveAll(g,'legion_getseasonbattlereportdetail',
+      {warId:war.warId,roleId,filter:filters.get(reportFilter)},account)
+      .filter(entry=>Array.isArray(entry.data && entry.data.battleReports) && Number.isSafeInteger(entry.data.total));
+    if(!pages.length)throw Error('游戏里还没打开过该玩家的'+(reportFilter==='guards'?'攻城':reportFilter==='players'?'玩家对战':'全部')+
+      '战报，请先在游戏里查看（插件不再主动请求）');
+    const total=pages[pages.length-1].data.total,slots=new Map();
+    for(const entry of pages){
+      if(entry.data.total!==total)continue;
+      const first=Number(entry.params.start)||0;
+      entry.data.battleReports.forEach((report,index)=>slots.set(first+index,report));
+    }
+    const reports=[];
+    for(let index=start;index<=end && index<total && slots.has(index);index++)reports.push(slots.get(index));
+    if(!reports.length && start<total)
+      throw Error('游戏里只翻到了该玩家战报的前 '+[...slots.keys()].filter(i=>i<start).length+' 条，后面的需在游戏里继续翻页');
+    const result={total};
     if(reportFilter!=='guards'){
       for(const report of reports){
         if(Number(report.battleId)>0)state.reports.set(war.warId+':'+roleId+':'+report.battleId,report);

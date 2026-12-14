@@ -113,10 +113,13 @@ class SeasonInsightPanel(QWidget):
         top=QHBoxLayout();layout.addLayout(top)
         top.addWidget(QLabel('本阴司历史战场'))
         self.selector=QComboBox();self.selector.setMinimumWidth(300);top.addWidget(self.selector,1)
-        self.refresh=QPushButton('拉取 / 刷新');top.addWidget(self.refresh)
-        self.stop_scan=QPushButton('停止扫描');top.addWidget(self.stop_scan)
+        self.refresh=QPushButton('读取 / 刷新');top.addWidget(self.refresh)
+        self.refresh.setToolTip('插件不再主动请求：在游戏里打开血月排名、战绩、战报后，插件截获游戏收到的数据；这里只读取已截获的部分。')
+        self.stop_scan=QPushButton('停止扫描')
+        # 血月全场扫描已永久停用（降低服务器负载），停止按钮不再显示。
+        self.stop_scan.hide()
         self.stop_scan.clicked.connect(lambda:self.requested.emit('stop_scan',{}))
-        self.refresh_legion=QPushButton('重新拉取所选阴司');self.refresh_legion.setEnabled(False);top.addWidget(self.refresh_legion)
+        self.refresh_legion=QPushButton('重新读取所选阴司');self.refresh_legion.setEnabled(False);top.addWidget(self.refresh_legion)
         self.all_roles=QPushButton('查看全场排名');top.addWidget(self.all_roles)
         self.sync_legion=QPushButton('同步到阴司数据库');top.addWidget(self.sync_legion)
         self.sync_legion.setToolTip('同步当前所选阴司；全场视图同步当前战场已发现成员。连接游戏后每日刷新最新资料。')
@@ -172,7 +175,7 @@ class SeasonInsightPanel(QWidget):
         self.sync_requested.emit(dict(account=self.account,groups=groups))
 
     def sync_all_to_legion(self,war_id):
-        """全场扫描结束后自动调用：把本场所有阴司的已确认成员同步到阴司数据库。"""
+        """读到本场排名后自动调用：把本场所有阴司的已确认成员同步到阴司数据库（只写本地）。"""
         if not self.account:return
         groups=self.legion_sync_groups(war_id)
         if not groups:
@@ -180,8 +183,9 @@ class SeasonInsightPanel(QWidget):
         self.sync_requested.emit(dict(account=self.account,groups=groups,auto=True))
 
     def refresh_history(self):
+        # 全场扫描已永久停用：拉取 / 刷新只读游戏已收到的数据（见 passive_capture），不再逐人拉战报。
         self._force_ranks=True
-        self._scan_after_refresh=True
+        self._scan_after_refresh=False
         self.requested.emit('history',{})
 
     def export_table_csv(self,path):
@@ -567,12 +571,8 @@ class SeasonInsightFeature:
                 await load_legion_statistics(self,args,session,generation)
                 return
             if op=='scan':
-                from .season_legion_statistics import scan_battlefield
-                data=await self.transport.season_insight('ranks',args)
-                if not self.current(session,generation):return
-                self.panel.show_ranks(data)
-                await scan_battlefield(self,args,session,generation)
-                return
+                # 全场扫描已永久停用（降低服务器负载）：旧入口只按排名处理。
+                op='ranks'
             if op=='reports':
                 options = dict(args)
                 paired = options.pop('includeGuards', False)
@@ -597,6 +597,9 @@ class SeasonInsightFeature:
                 self.panel.accept_history(data)
             elif op=='ranks':self.panel.show_ranks(data)
             self.panel.message.setText('血月数据已更新；时间为北京时间，缺失字段显示 —')
+            if op=='ranks':
+                # 原先在全场扫描结束后自动同步；扫描停用后改为读到排名（游戏里打开过的）即同步，只写本地数据库。
+                self.panel.sync_all_to_legion(args['warId'])
         except Exception as exc:
             LOG.exception('血月数据透视失败：%s',op)
             if op!='activity' or self.current(session,generation):

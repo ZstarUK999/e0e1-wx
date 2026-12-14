@@ -551,8 +551,9 @@ class GlobalPanel(QWidget):
         self.legion_scan_auto_start.setObjectName('ui.legion_scan_auto_start')
         self.legion_scan_auto_start.setChecked(store.snapshot()['ui']['legion_scan_auto_start'])
         self.legion_scan_auto_start.setToolTip('默认关闭。开启后，启动辅助及重启游戏连接就绪时自动更新阴司、成员并续扫；关闭后仍可手动启动任务。开关立即保存。')
-        self.form.addRow('阴司透视区段扫描', self.legion_scan_auto_start)
-        self.legion_scan_auto_start.toggled.connect(store.set_legion_scan_auto_start)
+        # 区段扫描已永久停用（降低服务器负载）：开关不再显示，也不再写配置。
+        self.legion_scan_auto_start.setEnabled(False)
+        self.legion_scan_auto_start.hide()
         self.wechat_reconnect = QCheckBox('顶号后自动重新打开游戏（仅微信）')
         self.wechat_reconnect.setObjectName('ui.wechat_reconnect')
         self.reconnect_seconds = QSpinBox()
@@ -781,17 +782,17 @@ class BloodmoonPanel(QWidget):
         self.master_status.setStyleSheet("QLabel#bloodmoonStatusBar{padding:6px 10px;border-radius:6px;"
                                          "background:rgba(127,127,127,0.12);}")
         layout.addWidget(self.master_status)
-        note = QLabel("战旗探测读取已同步的旗帜数据；自动赶路、自动挑战直接调用游戏接口，"
+        note = QLabel("自动赶路、自动挑战直接调用游戏接口，"
                       "赶路间隔可调，剩余8～10秒最多再尝试一次，低于8秒停止。\n"
                       "显示已同步的隐匿玩家头像和行军路线；自动挑战仍按节点驻留资格选敌。")
         note.setWordWrap(True)
         layout.addWidget(note)
-        self.enabled = QCheckBox("血月总开关（探测、加速、挑战、隐匿标注、语音辅助）")
+        self.enabled = QCheckBox("血月总开关（加速、挑战、隐匿标注、语音辅助）")
         self.enabled.setObjectName("bloodmoon.enabled")
         layout.addWidget(self.enabled)
 
         self.master_note = QLabel("关闭总开关会暂停全部血月功能，并保留下方设置；开启后分别按加速、挑战与隐匿标注开关运行。\n"
-                                 "战旗探测需点击“开始探测”；诊断和复位不受总开关控制。")
+                                 "诊断和复位不受总开关控制。")
         self.master_note.setWordWrap(True)
         layout.addWidget(self.master_note)
         self.sub_switches = {}
@@ -834,9 +835,10 @@ class BloodmoonPanel(QWidget):
         self.probe_tree.setAlternatingRowColors(True)
         self.probe_tree.setMinimumHeight(240)
         probe_layout.addWidget(self.probe_tree, 1)
-        layout.addWidget(self.probe_box)
+        # 战旗探测已永久停用（降低服务器负载）：控件保留给旧代码引用，但不再显示。
+        self.probe_box.hide()
 
-        self.speed_box = QGroupBox("自动赶路（直接请求）")
+        self.speed_box = QGroupBox("自动赶路（UI触发：点游戏「加速行军」）")
         speed_layout = QVBoxLayout(self.speed_box)
         speed_layout.addWidget(self.sub_switches['speed_up'])
         speed_form = QFormLayout()
@@ -854,13 +856,19 @@ class BloodmoonPanel(QWidget):
         self.speed_interval.setSpecialValueText("跟随游戏间隔")
         self.speed_interval.setToolTip("0：读取游戏 MarchSpeedUpCD；正数：使用自定义秒数，支持三位小数（例如0.25秒）。8～10秒窗口内最多尝试一次，仍遵守请求间隔；低于8秒不发送。")
         speed_form.addRow("赶路请求间隔（0跟随游戏）", self.speed_interval)
+        # UI触发只按游戏自己的加速冷却（MarchSpeedUpCD）点击，自定义间隔不再生效。
+        speed_form.setRowVisible(self.speed_interval, False)
+        speed_hint = QLabel("开始行军、行军刷新时自动打开目的地的建筑面板并点「加速行军」；冷却跟随游戏，"
+                            "剩余时间低于游戏下限或道具不足时不点。")
+        speed_hint.setWordWrap(True)
+        speed_layout.addWidget(speed_hint)
         speed_layout.addLayout(speed_form)
         self.speed_status = QLabel("未启用")
         self.speed_status.setWordWrap(True)
         speed_layout.addWidget(self.speed_status)
         layout.addWidget(self.speed_box)
 
-        self.attack_box = QGroupBox("自动攻击（当前节点扫描、直接请求）")
+        self.attack_box = QGroupBox("自动攻击（当前节点）")
         attack_layout = QVBoxLayout(self.attack_box)
         attack_layout.addWidget(self.sub_switches['attack'])
         attack_form = QFormLayout()
@@ -878,9 +886,9 @@ class BloodmoonPanel(QWidget):
         attack_form.addRow("攻击顺序", self.attack_lowest_first)
         self.attack_mode = QComboBox()
         self.attack_mode.setObjectName("bloodmoon.attack.mode")
-        self.attack_mode.addItem("事件触发", "event")
+        self.attack_mode.addItem("UI触发", "event")
         self.attack_mode.addItem("提前量循环", "predictive")
-        self.attack_mode.setToolTip("事件触发：己方到达节点、己方战斗结束、敌方到达或攻击资格变化后重新选敌。开启模式或修改选敌条件时也检查一次；等待实际数据同步，不提前发包。")
+        self.attack_mode.setToolTip("UI触发：己方到达建筑、己方战斗结束、本节点玩家变化时，打开本节点的队列详情并点游戏的「攻击」按钮。提前量循环：插件直接发挑战请求。")
         attack_form.addRow("攻击模式", self.attack_mode)
         self.attack_lead = QSpinBox()
         self.attack_lead.setRange(0, 10000)
@@ -906,7 +914,7 @@ class BloodmoonPanel(QWidget):
         self.attack_latency_status.setWordWrap(True)
         dynamic_row.addWidget(self.attack_latency_status, 1)
         attack_form.addRow(dynamic_row)
-        attack_hint = QLabel("只攻击战力低于我方、且低于此上限的玩家；0 表示只按我方战力筛选。提前量循环：每隔 y 毫秒选敌并挑战，允许在提前窗口尝试即将到达的目标，不等待旧包回执。事件触发：己方到达、己方战斗结束、敌方到达或资格变化时重新选敌；开启模式或修改选敌条件也检查一次。仅攻击已驻留且待命的目标，不使用提前量和循环间隔；没有合法目标则等待下一次相关刷新，同批刷新合并处理，已发出的挑战不会因修改配置而重复发送。")
+        attack_hint = QLabel("只攻击战力低于我方、且低于此上限的玩家；0 表示只按我方战力筛选。提前量循环：每隔 y 毫秒选敌并挑战，允许在提前窗口尝试即将到达的目标，不等待旧包回执。UI触发：己方到达建筑、己方战斗结束、本节点玩家变化时，自动打开本节点的队列详情，从游戏显示「攻击」按钮的玩家里选一个并点击（与手点相同）；不使用提前量和循环间隔。有合法目标才打开界面；被拒绝或接受后3秒未开战的目标，等它状态变化后再试，其他合法目标立即尝试。紧急撤离也改为点击目标己方节点的「行军」按钮：待命时立即点，行军或战斗中等到达或战斗结束再点。")
         attack_hint.setWordWrap(True)
         attack_layout.addWidget(attack_hint)
         attack_layout.addLayout(attack_form)
@@ -927,7 +935,8 @@ class BloodmoonPanel(QWidget):
         self.voice_box = QGroupBox("语音辅助")
         voice_layout = QVBoxLayout(self.voice_box)
         voice_layout.addWidget(self.sub_switches['voice_assist'])
-        layout.addWidget(self.voice_box)
+        # 语音辅助已永久停用：不再显示。
+        self.voice_box.hide()
 
         bottom = QHBoxLayout()
         self.diagnose_button = QPushButton("诊断当前战场数据")
@@ -1158,7 +1167,8 @@ class BloodmoonPanel(QWidget):
         bloodmoon = self.store.snapshot().get('bloodmoon') or {}
         master, ready = bool(bloodmoon.get('enabled')), getattr(self, '_ready', False)
         names = {'speed_up': '赶路', 'attack': '挑战', 'stealth_mark': '隐匿标注', 'voice_assist': '语音'}
-        running = [names[key] for key, _title in self.SUB_SWITCHES if (bloodmoon.get(key) or {}).get('enabled')]
+        running = [names[key] for key, _title in self.SUB_SWITCHES
+                   if key != 'voice_assist' and (bloodmoon.get(key) or {}).get('enabled')]
         if getattr(self, '_probe_running', False):
             running.insert(0, '战旗探测')
         if not master:

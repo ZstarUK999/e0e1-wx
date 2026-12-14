@@ -38,6 +38,9 @@ def _decision(name: str, payload: dict) -> None:
         LOG.log(level, '血月决策 %s %s', name, encoded)
         _DECISION_LOG[name] = (encoded, now)
 
+# 战旗探测（含每5秒一次的玩家资料战力查询）为降低服务器负载永久关闭，面板也不再显示。
+FLAG_PROBE_DISABLED = True
+
 SOURCE_TEXT = {
     'season_map': '战场同步数据（含战旗）',
     'preview_signup': '入场前报名名单（战旗未下发）',
@@ -109,6 +112,11 @@ class SeasonFeature:
 
     async def handle(self, op: str, args: dict) -> None:
         LOG.info('血月面板操作：op=%s args=%r injected=%s battles=%s', op,args,self._injected,self._battles)
+        if op == 'probe' and FLAG_PROBE_DISABLED:
+            self.set_probing(False)
+            if args.get('on'):
+                self.panel.set_message('战旗探测已永久停用（降低服务器负载）')
+            return
         if op == 'probe' and args.get('on') and not (self.store.snapshot().get('bloodmoon') or {}).get('enabled'):
             LOG.info('血月探测未启动：总开关关闭 op=%s args=%r', op, args)
             self.panel.set_message('请先开启血月总开关，再开始战旗探测')
@@ -153,6 +161,7 @@ class SeasonFeature:
         self._overlay_control_seq = 0
 
     def set_probing(self, on: bool) -> None:
+        on = bool(on) and not FLAG_PROBE_DISABLED
         if bool(on) != self._probing:
             self._power_epoch += 1
         self._probing = bool(on)

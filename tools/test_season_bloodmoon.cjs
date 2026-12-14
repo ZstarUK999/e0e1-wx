@@ -84,6 +84,16 @@ function fixture(options = {}) {
       return move.arrive-now < 10000 ? '剩余时间不足10秒' : '';
     } };
   if (options.noNativeCheck) delete op.getSpeedUpDisabledReason;
+  op._seasonMap=scene;op._marchDisabledReason='';
+  op.performSpeedUp=async function(showToast){
+    if(move.arrive-now<conf.MarchSpeedUpMinTime*1000)return {ok:false,errMsg:'行军时间小于'+conf.MarchSpeedUpMinTime+'秒时，无法加速行军'};
+    let reply;try{reply=await manager.service(rpc.moveSpeedUp,{warId:7});}catch(e){return {ok:false,errMsg:'加速失败'};}
+    if(reply.err)return {ok:false,errMsg:reply.err.error||'加速失败'};
+    this._speedCooldownUntil=now+conf.MarchSpeedUpCD*1000;return {ok:true};};
+  op.onStartMarch=async function(){if(this._marchDisabledReason)return;await this._seasonMap.requestMarchTo(this._bx,this._by);};
+  scene.requestMarchTo=async function(x,y){if(me.state!==1 || typeof module.startMove!=='function')return false;
+    const path=scene.sourceMap.navPath(me.position.x,me.position.y,x,y);
+    const reply=await module.startMove({path,to:{x,y},warId:module.enteredMapId});return !!reply && reply.err==null;};
   let dialog = null;
   function sendSpeed() {
     if (options.unrelated) manager.service(rpc.background,{});
@@ -97,7 +107,7 @@ function fixture(options = {}) {
   op.btn_speed_up = button('speed', speedClick);
   if (options.disabledButton) op.btn_speed_up.interactable = false;
   if(options.staleSelection){op._bx=99;op._by=99;op._speedUpDisabledReason='旧建筑按钮状态';op.btn_speed_up.node.activeInHierarchy=false;}
-  let queue = null;
+  let queue = null;const queueOpens=[],toasts=[];
   const cell = {lab_name:{string:enemy.name},btn_attack:button('attack',()=>manager.service(rpc.startPVPBattle,{warId:7,targetId:options.wrongRow?1:2}).catch(()=>{}), options.wrongRow ? me : enemy)};
   class MarkNode {
     constructor(name){this.name=name;this.isValid=true;this.children=[];this.activeInHierarchy=true;}
@@ -153,7 +163,9 @@ function fixture(options = {}) {
   const context = {console:{info:(...v)=>logs.push(v)}, ROLE:me, seasonModule:module,
     System:{import:async name=>mods[name.replace('chunks:///_virtual/','')]},
     UIManager:{ins:{findOpen(cfg){assert.equal(typeof cfg,'object','UIManager requires configuration object');const name=cfg.id;assert.equal(cfg,uiConfig[name]);return name==='SeasonMapUI'?{view:{op}}:name==='SeasonQueueDetailUI'?queue:name==='SeasonMarchSpeedUpUI'?dialog:null;},
-      open(cfg,params){assert.equal(cfg,uiConfig.SeasonQueueDetailUI,'open must use original config object');queue={buildingX:params.buildingX,buildingY:params.buildingY,attackEntries:[{roleId:2,role:enemy}],defenseEntries:[],view:{list_attack:list},module, isSameLegion:role=>role.lId>0 && role.lId===me.lId, canAttack(role){return originalCanAttack ? originalCanAttack(me,{idle:1}).call(this,role) : role.lId!==me.lId && me.state===1;}};}}},
+      open(cfg,params){assert.equal(cfg,uiConfig.SeasonQueueDetailUI,'open must use original config object');queueOpens.push(params);queue={buildingX:params.buildingX,buildingY:params.buildingY,attackEntries:[{roleId:2,role:enemy}],defenseEntries:[],view:{list_attack:list},module, isSameLegion:role=>role.lId>0 && role.lId===me.lId, canAttack(role){return originalCanAttack ? originalCanAttack(me,{idle:1}).call(this,role) : role.lId!==me.lId && me.state===1;},
+        refresh(){const snap=this.module.getBuildingOpSnapshot(this.buildingX,this.buildingY);this.attackEntries=snap.attackQueue.filter(e=>e.role && e.role.state!==3);this.defenseEntries=snap.defenseQueue.filter(e=>e.role && e.role.state!==3);},
+        async tryStartBattle(role){const mine=this.module.getSeasonMapMyRole();if(mine.state===3){toasts.push('您正在战斗中，请稍后再试！');return;}const reply=await this.module.startPVPBattle({targetId:role.id,warId:this.module.enteredMapId});toasts.push(reply.err?reply.err.error||'挑战失败':'已发起挑战');}};}}},
     Date:class extends Date { static now(){return now;} }, setTimeout:timers,clearTimeout(){},
     setInterval(fn){intervals.set(++intervalId,fn);return intervalId;}, clearInterval(id){intervals.delete(id);}, eval:undefined, Function:undefined
   };
@@ -182,7 +194,7 @@ function fixture(options = {}) {
     scene._dirtyMarch=false;
     return scene._flyFishManager.rows;
   }
-  return {api:context.e0e1Season,me,enemy,move,data,op,sent,rpc,logs,run,manager,row,cell,module,ui:context.UIManager.ins,uiConfig,context,exitSignal,listeners,helper,originalHide,scene,renderMarches,intervals,signals};
+  return {api:context.e0e1Season,me,enemy,move,data,op,sent,rpc,logs,run,manager,row,cell,module,ui:context.UIManager.ins,uiConfig,context,exitSignal,listeners,helper,originalHide,scene,renderMarches,intervals,signals,queueOpens,toasts};
 }
 
 async function test(name, fn) { await fn(); console.log('PASS',name); }
@@ -413,7 +425,7 @@ async function test(name, fn) { await fn(); console.log('PASS',name); }
     f.api.version='old-fixture';
     await f.run(vm.runInNewContext('(async()=>{'+source+'})()',f.context));
     const updated=f.context.e0e1Season;
-    assert.equal(updated.version,'2026-11-28-bloodmoon-map-scope-v38');assert.notEqual(updated,f.api);
+    assert.equal(updated.version,'2026-12-14-bloodmoon-ui-trigger-v39');assert.notEqual(updated,f.api);
     assert.equal((await f.run(updated.march())).speed_up.times,1);
     assert.equal((await f.run(updated.speedUp({max_times:1}))).ok,false);
     assert.equal(f.sent.length,1);
@@ -1035,6 +1047,43 @@ async function test(name, fn) { await fn(); console.log('PASS',name); }
     await advance(f,0);assert.equal(f.packets.length,1);
   });
 
+  await test('UI mode opens the queue window of my node and challenges through its own attack handler',async()=>{
+    const f=controlledFixture();
+    await f.run(f.api.automationConfigure(autoConfig({mode:'event'})));
+    assert.equal(f.packets.length,1);assert.equal(f.packets[0].params.targetId,2);
+    assert.deepEqual(f.queueOpens.map(p=>[p.buildingX,p.buildingY]),[[1,1]]);
+    f.packets[0].resolve({err:null,resp:{}});await advance(f,0);
+    assert.deepEqual(f.toasts,['已发起挑战']);
+    const events=(await f.run(f.api.automationEvents())).events;
+    assert(events.some(e=>e.kind==='challenge_sent' && e.detail.mode==='ui'));
+  });
+  await test('UI mode never opens the queue window when nobody is attackable',async()=>{
+    const f=controlledFixture();f.enemy.planPower=[2000];
+    await f.run(f.api.automationConfigure(autoConfig({mode:'event'})));
+    f.signals.roleUpdated.emit();await advance(f,1000);
+    assert.equal(f.queueOpens.length,0);assert.equal(f.packets.length,0);
+  });
+  await test('UI mode tries another legal target right after a rejection and retries a target once it changes',async()=>{
+    const f=controlledFixture(),weak={id:3,name:'weak',lId:20,state:1,power:200,planPower:[200]};
+    f.data.roles.set(3,weak);f.data.buildings.get('1_1').members.add(3);
+    f.module.getBuildingOpSnapshot=()=>({attackQueue:[{role:f.enemy},{role:weak}],defenseQueue:[]});
+    await f.run(f.api.automationConfigure(autoConfig({mode:'event',lowest_power_first:true})));
+    assert.equal(f.packets[0].params.targetId,3);
+    f.packets[0].resolve({err:{code:7,error:'denied'},resp:{}});await advance(f,0);
+    assert.equal(f.packets.length,2);assert.equal(f.packets[1].params.targetId,2);
+    f.packets[1].resolve({err:{code:7,error:'denied'},resp:{}});await advance(f,1000);
+    assert.equal(f.packets.length,2,'both deferred, nothing changed');
+    weak.planPower=[210];f.signals.roleUpdated.emit();await advance(f,0);
+    assert.equal(f.packets.length,3);assert.equal(f.packets[2].params.targetId,3);
+  });
+  await test('UI mode releases an accepted challenge that never turns into a battle',async()=>{
+    const f=controlledFixture();
+    await f.run(f.api.automationConfigure(autoConfig({mode:'event'})));
+    f.packets[0].resolve({err:null,resp:{}});await advance(f,2900);assert.equal(f.packets.length,1);
+    await advance(f,200);assert.equal(f.packets.length,1,'same unchanged target stays deferred');
+    f.enemy.power=501;f.signals.roleUpdated.emit();await advance(f,0);
+    assert.equal(f.packets.length,2,'no permanent lock after an accepted challenge without battle');
+  });
   await test('autonomous JS sends repeatedly with one configure call and unresolved replies',async()=>{
     const f=controlledFixture();let reads=0;const original=f.module.getBuildingOpSnapshot;
     f.module.getBuildingOpSnapshot=(...args)=>{reads++;return original(...args);};
@@ -1107,25 +1156,36 @@ async function test(name, fn) { await fn(); console.log('PASS',name); }
     await advance(f,1000);assert.equal(f.packets.length,continued);
     await f.run(f.api.stop());await advance(f,500);assert.equal(f.packets.length,continued);
   });
-  await test('autonomous speed uses fractional interval and needs no per-operation bridge calls',async()=>{
+  await test('autonomous speed clicks the native speed button on the destination and follows game cooldown',async()=>{
     const f=fixture(),times=[];const service=f.manager.service;
     f.manager.service=(fn,args)=>{if(fn===f.rpc.moveSpeedUp)times.push(f.context.Date.now());return service(fn,args);};
+    f.op._bx=9;f.op._by=9;
     await f.run(f.api.automationConfigure(autoConfig({enabled:false},{enabled:true,interval_seconds:.25,max_times:2})));
     await advance(f,700);
-    assert.equal(f.sent.length,2);assert.deepEqual(times,[100000,100250]);
+    assert.equal(f.op._bx,2);assert.equal(f.op._by,2);
+    assert.deepEqual(times,[100000],'custom sub-second interval is ignored; game cooldown applies');
+    await advance(f,30000);
+    assert.equal(times.length,2);assert(times[1]-times[0]>=30000);
     assert.equal((await f.run(f.api.automationEvents())).speed_times,2);
-    await advance(f,1000);assert.equal(f.sent.length,2);
+    await advance(f,60000);assert.equal(times.length,2,'max_times stops clicking');
+    assert((await f.run(f.api.automationEvents())).events.some(e=>e.kind==='speed_sent' && e.detail.mode==='ui'));
   });
-  await test('slow or uncertain speed response does not block autonomous attack timer',async()=>{
+  await test('speed stops below the game minimum and a new march wakes it by signal',async()=>{
+    const f=fixture();f.move.arrive=105000;
+    await f.run(f.api.automationConfigure(autoConfig({enabled:false},{enabled:true})));
+    await advance(f,5000);assert.equal(f.sent.length,0);
+    assert.match((await f.run(f.api.automationEvents())).speed_status,/剩余不足/);
+    f.move.start=f.context.Date.now();f.move.arrive=f.context.Date.now()+300000;f.move.to={x:3,y:3};
+    f.signals.marchUpdated.emit();await advance(f,0);
+    assert.equal(f.sent.length,1);assert.equal(f.op._bx,3);
+  });
+  await test('slow speed response does not block autonomous attack timer or duplicate clicks',async()=>{
     const f=controlledFixture({delay:30000});f.me.state=2;f.move.arrive=110000;
     f.data.buildings.set('2_2',{members:new Set([2])});
     await f.run(f.api.automationConfigure(autoConfig({lead_ms:10000,interval_ms:75},
-      {enabled:true,interval_seconds:.25,max_times:1})));
-    await advance(f,500);
-    assert(f.sent.length>=1);assert(f.packets.length>=6);
-    await advance(f,8000);assert(f.packets.length>=100);
-    assert.equal((await f.run(f.api.diagnose())).uncertain,true);
-    assert((await f.run(f.api.automationEvents())).events.some(e=>e.kind==='speed_stopped' && e.level==='ERROR'));
+      {enabled:true,max_times:1})));
+    await advance(f,8000);
+    assert.equal(f.sent.length,1);assert(f.packets.length>=6);
     await f.run(f.api.stop());const count=f.packets.length;
     await advance(f,1000);assert.equal(f.packets.length,count);
   });
@@ -1165,7 +1225,7 @@ async function test(name, fn) { await fn(); console.log('PASS',name); }
     await advance(f,1000);
     assert.equal(reads,0);
     assert.equal((await f.run(f.api.automationEvents())).scan_ready,false);
-    f.me.state=2;
+    f.me.state=2;f.signals.mySeasonRoleStateChanged.emit();
     await advance(f,1000);
     assert.equal((await f.run(f.api.automationEvents())).scan_ready,true);
     assert(reads>0);
@@ -1279,16 +1339,27 @@ async function test(name, fn) { await fn(); console.log('PASS',name); }
     f.module.startMove=params=>new Promise((resolve,reject)=>moves.push({params,resolve,reject,at:f.context.Date.now()}));
     return {...f,moves};
   }
-  await test('retreat pauses attack immediately and repeats move requests without waiting for replies',async()=>{
+  await test('retreat pauses attack and clicks the native march button once on the friendly node',async()=>{
     const f=retreatFixture();await f.run(f.api.automationConfigure(autoConfig({interval_ms:200})));
     assert.equal(f.packets.length,1);
     const result=await f.run(f.api.emergencyRetreat({on:true}));
     assert.equal(result.retreat.active,true);assert.equal(f.moves.length,1);assert.equal(f.moves[0].params.to.x,3);
-    await advance(f,400);assert.equal(f.moves.length,3);assert.equal(f.packets.length,1);
-    assert.deepEqual(f.moves.map(p=>p.at),[100000,100200,100400]);
-    f.moves[0].reject(Error('offline'));f.moves[1].resolve({err:{code:7},resp:{}});
-    await advance(f,200);assert.equal(f.moves.length,4);assert.equal(f.packets.length,1);
-    await f.run(f.api.stop());await advance(f,1000);assert.equal(f.moves.length,4);
+    assert.equal(f.op._bx,3);assert.equal(f.op._by,1);
+    await advance(f,2000);assert.equal(f.moves.length,1,'no repeated move packets while the click is unanswered');
+    assert.equal(f.packets.length,1);
+    f.moves[0].resolve({err:null,resp:{}});await advance(f,0);
+    const status=await f.run(f.api.automationEvents());
+    assert.equal(status.retreat.active,false);assert.match(status.retreat.status,/撤离完成/);
+    await advance(f,400);assert(f.packets.length>1,'attack resumes after retreat');
+    await f.run(f.api.stop());await advance(f,1000);assert.equal(f.moves.length,1);
+  });
+  await test('rejected march clicks retry once per second and stop after five attempts',async()=>{
+    const f=retreatFixture();await f.run(f.api.automationConfigure(autoConfig({enabled:false})));
+    await f.run(f.api.emergencyRetreat());
+    for(let n=0;n<5;n++){assert.equal(f.moves.length,n+1);f.moves[n].resolve({err:{code:7},resp:{}});await advance(f,1000);}
+    await advance(f,3000);assert.equal(f.moves.length,5);
+    const status=await f.run(f.api.automationEvents());
+    assert.equal(status.retreat.active,false);assert.match(status.retreat.status,/5次/);
   });
   await test('retreat chooses native shortest route instead of a geometrically nearer friendly node',async()=>{
     const f=retreatFixture();f.data.buildings.delete('1_4');f.data.buildings.delete('3_1');
@@ -1298,54 +1369,48 @@ async function test(name, fn) { await fn(); console.log('PASS',name); }
     await f.run(f.api.automationConfigure(autoConfig({enabled:false})));
     await f.run(f.api.emergencyRetreat());assert.equal(f.moves[0].params.to.x,5);assert.equal(f.moves[0].params.path.length,5);
   });
-  await test('march retreat uses arrival node and the shared lead window',async()=>{
+  await test('march retreat waits for the arrival signal and then clicks from the arrival node',async()=>{
     const f=retreatFixture();f.me.state=2;f.move.to={x:2,y:1};f.move.arrive=101000;
-    await f.run(f.api.automationConfigure(autoConfig({enabled:false,lead_ms:400,interval_ms:200})));
-    await f.run(f.api.emergencyRetreat());assert.equal(f.moves.length,0);
-    await advance(f,599);assert.equal(f.moves.length,0);
-    await advance(f,1);assert.equal(f.moves.length,1);assert.equal(f.moves[0].at,100600);
+    await f.run(f.api.automationConfigure(autoConfig({enabled:false})));
+    await f.run(f.api.emergencyRetreat());await advance(f,3000);assert.equal(f.moves.length,0);
+    assert.match((await f.run(f.api.automationEvents())).retreat.status,/行军结束后点击行军/);
+    f.me.state=1;f.me.position={x:2,y:1};f.data.moveInfos.delete(1);f.signals.mySeasonRoleStateChanged.emit();
+    await advance(f,0);assert.equal(f.moves.length,1);
     assert.equal(f.moves[0].params.path[0].x,2);assert.equal(f.moves[0].params.to.x,3);
-    await advance(f,400);assert.equal(f.moves.length,3);
   });
-  await test('combat retreat shares attack lead timing and never waits for its first receipt',async()=>{
+  await test('combat retreat waits for the battle-end signal and never sends during battle',async()=>{
     const f=retreatFixture();f.me.state=3;f.module.getTimerByRole=()=>({endTime:101000});
-    await f.run(f.api.automationConfigure(autoConfig({enabled:false,lead_ms:400,interval_ms:100})));
-    await f.run(f.api.emergencyRetreat());await advance(f,599);assert.equal(f.moves.length,0);
-    await advance(f,201);assert.equal(f.moves.length,3);assert.equal(f.moves[0].at,100600);
-  });
-  await test('arrival sync ends retreat and late replies cannot prevent automatic attack resuming',async()=>{
-    const f=retreatFixture();await f.run(f.api.automationConfigure(autoConfig()));
-    await f.run(f.api.emergencyRetreat());f.me.position={x:3,y:1};f.me.state=1;f.data.buildings.get('3_1').members=new Set([1,2]);
-    await advance(f,100);let status=await f.run(f.api.automationEvents());assert.equal(status.retreat.active,false);
-    assert.match(status.retreat.status,/撤离完成/);const count=f.moves.length,attacks=f.packets.length;
-    f.moves[0].resolve({err:null,resp:{}});await advance(f,1000);
-    assert.equal(f.moves.length,count);assert(f.packets.length>attacks);
+    await f.run(f.api.automationConfigure(autoConfig({enabled:false})));
+    await f.run(f.api.emergencyRetreat());await advance(f,3000);assert.equal(f.moves.length,0);
+    f.me.state=1;f.exitSignal.emit({buildingId:'1_1'});
+    await advance(f,0);assert.equal(f.moves.length,1);assert.equal(f.moves[0].params.to.x,3);
   });
   await test('desktop configuration preserves the temporary retreat gate without changing attack preference',async()=>{
     const f=retreatFixture();await f.run(f.api.automationConfigure(autoConfig()));
     const status=await f.run(f.api.emergencyRetreat());
     assert.equal(status.overlay_controls.seq,0);assert.equal(Object.keys(status.overlay_controls.patch).length,0);
     await f.run(f.api.automationConfigure(autoConfig({}, {}, {revision:2,control_ack:0})));
-    await advance(f,600);assert.equal(f.packets.length,1);assert(f.moves.length>=3);
+    await advance(f,600);assert.equal(f.packets.length,1);assert.equal(f.moves.length,1);
     assert.equal((await f.run(f.api.automationEvents())).retreat.active,true);
     await f.run(f.api.automationConfigure(autoConfig({enabled:false}, {}, {revision:3,control_ack:0})));
     await f.run(f.api.emergencyRetreat({on:false}));await advance(f,400);assert.equal(f.packets.length,1);
     await f.run(f.api.overlayControl({control:'attack',value:true}));assert(f.packets.length>1);
   });
-  await test('ownership changes retarget retreat; leaving the map stops requests',async()=>{
+  await test('ownership changes retarget the next click; leaving the map stops retreat',async()=>{
     const f=retreatFixture();await f.run(f.api.automationConfigure(autoConfig({enabled:false})));
     await f.run(f.api.emergencyRetreat());f.data.buildings.get('3_1').ownerId=20;
-    await advance(f,200);assert.equal(f.moves[1].params.to.y,4);
-    f.module.enteredMapId=8;await advance(f,100);const count=f.moves.length;
-    assert.equal((await f.run(f.api.automationEvents())).retreat.active,false);
-    f.moves[0].resolve({err:null,resp:{}});await advance(f,500);assert.equal(f.moves.length,count);
+    f.moves[0].resolve({err:{code:7},resp:{}});await advance(f,1000);
+    assert.equal(f.moves.length,2);assert.equal(f.moves[1].params.to.y,4);
+    f.module.enteredMapId=8;f.moves[1].resolve({err:{code:7},resp:{}});await advance(f,1500);
+    assert.equal((await f.run(f.api.automationEvents())).retreat.active,false);assert.equal(f.moves.length,2);
   });
-  await test('already friendly idle role does not send; fighting on a friendly node chooses another',async()=>{
+  await test('already friendly idle role does not send; fighting on a friendly node waits instead of sending',async()=>{
     const f=retreatFixture();f.data.buildings.get('1_1').ownerId=10;
     await f.run(f.api.automationConfigure(autoConfig({enabled:false})));
     assert.equal((await f.run(f.api.emergencyRetreat())).retreat.active,false);assert.equal(f.moves.length,0);
     f.me.state=3;f.module.getTimerByRole=()=>({endTime:100100});
-    await f.run(f.api.emergencyRetreat());assert.equal(f.moves.length,1);assert.equal(f.moves[0].params.to.x,3);
+    assert.equal((await f.run(f.api.emergencyRetreat())).retreat.active,true);
+    await advance(f,1000);assert.equal(f.moves.length,0);
   });
   await test('unreachable or neutral nodes never produce guessed move requests',async()=>{
     const f=retreatFixture();f.scene.sourceMap.navPath=()=>[];
@@ -1533,35 +1598,32 @@ async function test(name, fn) { await fn(); console.log('PASS',name); }
     assert((await f.run(f.api.automationEvents())).events.some(e=>e.kind==='overlay_render_error'));
     await f.run(f.api.stop());assert.equal(f.intervals.size,0);
   });
-  await test('retreat packet timeout is diagnostic and never becomes a loop lock',async()=>{
+  await test('an unanswered march click is not repeated and cancellation stops retreat',async()=>{
     const f=retreatFixture();await f.run(f.api.automationConfigure(autoConfig({enabled:false,interval_ms:200})));
     await f.run(f.api.emergencyRetreat());await advance(f,8200);
-    assert(f.moves.length>=42);
-    const status=await f.run(f.api.automationEvents());assert(status.retreat.active);
-    assert(status.events.some(e=>e.kind==='retreat_timeout'));
-    await f.run(f.api.emergencyRetreat({on:false}));const count=f.moves.length;
-    await advance(f,500);assert.equal(f.moves.length,count);
+    assert.equal(f.moves.length,1);
+    assert((await f.run(f.api.automationEvents())).retreat.active);
+    await f.run(f.api.emergencyRetreat({on:false}));
+    f.moves[0].resolve({err:null,resp:{}});await advance(f,1500);assert.equal(f.moves.length,1);
+    assert.equal((await f.run(f.api.automationEvents())).retreat.active,false);
   });
 
   for(const enabled of [true,false])await test('march confirmation preserves automatic attack setting '+enabled+' without configuration edits',async()=>{
     const f=retreatFixture();await f.run(f.api.automationConfigure(autoConfig({enabled,lead_ms:400,interval_ms:200})));
     const start=await f.run(f.api.emergencyRetreat());assert.equal(start.retreat.active,true);
     assert.equal(start.overlay_controls.seq,0);assert.equal(Object.keys(start.overlay_controls.patch).length,0);
-    await advance(f,200);const moves=f.moves.length,attacks=f.packets.length;
+    const attacks=f.packets.length;
+    f.moves[0].resolve({err:null,resp:{}});
     f.me.state=2;f.move.to={x:3,y:1};f.move.arrive=f.context.Date.now()+1000;
     f.data.buildings.get('3_1').members=new Set([1,2]);
     await advance(f,100);
     const status=await f.run(f.api.automationEvents());assert.equal(status.retreat.active,false);
-    assert.match(status.retreat.status,/已向己方节点行军/);
-    assert.equal(f.moves.length,moves);assert.equal(f.packets.length,attacks,'resume still respects march lead time');
+    assert.match(status.retreat.status,/撤离完成/);
+    assert.equal(f.moves.length,1);assert.equal(f.packets.length,attacks,'resume still respects march lead time');
     assert.equal(status.overlay_controls.seq,0);assert.equal(Object.keys(status.overlay_controls.patch).length,0);
     await advance(f,800);
-    assert.equal(f.moves.length,moves);
+    assert.equal(f.moves.length,1);
     if(enabled)assert(f.packets.length>attacks);else assert.equal(f.packets.length,attacks);
-    for(const packet of f.moves)packet.resolve({err:null,resp:{}});
-    const count=f.packets.length;await advance(f,400);
-    assert.equal((await f.run(f.api.automationEvents())).retreat.active,false);
-    if(enabled)assert(f.packets.length>count);else assert.equal(f.packets.length,count);
   });
   await test('manual retreat cancellation resumes an enabled attack loop without touching its saved switch',async()=>{
     const f=retreatFixture();await f.run(f.api.automationConfigure(autoConfig()));

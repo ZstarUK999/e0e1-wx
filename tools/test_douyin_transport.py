@@ -230,8 +230,11 @@ def test_real_node_python_bridge_reuses_resident_and_damage_script(tmp_path):
             assert (await transport.legion_scan_call('search','测试阴司'))['id'] == '42'
             insight=await transport.season_insight('history')
             assert insight['rows'][0]['warId']=='fixture-war'
-            ranks=await transport.season_insight('ranks',{'warId':'fixture-war'})
-            assert ranks=={'warId':'fixture-war','legions':[],'roles':[]}
+            # 血月排名只读被动截获的游戏回包；游戏里没打开过排名时明确报错，不主动请求。
+            passive=await transport.season_insight('passive')
+            assert passive['installed'] is True and passive['seq']==0
+            with pytest.raises(Exception, match='插件不再主动请求'):
+                await transport.season_insight('ranks',{'warId':'fixture-war'})
             result = await transport._rpc('damage-debug', timeout_ms=30000)
             assert result == {'text':'中文😀'*100000}
             for _ in range(30):

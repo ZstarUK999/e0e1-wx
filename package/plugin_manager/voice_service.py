@@ -14,6 +14,8 @@ from .voice_audio import ClipCache, play, audio_profile
 from .voice_runtime import speak, check_server
 
 LOG = logging.getLogger('plugin_manager')
+# 2026-12-14 用户决定：语音辅助永久隐藏关闭（它按需拉本阴司名单等）。界面不再显示，开关一律视为关闭。
+VOICE_DISABLED = True
 
 
 class VoiceFeature:
@@ -57,6 +59,8 @@ class VoiceFeature:
         return task
 
     def enabled(self):
+        if VOICE_DISABLED:
+            return False
         config = self.store.snapshot()
         bloodmoon = config.get('bloodmoon') or {}
         return bool(self.state.installed and not self.state.closing and bloodmoon.get('enabled') and
@@ -115,6 +119,9 @@ class VoiceFeature:
     def request(self, op, args):
         LOG.info('血月语音[手动操作] op=%s', op)
         if self.state.closing:
+            return
+        if VOICE_DISABLED and op != 'stop':
+            self.panel.set_status('语音辅助已永久停用')
             return
         if op == 'stop':
             self.cancel_manual()

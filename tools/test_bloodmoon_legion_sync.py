@@ -91,12 +91,14 @@ def test_live_roster_is_independent_of_flag_snapshots_and_retains_match_name(tmp
         async def observe(op,args):
             calls.append((op,args))
             return dict(warId='first',rows=rows)
+        polled=[]
+        async def poll_passive(read,epoch):polled.append(epoch)
         runtime=SimpleNamespace(_next_bloodmoon_roster=0,transport=SimpleNamespace(season_insight=observe),
             state=SimpleNamespace(closing=False),session=SimpleNamespace(stale=lambda epoch:False),
-            legion=SimpleNamespace(scanner=SimpleNamespace(db=db)))
+            legion=SimpleNamespace(scanner=SimpleNamespace(db=db)),_poll_passive_capture=poll_passive)
         await PluginRuntime._capture_bloodmoon_roster(runtime,1,10)
         await PluginRuntime._capture_bloodmoon_roster(runtime,1,11)
-        assert calls==[('live_roster',{})]
+        assert calls==[('live_roster',{})] and polled==[1]
         changed=dict(rows[0],name='新名字',legionId=43,legionName='新阴司')
         db.save_bloodmoon_participants('first',[changed])
         db.save_bloodmoon_participants('second',[changed])
@@ -208,28 +210,19 @@ def test_sync_uses_explicit_report_membership_without_guessing_from_conflicts():
     assert {pid:row['legionId'] for pid,row in sync_affiliations(bucket,'w')}=={
         '12000100':'42','12000101':'42'}
 
-def test_search_displays_imported_members_and_only_refreshes_missing_or_stale_profiles(app,tmp_path):
+def test_search_displays_imported_members_without_per_member_requests(app,tmp_path):
+    """阴司透视查询只发阴司预览这一个请求；不再逐个成员发好友查询 / 玩家详情（降低服务器负载）。"""
     async def run():
         panel=LegionPanel(PluginConfigStore(tmp_path/'plugins.json'))
         calls=[]
-        detail_calls=[]
-        has_left=False
         async def lookup(op,ids):
-            if op=='player_details':
-                detail_calls.extend(ids)
-                return [dict(id=pid,value=dict(id=pid,maxFightPower=90000,personalInfluence=17760000,level=33)) for pid in ids]
-            pids=ids if isinstance(ids,list) else [ids]
-            calls.extend(pids)
-            values=[dict(id=int(pid),name='最新玩家',fightPower=123,
-                         legionId='77' if has_left and pid=='12000101' else '42',sName='540服') for pid in pids]
-            return [dict(id=pid,value=value) for pid,value in zip(pids,values)] if isinstance(ids,list) else values[0]
+            calls.append((op,ids));return []
         async def read(lid):
             assert lid=='42'
             return dict(id=lid,name='最新阴司',members=[dict(id='12000100',name='预览成员')],memberNum=2)
         state=SimpleNamespace(installed=None,closing=False)
         feature=LegionFeature(SimpleNamespace(legion_scan_call=lookup,legion_read=read),state,panel)
         scanner=feature.scanner
-        scanner.db.record(12000100,dict(id=12000100,name='今日已更新',fightPower=999,legionId='42',sName='540服'))
         scanner.import_bloodmoon(groups())
         assert not scanner.enabled
         feature.request('血月阴司')
@@ -237,36 +230,35 @@ def test_search_displays_imported_members_and_only_refreshes_missing_or_stale_pr
         state.installed='s'
         feature.request('血月阴司')
         await feature.job
-        assert calls==['12000101']
-        assert detail_calls==['12000100','12000101']
-        influence=next(i for i,(key,_) in enumerate(COLUMNS) if key=='personalInfluence')
-        assert [panel.table.item(row,influence).text() for row in range(2)]==['1776','1776']
-        source=next(i for i,(key,_) in enumerate(COLUMNS) if key=='membershipSource')
+        assert calls==[]
         assert panel.table.rowCount()==2
+        source=next(i for i,(key,_) in enumerate(COLUMNS) if key=='membershipSource')
         assert {panel.table.item(row,source).text() for row in range(2)}=={'阴司预览','血月探测'}
-        assert any(panel.table.item(row,1).text()=='最新玩家' for row in range(2))
-        feature.request('42')
-        await feature.job
-        assert calls==['12000101']
-        with scanner.db.connect() as con:
-            con.execute("UPDATE scan_players SET updated_at='2000-01-01' WHERE id=12000100")
-            con.execute("UPDATE scan_players SET server_name='',server_no=NULL WHERE id=12000101")
-        has_left=True
-        panel.accept(dict(id='99',name='仅自动浏览',members=[]))
-        panel.search_history.click()
-        history=panel.findChild(QDialog).findChild(QListWidget)
-        assert history.count()==1 and '最新阴司' in history.item(0).text()
-        history.itemDoubleClicked.emit(history.item(0))
-        assert panel.selected=='42' and panel.table.rowCount()==2
-        await feature.job
-        assert calls==['12000101','12000100','12000101']
-        assert detail_calls==['12000100','12000101']
-        status=next(i for i,(key,_) in enumerate(COLUMNS) if key=='membershipStatus')
-        member_status={panel.table.item(row,0).text():panel.table.item(row,status).text()
-                       for row in range(panel.table.rowCount())}
-        assert member_status=={'12000100':'在阴司','12000101':'已离开'}
+        assert '在游戏里查看' in panel.message.text()
+        assert panel.tabs.indexOf(panel.scan)==-1,'区段扫描页不再显示'
         panel.close()
     asyncio.run(run())
+
+
+def test_passive_capture_triggers_reads_only_when_new_data_arrives():
+    async def run():
+        statuses=[dict(installed=True,kinds={'boss':1}),dict(installed=True,kinds={'boss':1}),
+                  dict(installed=True,kinds={'boss':2,'activity':3}),dict(installed=True,kinds={'boss':2,'activity':3,'ranks':4})]
+        async def read(op,args):
+            assert op=='passive';return statuses.pop(0)
+        boss=[];insight_ops=[];refreshed=[]
+        legion=SimpleNamespace(job=None,request_boss=lambda:boss.append(1))
+        insight=SimpleNamespace(job=None,request=lambda op,args:insight_ops.append(op),
+            panel=SimpleNamespace(refresh_history=lambda:refreshed.append(1)))
+        runtime=SimpleNamespace(_passive_seen=None,state=SimpleNamespace(closing=False,installed='s'),
+            session=SimpleNamespace(stale=lambda epoch:False),transport=SimpleNamespace(legion_boss_read=None),
+            legion=legion,season_insight=insight)
+        for _ in range(4):
+            await PluginRuntime._poll_passive_capture(runtime,read,1)
+        # 第一拍只记起点；没有变化不读；变化后各读一次；忙时（这里不忙）留到下一拍。
+        assert boss==[1] and insight_ops==['activity'] and refreshed==[1]
+    asyncio.run(run())
+
 
 def test_runtime_platform_guard_and_sync_feedback(app,tmp_path):
     panel=SeasonInsightPanel(PluginConfigStore(tmp_path/'plugins.json'))

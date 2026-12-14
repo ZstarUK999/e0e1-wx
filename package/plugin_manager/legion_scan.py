@@ -1,4 +1,8 @@
-"""阴司区段扫描的页面和单请求调度器。"""
+"""阴司区段扫描的页面和单请求调度器。
+
+2026-12-14 起为降低服务器负载永久停用：调度器不再发起任何查询，页面不再挂到界面上；
+LegionScanStore（阴司数据库）仍被阴司透视、血月同步、玩家详情等功能共用。
+"""
 import asyncio
 import time
 import logging
@@ -14,6 +18,9 @@ from .power_format import format_power
 LOG=logging.getLogger('plugin_manager')
 BEIJING=timezone(timedelta(hours=8))
 IDLE_SCAN_RECHECK_SECONDS = 15
+# 区段扫描永久关闭：逐ID好友查询是插件最大的请求量来源。
+SCAN_DISABLED = True
+DISABLED_TEXT = '区段扫描已永久停用（降低服务器负载）；阴司数据库仍可查看'
 
 
 def relative_online(value,online=None,now_seconds=None):
@@ -204,9 +211,9 @@ class LegionScanner:
         self.halted=self.db.halt_reason()
         if self.halted:self.panel.status.setText(self.halted)
         self.ready_session=None
-        self.auto_start=auto_start
-        self.enabled=auto_start
-        self.control_enabled=True
+        self.auto_start=bool(auto_start) and not SCAN_DISABLED
+        self.enabled=self.auto_start
+        self.control_enabled=not SCAN_DISABLED
         self.enabled_session=state.installed
         self.timer=QTimer(panel);self.timer.setInterval(100)
         self.timer.timeout.connect(self.schedule)
@@ -226,6 +233,7 @@ class LegionScanner:
         self._sync_timer()
 
     def set_auto_start(self,enabled):
+        enabled=bool(enabled) and not SCAN_DISABLED
         if enabled==self.auto_start:return
         self.auto_start=enabled
         self.enabled=enabled
@@ -234,6 +242,7 @@ class LegionScanner:
         if not enabled:self.panel.status.setText('区段扫描自动启动已关闭；当前查询结束后停止，可手动继续')
 
     def enable_session(self):
+        if SCAN_DISABLED:return
         self.enabled=True
         self.enabled_session=self.state.installed
         self.next_request=0
@@ -252,10 +261,12 @@ class LegionScanner:
         return self.control_enabled and not self.state.closing and session==self.state.installed
 
     def set_control_enabled(self, enabled):
-        self.control_enabled=enabled
+        self.control_enabled=bool(enabled) and not SCAN_DISABLED
         self._sync_timer()
 
     def create(self, text):
+        if SCAN_DISABLED:
+            self.panel.status.setText(DISABLED_TEXT);return
         if not text:self.panel.status.setText('请输入阴司名称或ID');return
         if not self.state.installed or self.state.closing:self.panel.status.setText('请先连接游戏并完成挂载');return
         self.enable_session()
@@ -281,6 +292,7 @@ class LegionScanner:
             self.panel.add.setEnabled(True);self.next_request=time.monotonic()+self.db.interval()
 
     async def poll(self):
+        if SCAN_DISABLED:return
         if self.foreground_search or not self.control_enabled or not self.enabled:return
         if self.halted:
             self.panel.status.setText(self.halted);return

@@ -696,11 +696,11 @@ return {{resident_id:id,capabilities:['lazy-v1']}};
         return await self._evaluate("(async()=>{const r=globalThis.__e0e1PluginRuntime;return (await r.ensure('startup'))();})()",self.context_id,timeout_ms=2000)
 
     async def season_insight(self, op, args=None):
-        if op not in ('history','ranks','reports','replay','replay_status','statistics','legion_roster','guard_count','live_roster'):
+        if op not in ('history','ranks','reports','replay','replay_status','statistics','legion_roster','guard_count','live_roster','passive'):
             raise ValueError('未知血月数据操作')
         source=Path(__file__).with_name('season_insight_runtime.js').read_text(encoding='utf-8')
         expression='(async()=>{'+source+'\nreturn await seasonInsight(globalThis,'+json.dumps(op)+','+json.dumps(args or {},ensure_ascii=False,allow_nan=False)+');})()'
-        return await self._evaluate(expression,self.context_id,timeout_ms=3000 if op=='live_roster' else 15000)
+        return await self._evaluate(expression,self.context_id,timeout_ms=3000 if op in ('live_roster','passive') else 15000)
 
     async def flag_upgrade_read(self):
         if not self.connected or self.context_id is None:

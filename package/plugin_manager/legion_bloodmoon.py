@@ -57,7 +57,7 @@ class LegionBloodmoonPanel(QWidget):
         self.selector = QComboBox()
         self.selector.setMinimumWidth(280)
         self.fetch = QPushButton('查看统计')
-        self.refresh = QPushButton('重新拉取本场')
+        self.refresh = QPushButton('重新读取本场')
         self.refresh.setEnabled(False)
         self.export = QPushButton('导出 CSV')
         self.export.setEnabled(False)

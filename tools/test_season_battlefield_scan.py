@@ -176,12 +176,15 @@ def test_stop_preserves_report_cache_and_scan_can_continue(tmp_path):
     asyncio.run(run())
 
 
-def test_refresh_button_dispatches_selected_battlefield_scan(tmp_path):
+def test_refresh_button_reads_ranks_without_battlefield_scan_and_syncs(tmp_path):
+    """全场扫描已永久停用：读取 / 刷新只读排名（被动截获的数据），读到即同步阴司，不逐人拉战报。"""
     async def run():
         app,panel,transport,feature=prepare(tmp_path)
         original=transport.season_insight
         ranks=panel.cache[panel.account]['ranks']['war']
+        ops=[];payloads=[];panel.sync_requested.connect(payloads.append)
         async def fetch(op,args):
+            ops.append(op)
             if op=='history':return dict(account=panel.account,rows=[dict(warId='war',bTimeId=1,name='血月')])
             if op=='ranks':return ranks
             return await original(op,args)
@@ -189,10 +192,16 @@ def test_refresh_button_dispatches_selected_battlefield_scan(tmp_path):
         panel.set_ready(True)
         panel.refresh.click()
         await feature.job
-        await asyncio.sleep(0)  # pending scan is dispatched after history releases the read slot
+        await asyncio.sleep(0)  # pending ranks read is dispatched after history releases the read slot
         await feature.job
-        assert panel.cache[panel.account]['battlefield_scans']['war']['complete']
-        assert panel.tabs.currentIndex()==1 and panel.roles.rowCount()==5
+        assert ops==['history','ranks']
+        assert 'war' not in panel.cache[panel.account].get('battlefield_scans',{})
+        assert len(payloads)==1 and payloads[0]['auto']
+        assert panel.stop_scan.isHidden()
+        # 旧的 scan 入口也只按排名处理
+        feature.request('scan',dict(warId='war',bTimeId=1,name='血月',live=True))
+        await feature.job
+        assert ops[-1]=='ranks' and 'war' not in panel.cache[panel.account].get('battlefield_scans',{})
         panel.close()
     asyncio.run(run())
 

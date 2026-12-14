@@ -11,6 +11,27 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 import pytest
 from PySide6.QtWidgets import QApplication
 from package.plugin_manager.store import PluginConfigStore, default_config, validate_config
+from package.plugin_manager import voice_service as voice_service_module
+
+
+@pytest.fixture(autouse=True)
+def voice_logic_enabled(request, monkeypatch):
+    """语音辅助已永久停用；其余用例仍验证保留的语音逻辑，所以临时打开。"""
+    if request.node.name!='test_voice_assist_is_permanently_disabled':
+        monkeypatch.setattr(voice_service_module, 'VOICE_DISABLED', False)
+
+
+def test_voice_assist_is_permanently_disabled(tmp_path):
+    assert voice_service_module.VOICE_DISABLED is True
+    store=PluginConfigStore(tmp_path/'plugins.json')
+    config=store.snapshot()
+    config['bloodmoon']['enabled']=True
+    config['bloodmoon']['voice_assist']['enabled']=True
+    store.save(config) if hasattr(store,'save') else None
+    feature=voice_service_module.VoiceFeature.__new__(voice_service_module.VoiceFeature)
+    feature.store=store
+    feature.state=SimpleNamespace(installed='s',closing=False)
+    assert feature.enabled() is False
 from package.plugin_manager.voice_config import (default_voice, integer_chinese, speak_number,
     power_spoken, alert_fragments, generation_fragments, validate_voice)
 from package.plugin_manager.voice_audio import ClipCache, resolve_output

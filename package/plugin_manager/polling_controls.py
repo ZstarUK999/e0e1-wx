@@ -38,5 +38,4 @@ def install_switches(pages, store):
     ):
         if page in pages:
             add_switch(pages[page], store, key, label)
-    if 'legion' in pages:
-        add_switch(pages['legion'].scan, store, 'legion_scan_enabled', '启用区段扫描及成员自动更新（关闭即暂停，保留断点）')
+    # 区段扫描已永久停用，不再提供 legion_scan_enabled 开关。

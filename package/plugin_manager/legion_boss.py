@@ -134,7 +134,9 @@ class LegionBossPanel(QWidget):
         self.rows = []
         layout = QVBoxLayout(self)
         top = QHBoxLayout()
-        self.refresh = QPushButton('拉取成员战报、贡献排名与Boss伤害')
+        self.refresh = QPushButton('读取游戏里已打开的跨服战场数据')
+        self.refresh.setToolTip('插件不再主动请求：先在游戏里打开跨服战场的 Boss 伤害排名、贡献排名、战场日志（翻到想看的页），'
+                                '插件会截获游戏收到的数据并自动刷新；这个按钮只重新整理已截获的数据。')
         self.refresh.clicked.connect(self.requested.emit)
         top.addWidget(self.refresh)
         self.filter = QComboBox()
@@ -201,7 +203,7 @@ class LegionBossPanel(QWidget):
             f"{data['bossName']} · 战场 {data.get('bfId', '—')} · 成员 {len(rows)} 人 · "
             f"已确认参与 {count} 人 · 未参与 / 未上榜 {len(rows)-count} 人")
         self.message.setText(
-            f"本次读取 {len(data['ranks'])} 条跨服排名（最多 {data['rankLimit']} 条）· 更新时间 {data['fetchedAt']}\n"
+            f"本次读取 {len(data['ranks'])} 条跨服排名（游戏里翻到的部分，最多 {data['rankLimit']} 条）· 更新时间 {data['fetchedAt']}\n"
             f"日志{len(data.get('logs', []))}/{data.get('logTotal', '未知')}条 · {'完整' if data.get('logComplete') else '未确认完整，次数仅为已读记录下限'}\n"
             '周三、周五：仅怪群攻击失败计失败；击败怪群／玩家仅统计胜利。每日贡献累加当日战报的魂魄积分。\n' +
             '周日显示Boss最高伤害、排名及排名预估贡献；当前总贡献使用服务端贡献，攻略期另加Boss预估，已结算不重复加。≥表示数据未完整。\n' +

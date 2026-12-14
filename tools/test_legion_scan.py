@@ -9,6 +9,27 @@ from PySide6.QtWidgets import QApplication
 
 from package.plugin_manager.legion_scan_store import LegionScanStore, SCAN_SIZE
 from package.plugin_manager.legion_scan import LegionScanPanel,LegionScanner
+from package.plugin_manager import legion_scan
+
+
+@pytest.fixture(autouse=True)
+def scan_logic_enabled(request, monkeypatch):
+    """区段扫描已永久停用；这里的用例仍验证保留下来的调度逻辑，所以临时打开。"""
+    if request.node.name!='test_scan_is_permanently_disabled_by_default':
+        monkeypatch.setattr(legion_scan, 'SCAN_DISABLED', False)
+
+
+def test_scan_is_permanently_disabled_by_default(tmp_path):
+    app=QApplication.instance() or QApplication([])
+    assert legion_scan.SCAN_DISABLED is True
+    panel=LegionScanPanel(tmp_path/'off.db')
+    scanner=LegionScanner(SimpleNamespace(platform_name='微信'),SimpleNamespace(installed='s',closing=False),panel,auto_start=True)
+    scanner.set_auto_start(True);scanner.set_control_enabled(True);scanner.enable_session();scanner.set_ready('s')
+    assert not scanner.auto_start and not scanner.enabled and not scanner.control_enabled and not scanner.timer.isActive()
+    scanner.create('42')
+    assert '永久停用' in panel.status.text() and scanner.job is None
+    asyncio.run(scanner.poll())
+    assert scanner.job is None
 
 
 def guild(lid='42',power=400000000):
