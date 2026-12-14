@@ -210,7 +210,7 @@ def test_root_node_adjustments_persistence_and_account_isolation(app,tmp_path):
     from package.plugin_manager.window import PluginWindow
     store=PluginConfigStore(tmp_path/'plugins.json')
     window=PluginWindow(store)
-    assert window.items['flag_upgrade'].parent() is None
+    assert window.items['flag_upgrade'].parent() is window.items['bloodmoon']
     panel=window.pages['flag_upgrade'];panel.accept(snapshot())
     assert panel.result and panel.calculate.isEnabled()
     panel.end.setDate(QDate(2026,11,28));panel.shop.setValue(200);panel.gifts.setValue(10)

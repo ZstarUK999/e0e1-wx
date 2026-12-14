@@ -29,7 +29,8 @@ RATIO_MIN = 0.01
 
 # 构建期开关关掉的任务不进配置（见 default_config）。
 TASK_IDS = ("energy", "offline_reward", "sanshi_tombs", "artifact_tombs",
-            "sanshi_raid", "artifact_raid", "sanshi_fill", "artifact_fill", "arena", "free_summon", "pet_hatch", "pet_fodder", *AUCTION_TASKS)
+            "sanshi_raid", "artifact_raid", "sanshi_fill", "artifact_fill", "arena", "free_summon", "pet_hatch", "pet_fodder",
+            "routine_market", "routine_fixed", "routine_legion", *AUCTION_TASKS)
 
 
 def _check_seconds(value, label):
@@ -81,6 +82,22 @@ def default_config() -> dict:
         'name': '狗粮自动合成', 'enabled': False, 'priority': 37, 'timeout_seconds': 3600, 'retry_seconds': 60,
         'schedule': {'kind': 'interval', 'interval_seconds': 300}, 'params': {},
     }
+    # 日常扩展节点：黄泉集市、固定玩法、阴司日常。默认关闭，勾选后按当天缓存跳过已完成项。
+    tasks["routine_market"] = {
+        "name": "黄泉集市", "enabled": False, "priority": 15, "timeout_seconds": 1800, "retry_seconds": 900,
+        "schedule": {"kind": "interval", "interval_seconds": 1800},
+        "params": {"market_items": [], "market_refresh": True, "gold_reserve": 8000},
+    }
+    tasks["routine_fixed"] = {
+        "name": "固定玩法", "enabled": False, "priority": 16, "timeout_seconds": 1800, "retry_seconds": 900,
+        "schedule": {"kind": "interval", "interval_seconds": 1800},
+        "params": {"gold_reserve": 8000, "tomb_paid_sanshi": 0, "tomb_paid_artifact": 0},
+    }
+    tasks["routine_legion"] = {
+        "name": "阴司日常", "enabled": False, "priority": 17, "timeout_seconds": 1800, "retry_seconds": 900,
+        "schedule": {"kind": "interval", "interval_seconds": 600},
+        "params": {},
+    }
     for key, name in zip(AUCTION_TASKS, ('鬼门关拍卖准备', '酆都拍卖准备')):
         tasks[key] = {
             'name': name, 'enabled': False, 'priority': 5, 'timeout_seconds': 15, 'retry_seconds': 2,
@@ -91,7 +108,7 @@ def default_config() -> dict:
     daily = {"version": 1, "enabled": False, "timezone": "Asia/Shanghai", "poll_seconds": 1,
              "summary_interval_seconds": 3600, "tasks": tasks}
     return {"version": 1, "daily": daily, "player": {"enabled": False},
-            "ui": {**POLLING_DEFAULTS, "delay_ms": 500, "game_overlays": True, "wechat_reconnect": False, "reconnect_seconds": 300, "legion_scan_auto_start": False, "activity_average_drop": 0, "activity_include_former_members": False},
+            "ui": {**POLLING_DEFAULTS, "delay_ms": 500, "game_overlays": True, "wechat_reconnect": False, "reconnect_seconds": 300, "legion_scan_auto_start": False, "activity_average_drop": 0, "activity_include_former_members": False, "gold_reserve": 8000},
             "treasure": {"enabled": False, "auto_dump": False, "overlay": False, "refresh_seconds": 30},
             "damage": {"enabled": False, "auto_csv": True}, "auction": _auction_config({}),
             # 三尸自动合成：kind 1贪 2嗔 3痴；expected_rate 是报告里理论曲线的默认成功率（百分数）。
@@ -210,7 +227,7 @@ def validate_config(raw: dict) -> dict:
     if not isinstance(player, dict) or set(player) != {"enabled"} or type(player["enabled"]) is not bool:
         raise ValueError("player配置只接受enabled布尔开关")
     ui = raw.get("ui", {"delay_ms": 500})
-    if not isinstance(ui, dict) or set(ui) - (set(POLLING_DEFAULTS) | {"delay_ms", "auto_open_game", "game_overlays", "wechat_reconnect", "reconnect_seconds", "wechat_sidebar", "legion_scan_auto_start", "activity_average_drop", "activity_include_former_members"}):
+    if not isinstance(ui, dict) or set(ui) - (set(POLLING_DEFAULTS) | {"delay_ms", "auto_open_game", "game_overlays", "wechat_reconnect", "reconnect_seconds", "wechat_sidebar", "legion_scan_auto_start", "activity_average_drop", "activity_include_former_members", "gold_reserve"}):
         # auto_open_game 已废弃（不再自动打开游戏），老配置里遇到就忽略。
         raise ValueError("ui配置只接受delay_ms/game_overlays")
     ui=dict(ui)
@@ -222,6 +239,10 @@ def validate_config(raw: dict) -> dict:
     ui.setdefault('activity_average_drop', 0)
     if type(ui['activity_average_drop']) is not int or not 0 <= ui['activity_average_drop'] <= ACTIVITY_AVERAGE_DROP_MAX:
         raise ValueError('血月平均剔除场次须为非负整数，且不超过控件范围')
+    # 黄金保留线：低于它就停止一切花黄金的操作；0 表示不限制。
+    ui.setdefault('gold_reserve', 8000)
+    if type(ui['gold_reserve']) is not int or not 0 <= ui['gold_reserve'] <= 999999999:
+        raise ValueError('黄金保留线须为0至999999999的整数')
     ui.setdefault('activity_include_former_members', False)
     if type(ui['activity_include_former_members']) is not bool:
         raise ValueError('血月考核历史成员设置须为布尔开关')
@@ -441,6 +462,11 @@ class PluginConfigStore(QObject):
     def set_legion_scan_auto_start(self, enabled: bool) -> None:
         raw=self.snapshot()
         raw['ui']['legion_scan_auto_start']=enabled
+        self._commit(raw)
+
+    def set_gold_reserve(self, value: int) -> None:
+        raw = self.snapshot()
+        raw['ui']['gold_reserve'] = int(value)
         self._commit(raw)
 
     def set_ui_delay(self, delay_ms: int) -> None:

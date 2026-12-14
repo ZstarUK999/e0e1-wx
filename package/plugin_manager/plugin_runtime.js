@@ -2,7 +2,9 @@
 // Feature factories are supplied only when their feature is requested.
 function createPluginRuntime(g,id,loader) {
   const factories={},features={},loading={};
+  // 扩展节点的 tomb_quick_ / arena_rank_ 也以 tomb_ / arena_ 开头，必须先于 daily 判断。
   const requirements=op=>['ui',...(op.startsWith('desire_')?['desire']:
+    /^(routine_|market_|privilege_|cross_arena_|legion_|five_prison_|black_fog_|tomb_quick_|ghost_gate_|arena_rank_)/.test(op)?['routine']:
     /^(tomb_|arena_|free_summon|pet_hatch_|pet_fodder_)/.test(op)?['daily']:[])];
   const resident={id,config:null,stopped:false,pending:false,features,
     register(name,factory){if(!factories[name])factories[name]=factory;},

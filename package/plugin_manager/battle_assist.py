@@ -20,7 +20,7 @@ DEFAULT_TIMING = {'110100': (8, 6), '110200': (16, 4), '110300': (20, 4), '11040
 
 
 def default_battle_assist():
-    return {"enabled": False, "shijue": False, "auto_speed": False,
+    return {"enabled": False, "shijue": False, "auto_speed": False, "ghost_gate_finish": False,
             "shijue_settings": {"count": 0, "interval": 0.0},
             "zhongkui": {"enabled": False, "show_monsters": True, "monster_count": 5, "unlock_speed": True, "lantern_auto_pet": False, "lantern_pet_lead": 0.5},
             "books": {str(key): {"enabled": False, "count": count, "interval": 0.0}
@@ -32,9 +32,9 @@ def validate_battle_assist(raw):
     if raw is None:
         return default
     if not isinstance(raw, dict) or set(raw) - set(default):
-        raise ValueError("battle_assist 只接受 enabled/shijue/shijue_settings/auto_speed/books/zhongkui")
+        raise ValueError("battle_assist 只接受 enabled/shijue/shijue_settings/auto_speed/ghost_gate_finish/books/zhongkui")
     result = copy.deepcopy(default)
-    for key in ("enabled", "shijue", "auto_speed"):
+    for key in ("enabled", "shijue", "auto_speed", "ghost_gate_finish"):
         value = raw.get(key, result[key])
         if type(value) is not bool:
             raise ValueError(f"battle_assist.{key} 必须是布尔开关")
@@ -80,6 +80,7 @@ def validate_battle_assist(raw):
 def create_battle_assist_panel(store, *, root=False):
     from PySide6.QtCore import QSignalBlocker
     from PySide6.QtWidgets import QCheckBox, QFormLayout, QFrame, QHBoxLayout, QLabel, QScrollArea, QPushButton, QSpinBox, QDoubleSpinBox, QVBoxLayout, QWidget
+    from .build_info import current as build_info
 
     panel = QWidget()
     layout = QVBoxLayout(panel)
@@ -95,6 +96,14 @@ def create_battle_assist_panel(store, *, root=False):
         auto_speed.setObjectName("battle_assist.auto_speed")
         auto_speed.setToolTip("需要启用PVE辅助；仅解锁倍率按钮，点击最高档可切换3倍速，也可手动切回其他倍率。不会自动切换或锁定倍率。")
         layout.addWidget(auto_speed)
+    ghost_gate = None
+    if root and not build_info().is_release:
+        # 仅开发版：发行版既不显示开关，运行时也不会执行（见 battle_assist_runtime.js）。
+        ghost_gate = QCheckBox("鬼门关：最后饕餮出现斩杀线时自动斩杀，并立即暂停退出（开发版）")
+        ghost_gate.setObjectName("battle_assist.ghost_gate_finish")
+        ghost_gate.setToolTip("需要启用PVE辅助；仅鬼门关。最后一波Boss血量归零出现斩杀线时立即斩杀，"
+                              "最后一波计入结算后按暂停→退出战斗的原生流程退出（按当前已有收益结算）。")
+        layout.addWidget(ghost_gate)
     note = QLabel("首次手动释放启动该本辅助；再次手动释放停止。次数包含第一次手动释放。\n"
                   "按战斗时间衔接，冷却未好则顺延完整周期；战斗结束清空本场记录。\n"
                   "按本场实际技能（含觉醒）读取冷却与主效果时长；无持续效果时按冷却衔接。\n"
@@ -196,6 +205,8 @@ def create_battle_assist_panel(store, *, root=False):
                  (shijue_count, data['shijue_settings']['count']), (shijue_interval, data['shijue_settings']['interval'])]
         if auto_speed is not None:
             pairs.append((auto_speed, data["auto_speed"]))
+        if ghost_gate is not None:
+            pairs.append((ghost_gate, data["ghost_gate_finish"]))
         for key, (toggle, count, interval) in fields.items():
             pairs.extend([(toggle, data["books"][key]["enabled"]), (count, data["books"][key]["count"]), (interval, data["books"][key]["interval"])])
         for widget, value in pairs:
@@ -208,6 +219,7 @@ def create_battle_assist_panel(store, *, root=False):
         data = {"enabled": enabled.isChecked(), "shijue": shijue.isChecked(),
                 "shijue_settings": {'count': shijue_count.value(), 'interval': shijue_interval.value()},
                 "auto_speed": auto_speed.isChecked() if auto_speed is not None else store.snapshot()["battle_assist"]["auto_speed"],
+                "ghost_gate_finish": ghost_gate.isChecked() if ghost_gate is not None else store.snapshot()["battle_assist"]["ghost_gate_finish"],
                 "zhongkui": store.snapshot()["battle_assist"]["zhongkui"],
                 "books": {key: {"enabled": toggle.isChecked(), "count": count.value(), "interval": interval.value()}
                           for key, (toggle, count, interval) in fields.items()}}
@@ -221,6 +233,8 @@ def create_battle_assist_panel(store, *, root=False):
     enabled.toggled.connect(save)
     if auto_speed is not None:
         auto_speed.toggled.connect(save)
+    if ghost_gate is not None:
+        ghost_gate.toggled.connect(save)
     shijue.toggled.connect(save)
     shijue_count.valueChanged.connect(save)
     shijue_interval.valueChanged.connect(save)

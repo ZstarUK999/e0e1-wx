@@ -50,7 +50,7 @@ class DailyPanel(QWidget):
         self.automation_state.setWordWrap(True)
         layout.addWidget(self.automation_state)
         self.automation_running = False
-        labels = {"energy": "体力扫荡", "offline_reward": "每小时挂机收益", "free_summon": "8小时免费召唤", "pet_hatch": "阴契自动解封", "pet_fodder": "狗粮自动合成", "sanshi_tombs": "三尸墓藏收取／重开", "artifact_tombs": "法器墓藏收取／重开", "sanshi_raid": "三尸盗掠", "artifact_raid": "法器盗掠", "sanshi_fill": "三尸填土", "artifact_fill": "法器填土", "arena": "定时斗法"}
+        labels = {"energy": "体力扫荡", "offline_reward": "每小时挂机收益", "free_summon": "8小时免费召唤", "pet_hatch": "阴契自动解封", "pet_fodder": "狗粮自动合成", "sanshi_tombs": "三尸墓藏收取／重开", "artifact_tombs": "法器墓藏收取／重开", "sanshi_raid": "三尸盗掠", "artifact_raid": "法器盗掠", "sanshi_fill": "三尸填土", "artifact_fill": "法器填土", "arena": "定时斗法", "routine_market": "黄泉集市", "routine_fixed": "固定玩法", "routine_legion": "阴司日常"}
         for task_id, task in store.snapshot()['daily']['tasks'].items():
             if task_id in AUCTION_TASKS:
                 labels[task_id] = task['name']
@@ -101,8 +101,78 @@ class DailyPanel(QWidget):
             set_checked(box, state["daily"]["tasks"][key]["enabled"])
 
 
+def _checkable_tree(tree: QTreeWidget) -> QTreeWidget:
+    """勾选表的显式勾选框：Windows 原生勾选图形在浅色主题上是近白色，勾上后看不出来。"""
+    from package.ui.styles import TOKENS
+    tree.setStyleSheet(f'''
+        QTreeWidget::indicator {{ width: 14px; height: 14px; border-radius: 4px;
+            border: 1px solid {TOKENS['border_strong']}; background: {TOKENS['bg_panel']}; }}
+        QTreeWidget::indicator:checked {{ image: none;
+            background: {TOKENS['accent']}; border-color: {TOKENS['accent']}; }}
+        QTreeWidget::indicator:unchecked {{ image: none; }}
+    ''')
+    return tree
+
+
 class TaskPanel(QGroupBox):
     """一个实际任务的开关和参数，不保存当前会话运行状态。"""
+
+    # 黄泉集市：只读拉取今日在售，不产生任何购买。
+    stock_requested = Signal(str)
+    # 斗法：只读拉取玩家名单，供勾选"不挑战"。
+    exclude_requested = Signal(str, str)
+
+    def _fill_players(self, tree, selected, rows):
+        """斗法勾选表：拉到的名单 + 已保存但不在名单里的 ID（保留勾选，下一轮仍有效）。
+
+        本软件固定不挑战的玩家在执行时自动排除，界面上不出现。"""
+        from package.daily_tasks.routine import HIDDEN_PLAYER_IDS
+        chosen = [int(v) for v in selected or [] if int(v) not in HIDDEN_PLAYER_IDS]
+        listed = {}
+        for row in rows or []:
+            pid = int(row.get("id") or 0)
+            if pid > 0 and pid not in HIDDEN_PLAYER_IDS:
+                listed[pid] = row
+        for pid in chosen:
+            listed.setdefault(pid, {"id": pid})
+        tree.blockSignals(True)
+        tree.clear()
+        items = {}
+        for pid, row in listed.items():
+            item = QTreeWidgetItem(["", str(row.get("name") or ""), str(pid), str(row.get("legion") or "")])
+            item.setData(2, Qt.ItemDataRole.UserRole, pid)
+            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            item.setCheckState(0, Qt.CheckState.Checked if pid in chosen else Qt.CheckState.Unchecked)
+            tree.addTopLevelItem(item)
+            items[pid] = item
+        tree.blockSignals(False)
+        return items
+
+    def _fill_excluded(self, selected, rows):
+        self.exclude_rows = self._fill_players(self.exclude_tree, selected, rows)
+
+    def set_exclude_rows(self, rows):
+        """拉取到的名单：合并进来，已勾选的保持勾选。"""
+        if hasattr(self, "exclude_tree"):
+            self._fill_excluded(self.checked_excluded_ids(), rows)
+
+    def _fill_cross(self, selected, rows):
+        self.cross_rows = self._fill_players(self.cross_tree, selected, rows)
+
+    def set_cross_rows(self, rows):
+        if hasattr(self, "cross_tree"):
+            self._fill_cross(self.checked_cross_ids(), rows)
+
+    def checked_cross_ids(self):
+        if not hasattr(self, "cross_rows"):
+            return []
+        return [pid for pid, item in self.cross_rows.items() if item.checkState(0) == Qt.CheckState.Checked]
+
+    def checked_excluded_ids(self):
+        if not hasattr(self, "exclude_rows"):
+            return []
+        return [player_id for player_id, item in self.exclude_rows.items()
+                if item.checkState(0) == Qt.CheckState.Checked]
 
     def __init__(self, store: PluginConfigStore, task_id: str):
         task = store.snapshot()["daily"]["tasks"][task_id]
@@ -199,18 +269,119 @@ class TaskPanel(QGroupBox):
             note = QLabel("有剩余次数且目标可以填土就执行，不设置墓葬数量门槛。")
             note.setWordWrap(True)
             layout.addWidget(note)
+        elif task_id in ("routine_market", "routine_fixed", "routine_legion"):
+            reserve = QSpinBox()
+            reserve.setRange(0, 999999999)
+            reserve.setSingleStep(1000)
+            reserve.setValue(int(params.get("gold_reserve", store.snapshot()["ui"].get("gold_reserve", 8000))))
+            self._field("params.gold_reserve", "黄金保留线（低于不花黄金）", reserve)
+            if task_id == "routine_market":
+                self._bool("params.market_refresh", "用刷新次数刷出勾选商品", params.get("market_refresh", True))
+                self.station = _checkable_tree(QTreeWidget())
+                self.station.setHeaderLabels(["驿站商品", "类型", "价格", "今日状态"])
+                self.station.setMinimumHeight(240)
+                self.station.setRootIsDecorated(False)
+                for column, width in ((0, 200), (1, 70), (2, 110), (3, 110)):
+                    self.station.setColumnWidth(column, width)
+                self.station.itemChanged.connect(self._station_changed)
+                self.station.setObjectName("routine_market.station")
+                self.station_rows = {}
+                self._fill_station(params.get("market_items", []), None)
+                layout.addWidget(QLabel("无常驿站商品池（勾选的会购买；类型「兑换」的花黄金，受保留线限制）"))
+                layout.addWidget(self.station)
+                self.station_pull = QPushButton("读取今日在售")
+                self.station_pull.setObjectName("routine_market.pull")
+                self.station_pull.clicked.connect(lambda: self.stock_requested.emit(self.task_id))
+                layout.addWidget(self.station_pull)
+                note = QLabel("页面打开时按游戏配置列出整个驿站商品池，点「读取今日在售」可标出今天实际在售与已购数量。"
+                              "每天到点自动购买勾选项，再用刷新次数继续找。")
+                note.setWordWrap(True)
+                layout.addWidget(note)
+            elif task_id == "routine_fixed":
+                # 旧配置只有一个合并的 tomb_paid_times，作为两边的初始值。
+                legacy = int(params.get("tomb_paid_times", 0))
+                for key, title in (("tomb_paid_sanshi", "三尸墓葬黄金收获次数"), ("tomb_paid_artifact", "法器墓葬黄金收获次数")):
+                    paid = QSpinBox()
+                    paid.setRange(0, 99)
+                    paid.setValue(int(params.get(key, legacy)))
+                    self._field("params." + key, title, paid)
+                note = QLabel("五行狱：有可快速挑战的新难度就快速挑战两次（会吃掉当天次数），没有就扫荡；攻击不达标跳过。\n"
+                              "黑雾之境：换上贪财最高方案扫荡3次；有新关卡可解锁时跳过扫荡。\n"
+                              "阴墟墓葬：三尸、法器各自先用完免费快速收获，再按上面各自的黄金次数收获（受保留线限制），不换套装。")
+                note.setWordWrap(True)
+                layout.addWidget(note)
+            else:
+                note = QLabel("签到、阴司通宝、砍一刀、鬼门关。20:00 后人数超过 50 才买砍价商品，23:00 售价为负也买；"
+                              "鬼门关只在备战阶段处理，10:00 起选强化等级最高的分路入驻，再用铜钱次数强化到要花黄金为止。")
+                note.setWordWrap(True)
+                layout.addWidget(note)
         elif task_id == "arena":
+            # 两个板块各用自己的表单：本区斗法按时间窗执行；巅峰斗法（跨服）由「阴司日常」节点执行。
+            main_form = self.form
+            local = QGroupBox("本区斗法")
+            local_layout = QVBoxLayout(local)
+            self.form = QFormLayout()
+            local_layout.addLayout(self.form)
             for key, title in (("start", "开始时间（北京时间）"), ("end", "截止时间（北京时间）")):
                 editor = QTimeEdit(QTime.fromString(task["schedule"][key], "HH:mm"))
                 editor.setDisplayFormat("HH:mm")
                 self._field("schedule." + key, title, editor)
-            excluded = QPlainTextEdit()
-            excluded.setPlaceholderText("每行一个玩家ID，如：安卓|天书通悟561服#12402987")
-            excluded.setPlainText("\n".join(str(v) for v in params.get("excluded_player_ids", [])))
-            excluded.setMinimumHeight(90)
-            self._field("params.excluded_player_ids", "不挑战的玩家ID", excluded)
-            self._bool("params.continuous", "窗口内连续挑战", params.get("continuous", True))
+            self._bool("params.continuous", "时间窗内连续挑战", params.get("continuous", True))
             self._bool("params.skip_battle", "点击官方跳过战斗", params.get("skip_battle", True))
+            self.exclude_tree = _checkable_tree(QTreeWidget())
+            self.exclude_tree.setHeaderLabels(["不挑战", "玩家", "ID", "阴司"])
+            self.exclude_tree.setRootIsDecorated(False)
+            self.exclude_tree.setMinimumHeight(220)
+            for column, width in ((0, 60), (1, 150), (2, 110), (3, 150)):
+                self.exclude_tree.setColumnWidth(column, width)
+            self.exclude_tree.setObjectName("arena.exclude")
+            self.exclude_rows = {}
+            self._fill_excluded(params.get("excluded_player_ids", []), None)
+            local_layout.addWidget(QLabel("勾选的玩家不会被挑战："))
+            local_layout.addWidget(self.exclude_tree)
+            self.exclude_pull = QPushButton("拉取斗法排行前20")
+            self.exclude_pull.setObjectName("arena.exclude.pull")
+            self.exclude_pull.clicked.connect(lambda: self.exclude_requested.emit(self.task_id, "arena"))
+            local_layout.addWidget(self.exclude_pull)
+            layout.addWidget(local)
+            # 巅峰斗法板块：分组名单单独一份勾选，和本区斗法互不影响。
+            cross = QGroupBox("巅峰斗法（跨服）")
+            cross_layout = QVBoxLayout(cross)
+            note = QLabel("由「阴司日常」节点执行（需开启阴司日常），不受上面本区斗法的开始/截止时间影响。"
+                          "自动报名并预报名下一轮；正赛期间每天在截止前几分钟开打，截止时间取"
+                          "「当天 24:00」与「结算开始」中较早的那个（最后一天是 22:00）。"
+                          "按积分从高到低挑，不看战力，每名对手每天一次。")
+            note.setWordWrap(True)
+            cross_layout.addWidget(note)
+            self.form = QFormLayout()
+            cross_layout.addLayout(self.form)
+            lead = QSpinBox()
+            lead.setRange(1, 120)
+            lead.setSuffix(" 分钟")
+            lead.setValue(int(params.get("cross_arena_lead_minutes", 5)))
+            self._field("params.cross_arena_lead_minutes", "每天截止前多少分钟开打", lead)
+            buy = QSpinBox()
+            buy.setRange(0, 99)
+            buy.setValue(int(params.get("cross_arena_buy_tickets", 0)))
+            self._field("params.cross_arena_buy_tickets", "每天最多购买挑战券", buy)
+            self._bool("params.skip_same_legion", "不挑战本阴司玩家", params.get("skip_same_legion", False))
+            self.cross_tree = _checkable_tree(QTreeWidget())
+            self.cross_tree.setHeaderLabels(["不挑战", "玩家", "ID", "阴司"])
+            self.cross_tree.setRootIsDecorated(False)
+            self.cross_tree.setMinimumHeight(200)
+            for column, width in ((0, 60), (1, 150), (2, 110), (3, 150)):
+                self.cross_tree.setColumnWidth(column, width)
+            self.cross_tree.setObjectName("routine_legion.cross")
+            self.cross_rows = {}
+            self._fill_cross(params.get("cross_arena_excluded_ids", []), None)
+            cross_layout.addWidget(QLabel("勾选的玩家不会被挑战："))
+            cross_layout.addWidget(self.cross_tree)
+            self.cross_pull = QPushButton("拉取巅峰分组名单")
+            self.cross_pull.setObjectName("routine_legion.cross.pull")
+            self.cross_pull.clicked.connect(lambda: self.exclude_requested.emit(self.task_id, "cross"))
+            cross_layout.addWidget(self.cross_pull)
+            layout.addWidget(cross)
+            self.form = main_form
         layout.addWidget(self.advanced_toggle)
         layout.addWidget(self.advanced)
         self.save_button = QPushButton("保存参数")
@@ -230,6 +401,53 @@ class TaskPanel(QGroupBox):
         self.save_button.clicked.connect(self.save)
         store.changed.connect(self.sync_switch)
         self.sync_switch(store.snapshot())
+
+    # ── 黄泉集市：无常驿站商品勾选表 ──
+    def _fill_station(self, selected, stock=None):
+        """stock 为 {商品ID: {bought,on_sale}}，缺失时只显示商品池本身。"""
+        from package.daily_tasks.station_pool import STATION_POOL
+        chosen = set(int(v) for v in selected or [])
+        stock = stock or {}
+        self.station.blockSignals(True)
+        self.station.clear()
+        self.station_rows = {}
+        for item_id, name, kind, cost_item, cost_num, limit in STATION_POOL:
+            price = "免费（看广告）" if kind == 1 else f"黄金 {cost_num}"
+            today = stock.get(item_id)
+            status = "未读取" if today is None else ("在售" if today.get("on_sale") else "不在售")
+            if today is not None and today.get("bought"):
+                status += f" · 已买{today['bought']}/{limit}"
+            row = QTreeWidgetItem([name, "看广告" if kind == 1 else "兑换", price, status])
+            row.setData(0, Qt.ItemDataRole.UserRole, item_id)
+            row.setFlags(row.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            row.setCheckState(0, Qt.CheckState.Checked if item_id in chosen else Qt.CheckState.Unchecked)
+            self.station.addTopLevelItem(row)
+            self.station_rows[item_id] = row
+        self.station.blockSignals(False)
+
+    def set_station_stock(self, stock):
+        """用游戏里的今日在售数据更新第四列，不动勾选。"""
+        if not hasattr(self, "station_rows"):
+            return
+        for item_id, row in self.station_rows.items():
+            today = (stock or {}).get(item_id)
+            if today is None:
+                continue
+            status = "在售" if today.get("on_sale") else "不在售"
+            if today.get("bought"):
+                status += f" · 已买{today['bought']}"
+            row.setText(3, status)
+
+    def checked_station_items(self):
+        if not hasattr(self, "station_rows"):
+            return []
+        return [item_id for item_id, row in self.station_rows.items()
+                if row.checkState(0) == Qt.CheckState.Checked]
+
+    def _station_changed(self, item, column):
+        # 勾选变化只记一条提示；保存仍走"保存参数"。
+        if column == 0 and hasattr(self, "message"):
+            self.message.setText(f"驿站勾选已改动，共 {len(self.checked_station_items())} 项，记得保存")
 
     def _field(self, key, label, widget):
         widget.setObjectName(self.task_id + "." + key)
@@ -285,6 +503,12 @@ class TaskPanel(QGroupBox):
                 value = widget.value()
             if key == "params.trigger_ratio":
                 value /= 100
+            if self.task_id == "routine_market" and "market_items" not in self.fields:
+                patch.setdefault("params", {})["market_items"] = self.checked_station_items()
+            if self.task_id == "arena" and "params.excluded_player_ids" not in self.fields:
+                patch.setdefault("params", {})["excluded_player_ids"] = self.checked_excluded_ids()
+            if self.task_id == "arena" and "params.cross_arena_excluded_ids" not in self.fields:
+                patch.setdefault("params", {})["cross_arena_excluded_ids"] = self.checked_cross_ids()
             if "." in key:
                 section, name = key.split(".", 1)
                 patch.setdefault(section, {})[name] = value

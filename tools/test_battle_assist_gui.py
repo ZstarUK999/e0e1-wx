@@ -209,3 +209,28 @@ def test_release_zhongkui_hides_auto_pet_without_hiding_base_controls(tmp_path, 
     panel.findChild(QSpinBox,'zhongkui.monster_count').setValue(7)
     assert store.snapshot()['battle_assist']['zhongkui']['monster_count']==7
     panel.deleteLater();app.processEvents()
+
+def test_ghost_gate_finish_debug_only(tmp_path, monkeypatch):
+    from package.plugin_manager import build_info
+    from package.plugin_manager.battle_assist import create_battle_assist_panel
+    old=default_battle_assist();old.pop('ghost_gate_finish')
+    assert validate_battle_assist(old)['ghost_gate_finish'] is False
+    for bad in (1,'yes',None):
+        data=default_battle_assist();data['ghost_gate_finish']=bad
+        with pytest.raises(ValueError):validate_battle_assist(data)
+    app=QApplication.instance() or QApplication([])
+    monkeypatch.setattr(build_info,'_CACHED',build_info.BuildInfo('debug','0.0.0-dev',''))
+    store=PluginConfigStore(tmp_path/'debug.json')
+    root=create_battle_assist_panel(store,root=True)
+    chain=create_battle_assist_panel(store)
+    assert chain.findChild(QCheckBox,'battle_assist.ghost_gate_finish') is None
+    box=root.findChild(QCheckBox,'battle_assist.ghost_gate_finish')
+    box.setChecked(True)
+    assert store.snapshot()['battle_assist']['ghost_gate_finish'] is True
+    chain.findChild(QCheckBox,'battle_assist.enabled').setChecked(True)
+    assert store.snapshot()['battle_assist']['ghost_gate_finish'] is True,'控制链页保存不能清掉开发版开关'
+    monkeypatch.setattr(build_info,'_CACHED',build_info.BuildInfo('release','1.0',''))
+    release=create_battle_assist_panel(store,root=True)
+    assert release.findChild(QCheckBox,'battle_assist.ghost_gate_finish') is None
+    for panel in (root,chain,release):panel.deleteLater()
+    app.processEvents()

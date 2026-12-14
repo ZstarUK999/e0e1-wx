@@ -68,8 +68,17 @@ function createEnergyRuntime(g, timing) {
     return ['AttrUp','GameMethod','Hangup','DesireUI','MagicArtifactUI','PetUI','Draw','Setting','MineUI','MineOtherUI','MineOtherMagicArtifactUI','MineListUI','ArenaUI','CrossArenaEntryUI','ChatUI','ChatRecruitUI','MainMoreUI']
       .map(key=>cfg[key]).filter(Boolean);
   }
+  // 扩展节点会打开的功能页：和 normalPages 一样能正常关闭，任何任务回大厅时都顺手关掉，不判为阻挡。
+  const ROUTINE_PAGES=['Shop','PrivilegeListUI','DungeonStageUI','DungeonComfireUI','SkipAtkUI','DungeonUpUI','ChallengeStageUI',
+    'LegionUI','LegionMainUI','LegionCanteenUI','LegionBattleUI','LegionBattleEditUI','LegionConditionTipUI'];
+  // 确认类弹窗与巅峰斗法页只在扩展节点操作期间当普通页；其他任务遇到仍按阻挡处理（不打断巅峰会话）。
+  const ROUTINE_DIALOGS=['CommonConfirmTwiceUI','CommonConfirm','PrivilegeRenewConfirm','CrossArenaUI','CrossArenaChallengeUI'];
+  let extraPagesActive=false;
+  function extraPages(){
+    return [...ROUTINE_PAGES,...(extraPagesActive ? ROUTINE_DIALOGS : [])].map(key=>cfg[key]).filter(Boolean);
+  }
   function blockedViews() {
-    const allowed = [cfg.MainUI, ...normalPages(), cfg.Congrats, cfg.HeroLevelUp].filter(Boolean);
+    const allowed = [cfg.MainUI, ...normalPages(), ...extraPages(), cfg.Congrats, cfg.HeroLevelUp].filter(Boolean);
     return Object.values(ui().viewParams || {}).filter(v=> (v.showing || v.loading) &&
       (v.ui && (v.ui.battleWorld || v.ui.battleWorldOther) || !background(v) && !allowed.includes(v.cfg)));
   }
@@ -146,11 +155,21 @@ function createEnergyRuntime(g, timing) {
       catch(e) {e.navigation=true;throw e;}
     };
     let control;
+    // 玩法页里的入口：墓藏、斗法、五行狱、黑雾之境；巅峰斗法要先进斗法选择页再点 btn_cross。
+    const methodEntries=new Map([[cfg.MineUI,'btn_mine'],[cfg.ArenaUI,'btn_arena'],[cfg.DungeonStageUI,'btn_dungeon'],
+      [cfg.ChallengeStageUI,'btn_challenge'],[cfg.CrossArenaUI,'btn_arena']]);
     if (which===cfg.GameMethod) control=main.view.button_method;
-    else if (which===cfg.MineUI || which===cfg.ArenaUI) {
+    else if (which && methodEntries.has(which)) {
       const method=await navigate(()=>click(main.view.button_method),()=>ui().findOpen(cfg.GameMethod),'玩法页面未打开');
-      control=which===cfg.MineUI?method.view.btn_mine:method.view.btn_arena;
+      control=method.view[methodEntries.get(which)];
+      if (which===cfg.CrossArenaUI) {
+        const entry=await navigate(()=>click(control),()=>ui().findOpen(cfg.CrossArenaEntryUI),'斗法选择页未打开');
+        await waitPage(cfg.CrossArenaEntryUI,'斗法选择页尚未就绪',screen=>!!screen.view.btn_cross);
+        control=entry.view.btn_cross;
+      }
     }
+    else if (which===cfg.Shop) control=main.view.button_shop;
+    else if (which===cfg.LegionUI) control=main.view.button_legion;
     else if (which===cfg.PetUI) control=main.view.button_pet;
     else if (which===cfg.Draw) control=main.view.button_draw;
     else if (which===cfg.DesireUI) control=main.view.btn_desire;
@@ -336,7 +355,7 @@ function createEnergyRuntime(g, timing) {
     if (!hall || hall.valid===false || hall.loading || !main || main.isValid===false || !main.view ||
         main.node && main.node.isValid===false || main.state===3 || main.state===4)
       throw error('大厅实例尚未就绪，不能恢复大厅','uncertain');
-    const pages=normalPages();
+    const pages=[...normalPages(),...extraPages()];
     const rewardPending=()=>[cfg.Congrats,cfg.HeroLevelUp].filter(Boolean).some(which=>ui().find(which));
     for (let round=0;round<32;round++) {
       verify();
@@ -420,11 +439,55 @@ function createEnergyRuntime(g, timing) {
         throw error('奖励弹窗关闭失败（'+stage+'）：'+String(e.message || e),'uncertain');
       }
     }
-    if (ui().find(cfg.HeroLevelUp)) throw error('升级界面需手动确认，暂停扫荡');
+    await dismissLevelUp();
+  }
+  // 扫荡/领奖升级后，游戏在奖励弹窗关闭动画结束时按 UIHelper.popLevel 弹出 HeroLevelUp；
+  // 这里等它出现，再点它自己绑定的关闭按钮，不直接销毁页面。
+  async function levelUpFlag() {
+    try {
+      const {UIHelper}=await g.System.import('chunks:///_virtual/ui-helper.ts');
+      const helper=UIHelper && ui().root && ui().root.getComponent && ui().root.getComponent(UIHelper);
+      return !!(helper && helper.popLevel);
+    } catch (e) { return false; }
+  }
+  async function dismissLevelUp() {
+    if (!cfg.HeroLevelUp) return;
+    if (!ui().find(cfg.HeroLevelUp) && !(await levelUpFlag())) return;
+    let stage='等待升级界面加载', screen=null;
+    const trace=message=>diagnostic('升级弹窗 HeroLevelUp：'+message+' '+JSON.stringify({level:g.ROLE && g.ROLE.level,
+      energy:g.ROLE && g.ROLE.energy && g.ROLE.energy.energyValue, showing:!!ui().findOpen(cfg.HeroLevelUp)}));
+    try {
+      trace(stage);
+      const view=await wait(()=>ui().find(cfg.HeroLevelUp),'升级界面未加载');
+      stage='等待升级界面打开';
+      if (view.waitAfterOpen) await bounded(view.waitAfterOpen,'升级界面未正常打开');
+      screen=await wait(()=>ui().findOpen(cfg.HeroLevelUp),'升级实例未加载');
+      stage='点击关闭';
+      log('升级弹窗：角色升到 '+String(g.ROLE && g.ROLE.level)+' 级，点击关闭');
+      await click(closeControl(screen,'close'),{waitCompletion:false});
+      stage='等待升级界面消失';
+      await wait(()=>ui().findOpen(cfg.HeroLevelUp)!==screen,'关闭点击后升级界面仍显示');
+      if (view.waitAfterClose) await bounded(view.waitAfterClose,'升级界面关闭动画未完成');
+      await pause();
+      if (ui().find(cfg.HeroLevelUp)) throw error('仍存在升级弹窗，请核对页面');
+      trace('已关闭');
+    } catch (e) {
+      const buttons=screen && screen.node && screen.node.getComponentsInChildren && cc ?
+        screen.node.getComponentsInChildren(cc.Button).map(b=>({node:b.node && b.node.name,active:b.node && b.node.activeInHierarchy,
+          close:b.clickCallback===screen.close,events:(b.clickEvents || []).map(x=>x.handler)})) : null;
+      trace(stage+'失败：'+String(e.message || e)+' 按钮='+JSON.stringify(buttons));
+      throw error('升级弹窗关闭失败（'+stage+'）：'+String(e.message || e),'uncertain');
+    }
   }
   function closeControl(screen,handler) {
     const view=screen.view || {};
     if (view.btn_close || view.button_close || view.btn_Close) return view.btn_close || view.button_close || view.btn_Close;
+    // 特权列表本身没有关闭按钮：关闭键在嵌入的卡页上，点它会连同列表一起关闭。
+    const embedded=view.privilege_node && view.privilege_node.children && view.privilege_node.children[0];
+    if (embedded) {
+      const card=(embedded.components || []).find(c=>c && c.view && (c.view.button_close || c.view.btn_close));
+      if (card) return card.view.button_close || card.view.btn_close;
+    }
     const buttons=screen.node && screen.node.getComponentsInChildren ? screen.node.getComponentsInChildren(cc.Button) : [];
     const match=buttons.find(b=>b.clickCallback===screen[handler || 'close'] || (b.clickEvents || []).some(e=>e.handler===handler));
     if (!match) throw error('未找到页面已绑定的UI关闭按钮');
@@ -441,7 +504,7 @@ function createEnergyRuntime(g, timing) {
       else throw error('主界面尚未加载，不能绕过UI直接创建页面');
     }
     // 关闭回调可能另开玩法/墓藏页：每次关闭后重新读取页面栈。
-    const pages=normalPages();
+    const pages=[...normalPages(),...extraPages()];
     const pending=()=>Object.values(ui().viewParams || {}).filter(v=>pages.includes(v.cfg) && (v.showing || v.loading));
     for (let round=0;round<32;round++) {
       if (blockedViews().length) throw error('返回过程中出现战斗或阻挡页面，停止返回主界面');
@@ -806,7 +869,7 @@ function createEnergyRuntime(g, timing) {
     // 正常clickSweep会按账号的永久广告权益走官方流程，不代发或伪造广告回调。
     return {energy:r.energy.energyValue,sweep_num:r.hangUp.sweepNum,completed_count:r.hangUp.sweepNum+adCount,
       cost,times:options[index],times_index:index,times_options:options.slice(),
-      can_switch:canSwitchMultiplier(screen),allowed};
+      can_switch:canSwitchMultiplier(screen),allowed,level:r.level};
   }
   async function rewardInfo() {
     const clock=(await g.System.import('chunks:///_virtual/date-util.ts')).default;
@@ -835,12 +898,15 @@ function createEnergyRuntime(g, timing) {
     }
     const quoted=await quote();
     log('扫荡设置：'+quoted.times+'倍，消耗体力'+quoted.cost+'（剩余'+quoted.energy+'）');
+    const levelBefore=g.ROLE.level;
     const response = await observe([defs.RoleService.sweepHangUp,defs.SystemService.adCallBack], ()=>click(screen.view.button_saodang),
-      ()=>g.ROLE.hangUp.sweepNum+(g.ROLE.adCallBack.get(8)||0)>before.completed_count && g.ROLE.energy.energyValue<before.energy);
+      ()=>g.ROLE.hangUp.sweepNum+(g.ROLE.adCallBack.get(8)||0)>before.completed_count &&
+        (g.ROLE.energy.energyValue<before.energy || g.ROLE.level>levelBefore));
     const items = response && (response.items || response.data);
     await dismissRewards(Array.isArray(items) && items.length>0);
     return {energy:g.ROLE.energy.energyValue,sweep_num:g.ROLE.hangUp.sweepNum,
-      completed_count:g.ROLE.hangUp.sweepNum+(g.ROLE.adCallBack.get(8)||0),times:quoted.times,cost:quoted.cost};
+      completed_count:g.ROLE.hangUp.sweepNum+(g.ROLE.adCallBack.get(8)||0),times:quoted.times,cost:quoted.cost,
+      level:g.ROLE.level,level_before:levelBefore};
   }
   async function restore(original) {
     if (original.role_id!==g.ROLE.id || original.formation!==g.ROLE.pet.formation.planOnUsed) throw error('账号/阵法变化，不能盲目恢复','uncertain');
@@ -1302,13 +1368,28 @@ function createEnergyRuntime(g, timing) {
     return battleCfg;
   }
   const helpers={ui,uiClass,click,open,wait,waitPage,bounded,observe,dismissRewards,home,switchTab,closeControl,
-    configuration:()=>({cfg,data,defs,cc,Button}),listNode,log,diagnostic,battleCfg:battleConfig};
+    configuration:()=>({cfg,data,defs,cc,Button}),listNode,log,diagnostic,battleCfg:battleConfig,
+    gold:()=>Number(g.ROLE && g.ROLE.diamond)||0};
   let extra=null,desire=null;
   function extraRuntime(){
     const factory=typeof createDailyRuntime==='function'?createDailyRuntime:
       g.__e0e1PluginRuntime && g.__e0e1PluginRuntime.features && g.__e0e1PluginRuntime.features.daily;
     if(!extra && factory)extra=factory(g,helpers);
     return extra;
+  }
+  let routine=null;
+  // 扩展节点是独立功能：工厂可能只注册未实例化，先 ensure 再取实例。
+  async function routineRuntime(){
+    if(routine)return routine;
+    let factory=typeof createRoutineRuntime==='function'?createRoutineRuntime:null;
+    const resident=g.__e0e1PluginRuntime;
+    if(!factory && resident && typeof resident.ensure==='function'){
+      try { factory=await resident.ensure('routine'); }
+      catch(e) { log('扩展节点功能脚本未加载：'+String(e.message || e)); return null; }
+    }
+    if(!factory)return null;
+    routine=factory(g,helpers);
+    return routine;
   }
   function desireRuntime(){
     const factory=typeof createDesireRuntime==='function'?createDesireRuntime:
@@ -1318,18 +1399,22 @@ function createEnergyRuntime(g, timing) {
   }
   // 三尸合成是独立的运行时（package/plugin_manager/desire_runtime.js），
   // 只借用这里的通用UI辅助，不进日常任务的任何分支。
+  const ROUTINE_OPS=['routine_','market_','privilege_','legion_','cross_arena_','five_prison_','black_fog_',
+    'tomb_quick_','ghost_gate_','arena_rank_'];
   const DESIRE_OPS=['desire_bag_stats','desire_compose_probe','desire_compose_open','desire_compose_preview_all','desire_compose_once','desire_compose_close'];
   return {async dispatch(op, args) {
     args=args || {};
     const overlay=g.__e0e1AutomationOverlay;
-    const stopAllowed=['inspect','identity','capture','home','restore','player_information','reward_info','tomb_state','arena_state','free_summon_state','pet_hatch_state','pet_fodder_state'];
+    const stopAllowed=['inspect','identity','capture','home','restore','player_information','reward_info','tomb_state','arena_state','free_summon_state','pet_hatch_state','pet_fodder_state',
+      'routine_clock','market_state','market_pool','privilege_state','legion_bargain_state','cross_arena_members','arena_rank_list','black_fog_state'];
     if(overlay && overlay.shouldStop() && !stopAllowed.includes(op))
       return {status:'unavailable',message:'已请求退出托管，未发起新的游戏操作'};
     if(overlay) {
       const names={home:'返回主界面',pet_fodder_merge:'鬼仆狗粮合成',free_summon:'免费召唤',pet_hatch_start:'解封阴契',pet_hatch_claim:'领取解封结果',tomb_state:'读取墓藏状态',tomb_targets:'扫描墓藏目标',tomb_fill:'为目标填土',tomb_raid:'盗掠并等待战斗结算',tomb_collect:'收取墓藏',tomb_start:'重新开启墓藏',tomb_recruit:'发布墓藏招募',sweep:'体力扫荡',reward_claim:'领取挂机收益',arena_challenge:'斗法并等待战斗结算',restore:'恢复原方案'};
       if(names[op])overlay.setOperation(names[op]);
     }
-    const readOnly=['inspect','capture','player_information','reward_info','desire_bag_stats','desire_compose_probe','identity','pet_fodder_state'].includes(op);
+    const readOnly=['inspect','capture','player_information','reward_info','desire_bag_stats','desire_compose_probe','identity','pet_fodder_state',
+      'routine_clock','market_state','market_pool','privilege_state','legion_bargain_state','cross_arena_members','arena_rank_list','black_fog_state'].includes(op);
     if (guard.busy && !readOnly) return {status:'uncertain',message:'已有正常UI操作未完成'};
     if (guard.uncertain && !readOnly) return {status:'uncertain',message:'前次操作结果未知，需核对恢复记录'};
     const diagnostics=[];
@@ -1340,6 +1425,7 @@ function createEnergyRuntime(g, timing) {
       guard.tomb_target=Number(args.id) || 0;guard.tomb_kind=args.kind;
     }
     try {
+      extraPagesActive=ROUTINE_OPS.some(prefix=>op.startsWith(prefix));
       await initialize();
       if (guard.tomb_navigation && !g.__e0e1TombTransitions) {
         try {await trackTombTransitions();}
@@ -1382,6 +1468,11 @@ function createEnergyRuntime(g, timing) {
         // 三尸的操作必须走它自己的运行时：daily_runtime 对不认识的操作是 throw，
         // 放到后面就永远轮不到 desire。
         else if (DESIRE_OPS.includes(op) && desireRuntime()) value=await desireRuntime().dispatch(op,args);
+        else if (ROUTINE_OPS.some(prefix=>op.startsWith(prefix))) {
+          const runtime=await routineRuntime();
+          if(!runtime) throw error('扩展节点功能脚本未加载');
+          value=await runtime.dispatch(op,args);
+        }
         else if (extraRuntime()) value=await extraRuntime().dispatch(op,args);
         else throw error('未知操作');
       }

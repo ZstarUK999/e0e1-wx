@@ -43,3 +43,13 @@ GUI 根节点「PVE辅助 → 控制链」。总开关、逐本开关和次数�
 
 
 PVE辅助的“解锁3倍速按钮”仅开放原生倍率按钮，最高档点击后切换3倍速；不会自动切换或持续锁定倍率。可以手动切回1倍或其他倍率。暂停和临时减速保持原有行为。关闭功能恢复按钮与锁定显示，不修改玩家当前倍率。配置沿用auto_speed以兼容已有设置。
+
+## PVE辅助 → 鬼门关饕餮自动斩杀退出（仅开发版）
+
+PVE辅助根页面新增「鬼门关：最后饕餮出现斩杀线时自动斩杀，并立即暂停退出（开发版）」，默认关闭，需同时启用PVE辅助。发行版（build.json mode=release）既不显示该开关，运行时 `createBattleAssistRuntime(g,false)` 也不会执行，旧配置里开着也无效。
+
+只接管 `EBattleType.legionWar`（6，鬼门关）。源码依据（抖音 0.1.71 反编译，静态推断）：最后一波Boss血量归零进入 `CmdWaitDead`（WAIT_DIE），场上只剩Boss时每帧发 `showBossWaitDieLine`，原生 `BossLineCut` 显示斩杀线，玩家划线后发 `battleSignal.cutBossLine`；不划线最多等20战斗秒才自动死亡。插件在收到斩杀线信号的下一帧直接发同一个 `cutBossLine` 信号（行为记录器照常记录“斩杀boss”），不等原生0.2秒延迟。
+
+斩杀后等待 `phaseMaxWave` 或统计 `MaxWave` 等于最后一波阶段ID（最后一波已计入结算），再按暂停按钮回调的原生顺序退出：`pause()`；若已KO（胜利结算中）则 `resume()` 不退出；否则 `resume()` 并发 `battleQuitSignal`，跳过原生胜利前的3秒 `winDelayTime`。退出走“按当前已有收益结算”，`win=false`、`wave=MaxWave`、`battleTime` 为退出时刻。每场只斩杀、退出一次。
+
+离线验证：`BATTLE_ASSIST_CASE=ghost-gate`、`ghost-gate-release` 运行 `node tools/test_battle_assist.cjs`；`python -m pytest tools/test_battle_assist_gui.py -k ghost_gate`。退出后服务器是否按最后一波给满积分、是否影响排名，待实测。

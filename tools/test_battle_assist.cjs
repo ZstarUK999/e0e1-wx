@@ -8,7 +8,7 @@ class Signal {
   emit(...args){for(const [f,c] of [...this.listeners])f.apply(c,args);}
   dispatch(...args){this.emit(...args);}
 }
-async function setup({cd=0,period=20,positionless=false,overlay=false,awakened=false,fixtureCase=null,fixture=null,lanternTest=false,perHero=false}={}) {
+async function setup({cd=0,period=20,positionless=false,overlay=false,awakened=false,fixtureCase=null,fixture=null,lanternTest=false,perHero=false,battleType=null}={}) {
   let energy=true,interval=null,worlds=[],casts=[],countdowns=[],spawned=[],diagnostics=[];
   const id=fixtureCase?fixtureCase.book:positionless?111200:110300;
   const rootSkill=fixtureCase?fixtureCase.root:awakened?111220:id;
@@ -50,8 +50,9 @@ async function setup({cd=0,period=20,positionless=false,overlay=false,awakened=f
   if(perHero)logic.heroIndex=localHeroIndex;
   const system=perHero?{cardLogics:[otherLogic,logic],onTick(dt){for(const l of this.cardLogics)l.onTick(dt);}}:logic;
   const nativeTick=system.onTick;
-  const world={options:{battleData:{id:'test',type:perHero?27:lanternTest?10:1},localHeroIndex},battleState:{curState:1},battleTime:{battleTime:0,isSkipping:false,timeScale:1},
-    systemManager:{getSystem:()=>system},battleSignal:{useSkill:new Signal(),battleUseSkill:new Signal(),playerAutoUseCard:new Signal()},getFightHero:()=>({})};
+  const world={options:{battleData:{id:'test',type:battleType ?? (perHero?27:lanternTest?10:1)},localHeroIndex},battleState:{curState:1},battleTime:{battleTime:0,isSkipping:false,timeScale:1},
+    systemManager:{getSystem:()=>system},battleSignal:{useSkill:new Signal(),battleUseSkill:new Signal(),playerAutoUseCard:new Signal(),
+      ...(battleType===6?{showBossWaitDieLine:new Signal(),phaseMaxWave:new Signal(),cutBossLine:new Signal(),battleQuitSignal:new Signal()}:{})},getFightHero:()=>({})};
   // Battle work and card UI are independent subscribers in the real client.
   const skillArgs=(...args)=>perHero?args.slice(1):args;
   world.battleSignal.battleUseSkill.on((...args)=>{const [skill,,end]=skillArgs(...args);spawned.push({skill,end});});
@@ -73,14 +74,14 @@ async function setup({cd=0,period=20,positionless=false,overlay=false,awakened=f
     battleSkillViewIndicatorFixBattlePos:p=>p,getAllRequireSkillLevels:()=>new Map([[111100,1],[id,fixtureCase?fixtureCase.level:awakened?8:1]]),
     getEvolutionSkillId:k=>fixtureCase && k===id?rootSkill:k===111100?111108:rootSkill};
   const modules={'battle-manager.ts':{BattleManager:{ins:{getBattles:()=>worlds}}},'system-card-logic.ts':{SystemCardLogic:class {}},
-    'configs.ts':cfg,'battle-helper.ts':{battleHelper:helper},'types-battle.ts':{BattleState:{Running:1}},'vector2.ts':{Vector2:class {constructor(x,y){this.x=x;this.y=y;}}},
+    'configs.ts':cfg,'battle-helper.ts':{battleHelper:helper},'types-battle.ts':{BattleState:{Running:1,KO:6}},'vector2.ts':{Vector2:class {constructor(x,y){this.x=x;this.y=y;}}},
     'battle-const.ts':{BattleConst:{HERO_INIT_POS:{clone:()=>({x:0,y:168})}}}};
   if(lanternTest || perHero){modules['comp-battle-context.ts']={CompBattleContext:class{}};modules['ui-subdue-battle.ts']={};}
   const g={console:{info:(tag,value)=>diagnostics.push({tag,...JSON.parse(value)})},System:{import:async name=>name==='cc'?cc:modules[name.split('/').pop()]},UIManager:{ins:{system:host}}};
   let clock=0;
   const ctx={console,Date:{now:()=>clock},setInterval:f=>(interval=f,1),clearInterval:()=>{interval=null;}};
   vm.createContext(ctx);vm.runInContext(source+'\nthis.create=createBattleAssistRuntime;',ctx);
-  const api=ctx.create(g,process.env.BATTLE_ASSIST_CASE!=='lantern-pet-release'),config={enabled:true,shijue:overlay,books:{[id]:{enabled:true,count:5}}};
+  const api=ctx.create(g,!['lantern-pet-release','ghost-gate-release'].includes(process.env.BATTLE_ASSIST_CASE)),config={enabled:true,shijue:overlay,books:{[id]:{enabled:true,count:5}}};
   await api.configure(config);
   const resources=api.resourceStatus();
   assert.equal(typeof resources.worlds,'number');
@@ -166,6 +167,69 @@ async function setup({cd=0,period=20,positionless=false,overlay=false,awakened=f
     await enable(true,.75);f.tick(.6);assert.equal(presses,2,'uses GUI-configured lead');
     assert.equal(f.diagnostics.at(-1).lanternPet.lead,.75);
     f.api.destroy();console.log('PASS configured pre-projectile timing, lowest-wave targeting, native energy/CD/anti-heal checks, one input per shot');return;
+  }
+  if(['ghost-gate','ghost-gate-release'].includes(process.env.BATTLE_ASSIST_CASE)) {
+    const release=process.env.BATTLE_ASSIST_CASE==='ghost-gate-release';
+    const setupGate=async()=>{
+      const f=await setup({battleType:6});
+      const {world}=f,events=[];
+      world.options.stageConfig={phase:[601,602,603]};
+      const stats=new Map();world.statistics={get:(k,d)=>stats.has(k)?stats.get(k):d};
+      world.pause=()=>events.push('pause');world.resume=()=>events.push('resume');
+      world.battleSignal.cutBossLine.on(e=>events.push('cut:'+e.compMonster.config.name));
+      world.battleSignal.battleQuitSignal.on(w=>{events.push('quit');assert.equal(w,world);});
+      return {...f,events,stats};
+    };
+    if(release){
+      // 发行版：即使配置里开着也不生效
+      const f=await setupGate();
+      const api=f.api;
+      await api.configure({...f.config,ghost_gate_finish:true});
+      f.world.battleSignal.showBossWaitDieLine.emit({compMonster:{config:{name:'饕餮'}}},{x:0,y:0});
+      f.tick(1);f.world.battleSignal.phaseMaxWave.emit(603);f.tick(2);
+      assert.deepEqual(f.events,[]);api.destroy();
+      console.log('PASS release build ignores ghost gate auto cut/quit');return;
+    }
+    let f=await setupGate();
+    // 未开启开关：不斩杀
+    f.world.battleSignal.showBossWaitDieLine.emit({compMonster:{config:{name:'饕餮'}}},{x:0,y:0});
+    f.tick(1);assert.deepEqual(f.events,[]);f.api.destroy();
+
+    f=await setupGate();
+    await f.api.configure({...f.config,ghost_gate_finish:true});
+    const boss={compMonster:{config:{name:'饕餮'}}};
+    f.tick(.5);assert.deepEqual(f.events,[],'斩杀线出现前什么都不做');
+    f.world.battleSignal.phaseMaxWave.emit(601);
+    f.world.battleSignal.showBossWaitDieLine.emit(boss,{x:0,y:0});
+    assert.deepEqual(f.events,[],'信号回调内不直接斩杀，下一帧处理');
+    f.tick(1);assert.deepEqual(f.events,['cut:饕餮']);
+    assert.equal(f.api.snapshot()[0].ghostGate.status,'已斩杀，等待最后一波结算');
+    f.world.battleSignal.showBossWaitDieLine.emit(boss,{x:0,y:0});f.tick(1.1);
+    assert.deepEqual(f.events,['cut:饕餮'],'同一场只斩杀一次');
+    f.world.battleSignal.phaseMaxWave.emit(602);f.tick(1.2);
+    assert.deepEqual(f.events,['cut:饕餮'],'最后一波未计入前不退出');
+    f.world.battleSignal.phaseMaxWave.emit(603);f.tick(1.3);
+    assert.deepEqual(f.events,['cut:饕餮','pause','resume','quit']);
+    assert.equal(f.api.snapshot()[0].ghostGate.status,'已退出');
+    f.tick(1.4);assert.equal(f.events.filter(e=>e==='quit').length,1,'只退出一次');
+    f.api.destroy();
+
+    // 已 KO（胜利结算中）：与原生暂停按钮一样恢复而不退出
+    f=await setupGate();
+    await f.api.configure({...f.config,ghost_gate_finish:true});
+    f.world.battleSignal.showBossWaitDieLine.emit(boss,{x:0,y:0});f.tick(1);
+    f.stats.set('MaxWave',603);
+    f.world.pause=()=>{f.events.push('pause');f.world.battleState.curState=6;};
+    f.tick(1.1);
+    assert.deepEqual(f.events,['cut:饕餮','pause','resume']);
+    assert.equal(f.api.snapshot()[0].ghostGate.status,'已胜利结算，无需退出');
+    f.api.destroy();
+
+    // 非鬼门关战斗不接管
+    const other=await setup();
+    await other.api.configure({...other.config,ghost_gate_finish:true});
+    assert.equal(other.api.snapshot()[0].ghostGate,null);other.api.destroy();
+    console.log('PASS ghost gate: wait-die line → native cut signal next frame, quit only after last wave counted, KO guard, once per battle');return;
   }
   if(process.env.BATTLE_ASSIST_CASE==='diagnostics') {
     const x=await setup({overlay:true});

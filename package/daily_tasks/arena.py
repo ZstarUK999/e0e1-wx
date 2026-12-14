@@ -96,7 +96,9 @@ class ArenaTask:
 
     async def _loop(self, ctx: TaskContext, force_trigger: bool) -> TaskResult:
         state = _state(await self.game.arena_state())
-        excluded = set(ctx.task.params.get("excluded_player_ids", []))
+        from .routine import HIDDEN_PLAYER_IDS
+        # 面板里勾选的 + 本软件固定不挑战的（界面不显示）。
+        excluded = set(ctx.task.params.get("excluded_player_ids", [])) | HIDDEN_PLAYER_IDS
         continuous = ctx.task.params.get("continuous", True)
         budget = min(self.MAX_STEPS, state["tickets"] + state["refresh_remaining"])
         steps = completed = wins = 0

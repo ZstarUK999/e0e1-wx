@@ -478,3 +478,48 @@ def test_registration_keeps_other_tasks_unregistered():
     m.register_energy(scheduler, FakeGame(), Path("unused-restore.json"))
     assert scheduler.snapshot()["tasks"]["energy"]["registered"]
     assert not scheduler.snapshot()["tasks"]["arena"]["registered"]
+
+def test_level_up_bonus_energy_is_confirmed_by_level_increase(tmp_path, caplog):
+    async def run():
+        import logging
+        m = energy_module()
+        game = FakeGame(energy=95)
+        game.level = 10
+        base_quote, base_sweep = game.quote, game.sweep
+
+        async def quote():
+            return {**(await base_quote()), "level": game.level}
+
+        async def sweep():
+            reply = await base_sweep()
+            if game.num == 1:
+                # 第一次扫荡升级：奖励体力抵消消耗，体力不降反升。
+                game.level += 1
+                game.energy += 20
+                reply["energy"] = game.energy
+            return {**reply, "level": game.level}
+
+        game.quote, game.sweep = quote, sweep
+        with caplog.at_level(logging.INFO, logger="plugin_manager.energy"):
+            result = await m.EnergyTask(game, tmp_path / "restore.json")(context())
+        assert result.status == "success"
+        assert game.num >= 2
+        assert "角色升级 10→11" in caplog.text
+    asyncio.run(run())
+
+
+def test_energy_gain_without_level_up_is_still_uncertain(tmp_path):
+    async def run():
+        m = energy_module()
+        game = FakeGame(energy=95)
+        base_sweep = game.sweep
+
+        async def sweep():
+            reply = await base_sweep()
+            game.energy += 50
+            return {**reply, "energy": game.energy, "level": 10}
+
+        game.sweep = sweep
+        with pytest.raises(ExecutionUncertain):
+            await m.EnergyTask(game, tmp_path / "restore.json")(context())
+    asyncio.run(run())

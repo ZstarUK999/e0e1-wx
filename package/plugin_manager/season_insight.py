@@ -147,12 +147,10 @@ class SeasonInsightPanel(QWidget):
         if saved_accounts:
             self.accept_history({'account':saved_accounts[-1],'rows':[], 'note':'本地缓存；连接后可手动刷新。'})
 
-    def sync_to_legion(self):
-        if not self.war or not self.account:
-            self.message.setText('请先拉取血月成员数据');return
+    def legion_sync_groups(self,war_id,selected=None):
+        """按本场所属阴司分组已确认的成员；selected 给出时只取该阴司。"""
         bucket=self.cache.get(self.account,{})
-        war=str(self.war['warId']);selected=str(self.selected_legion['id']) if self.selected_legion else None
-        groups={}
+        war=str(war_id);groups={}
         ranks=bucket.get('ranks',{}).get(war,{})
         if remember_affiliations(bucket, war, ranks.get('roles', ()), RANK):
             self.save()
@@ -162,9 +160,24 @@ class SeasonInsightPanel(QWidget):
             if lid is None or (selected and lid != selected):continue
             group=groups.setdefault(lid,dict(id=lid,name=affiliation['legionName'],members=[]))
             group['members'].append({'id':int(pid)})
+        return list(groups.values())
+
+    def sync_to_legion(self):
+        if not self.war or not self.account:
+            self.message.setText('请先拉取血月成员数据');return
+        selected=str(self.selected_legion['id']) if self.selected_legion else None
+        groups=self.legion_sync_groups(self.war['warId'],selected)
         if not groups:
             self.message.setText('没有已确认本场所属阴司的成员可同步。');return
-        self.sync_requested.emit(dict(account=self.account,groups=list(groups.values())))
+        self.sync_requested.emit(dict(account=self.account,groups=groups))
+
+    def sync_all_to_legion(self,war_id):
+        """全场扫描结束后自动调用：把本场所有阴司的已确认成员同步到阴司数据库。"""
+        if not self.account:return
+        groups=self.legion_sync_groups(war_id)
+        if not groups:
+            self.message.setText(self.message.text()+'\n没有已确认本场所属阴司的成员，未同步到阴司数据库。');return
+        self.sync_requested.emit(dict(account=self.account,groups=groups,auto=True))
 
     def refresh_history(self):
         self._force_ranks=True

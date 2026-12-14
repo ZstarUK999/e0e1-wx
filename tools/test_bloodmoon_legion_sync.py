@@ -280,3 +280,25 @@ def test_runtime_platform_guard_and_sync_feedback(app,tmp_path):
     assert len(scanner.db.bloodmoon_members('42'))==2 and '2 名' in panel.message.text()
     assert not scanner.db.tasks() and not scanner.enabled
     panel.close();scan.close()
+
+
+def test_auto_sync_appends_feedback_and_adds_legions_to_search_history(app,tmp_path):
+    panel=SeasonInsightPanel(PluginConfigStore(tmp_path/'plugins.json'))
+    legion=LegionPanel(PluginConfigStore(tmp_path/'legion.json'))
+    legion.accept(dict(id='42',name='已查过的阴司',members=[{'id':12000100,'name':'预览'}]))
+    saved_at=legion.history.rows['42']['saved_at']
+    scanner=LegionScanner(SimpleNamespace(platform_name='微信'),SimpleNamespace(installed=None,closing=False),legion.scan)
+    scanner.timer.stop()
+    runtime=SimpleNamespace(window=SimpleNamespace(pages={'season_insight':panel}),
+                            legion=SimpleNamespace(scanner=scanner,panel=legion),platform_name='微信')
+    panel.message.setText('全场扫描结束')
+    rows=groups()+[{'id':'43','name':'新阴司','members':[{'id':12000200}]}]
+    PluginRuntime.sync_season_members(runtime,dict(account='微信:1:42',groups=rows,auto=True))
+    assert panel.message.text().startswith('全场扫描结束\n') and '2 个阴司、3 名' in panel.message.text()
+    history={str(row['id']):row for _,row in legion.history.searches(legion.scan.db.platform)}
+    assert set(history)=={'42','43'}
+    assert history['42']['name']=='已查过的阴司' and history['42']['saved_at']==saved_at
+    assert history['42']['members']==[{'id':12000100,'name':'预览'}]
+    assert history['43']['name']=='新阴司' and history['43']['members']==[]
+    assert {legion.selector.itemData(i) for i in range(legion.selector.count())}=={'42','43'}
+    legion.close();panel.close()

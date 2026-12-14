@@ -377,6 +377,11 @@ return {{resident_id:id,capabilities:['lazy-v1']}};
             # 三尸合成要等 spine 动画 + 确认框 + 奖励弹窗，30 秒会被误判成超时。
             if op in ('tomb_raid','tomb_targets','arena_challenge','free_summon'):
                 timeout=150000
+            # 日常扩展节点的单次操作可能连着扫荡/挑战很多轮，按长操作处理。
+            elif op in ('five_prison_run','black_fog_run','tomb_quick_run','cross_arena_run','ghost_gate_run',
+                        'legion_bargain_act','market_buy','privilege_claim','market_refresh','market_lucky',
+                        'legion_sign','legion_free_shop','cross_arena_members','cross_arena_sign_up'):
+                timeout=150000
             elif op in ('desire_compose_once','desire_compose_open','desire_compose_close','pet_fodder_merge','pet_hatch_claim'):
                 timeout=60000
             else:

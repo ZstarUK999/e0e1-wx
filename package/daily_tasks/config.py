@@ -126,6 +126,24 @@ def _params(value: dict) -> dict:
             _seconds(result[key], key)
     if "minimum_tombs" in result and (type(result["minimum_tombs"]) is not int or result["minimum_tombs"] <= 0):
         raise ValueError("minimum_tombs 必须是正整数")
+    for key in ("recruit", "skip_failed_players", "restore_original", "continuous", "skip_battle",
+                "market_refresh", "skip_same_legion"):
+        if key in result:
+            _boolean(result[key], key)
+    for key in ("gold_reserve", "tomb_paid_times", "tomb_paid_sanshi", "tomb_paid_artifact", "cross_arena_buy_tickets", "market_items",
+                "cross_arena_excluded_ids"):
+        if key in result and key != "market_items" and key != "cross_arena_excluded_ids":
+            if type(result[key]) is not int or result[key] < 0:
+                raise ValueError(f"{key} 必须是非负整数")
+    for key in ("market_items", "cross_arena_excluded_ids"):
+        if key in result:
+            result[key] = normalize_player_ids(result[key]) if key == "cross_arena_excluded_ids" else result[key]
+            if key == "market_items" and (not isinstance(result[key], list)
+                    or any(type(v) is not int or v <= 0 for v in result[key])):
+                raise ValueError("market_items 必须是正整数列表")
+    for key in ("cross_arena_buy_tickets", "tomb_paid_times", "tomb_paid_sanshi", "tomb_paid_artifact"):
+        if key in result and result[key] > 999:
+            raise ValueError(f"{key} 不得超过999")
     for key in ("recruit", "skip_failed_players", "restore_original", "continuous", "skip_battle"):
         if key in result:
             _boolean(result[key], key)

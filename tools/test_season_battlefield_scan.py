@@ -195,3 +195,19 @@ def test_refresh_button_dispatches_selected_battlefield_scan(tmp_path):
         assert panel.tabs.currentIndex()==1 and panel.roles.rowCount()==5
         panel.close()
     asyncio.run(run())
+
+
+def test_finished_scan_auto_syncs_every_legion_and_stopped_scan_does_not(tmp_path):
+    async def run():
+        app,panel,transport,feature=prepare(tmp_path)
+        payloads=[];panel.sync_requested.connect(payloads.append)
+        feature.generation=2  # 已被停止的扫描不能触发同步
+        await scan_battlefield(feature,dict(warId='war',bTimeId=1),'one',1)
+        assert payloads==[]
+        feature.generation=1
+        await scan_battlefield(feature,dict(warId='war',bTimeId=1),'one',1)
+        assert len(payloads)==1 and payloads[0]['auto'] and payloads[0]['account']==panel.account
+        synced={str(g['id']):{m['id'] for m in g['members']} for g in payloads[0]['groups']}
+        assert synced['99']>={100002} and '42' in synced
+        panel.close()
+    asyncio.run(run())

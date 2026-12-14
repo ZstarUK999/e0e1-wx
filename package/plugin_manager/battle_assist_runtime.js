@@ -1,5 +1,9 @@
 // Both transports embed this file. Casts always pass through the game's useSkill checks.
+// 第二个参数为 true 表示开发版（源码运行/debug 构建）：提灯减疗、鬼门关斩杀退出只在开发版生效。
 function createBattleAssistRuntime(g, allowLanternAssist=false) {
+  const debugBuild=allowLanternAssist===true;
+  // 鬼门关 = EBattleType.legionWar；最后一波Boss（饕餮）血量归零后进入 WAIT_DIE，出现原生斩杀线。
+  const GHOST_GATE_TYPE=6;
   const SHIJUE=111100;
   const LANTERN_SHOT=10006, LANTERN_PET_LEAD=.5, GENGGUI=407, WANXIANG=341500;
   const noPosition=new Set([110400,110800,110900,111000,111200]);
@@ -29,7 +33,7 @@ function createBattleAssistRuntime(g, allowLanternAssist=false) {
         scale:t && number(t.timeScale),baseScale:t && number(t.baseTimeScale),
         overlays:g.__e0e1GameOverlaysEnabled!==false,autoSpeed:!!config.auto_speed,
         shijue:b && {enabled:b.shijue,count:b.shijueCount,first:b.shijueFirst,last:b.shijueLast,due:b.shijueDue},
-        lanternPet:b?.lanternPetLast,
+        lanternPet:b?.lanternPetLast,ghostGate:b?.ghostGate && {...b.ghostGate},
         chains:b && [...b.chains].map(([id,s])=>({id,active:s.active,count:s.count,due:s.due})),
         overlay:o && {tab:o.tab,expanded:o.expanded,nodeCount:o.nodeCount,visibleNodeCount:o.visibleNodeCount,monsterCount:o.monsters.length}}));
     }catch(e){console.error('[对战诊断]',e);}
@@ -398,8 +402,46 @@ function createBattleAssistRuntime(g, allowLanternAssist=false) {
     diagnostic('lantern-pet-request',b);
     return cast || !!energy.active;
   }
+  // 鬼门关（仅开发版）：最后一波Boss出现斩杀线时立即走原生 cutBossLine 信号斩杀，
+  // 等最后一波计入 MaxWave 后，按暂停按钮的原生回调（pause→非KO→resume→battleQuitSignal）退出结算。
+  const ghostGateEnabled=b=>debugBuild && config.enabled && config.ghost_gate_finish===true &&
+    b.world.options.battleData.type===GHOST_GATE_TYPE;
+  function ghostGateLastPhase(b) {
+    const phases=b.world.options.stageConfig?.phase;
+    return phases?.length?Number(phases[phases.length-1]):NaN;
+  }
+  function ghostGateTick(b) {
+    const s=b.ghostGate;
+    if(!s || s.status==='已退出' || !ghostGateEnabled(b))return false;
+    const w=b.world,signal=w.battleSignal;
+    if(s.waitDie && !s.cut){
+      const entity=s.waitDie;
+      if(entity.isValid===false || entity.compDead || entity.compDestroy){s.waitDie=null;return false;}
+      if(!signal.cutBossLine || typeof signal.cutBossLine.dispatch!=='function'){s.status='缺少斩杀信号';return false;}
+      s.cut=true;s.cutAt=now(w);s.name=String(entity.compMonster?.config?.name || entity.name || 'Boss');
+      s.status='已斩杀，等待最后一波结算';
+      // 与原生 BossLineCut.cutBossLine 相同的信号；行为记录器照常记录“斩杀boss”。
+      signal.cutBossLine.dispatch(entity);
+      diagnostic('ghost-gate-cut',b);
+      return true;
+    }
+    if(!s.cut)return false;
+    const last=ghostGateLastPhase(b);
+    const maxWave=Number(w.statistics?.get?.('MaxWave',0));
+    if(!(Number(s.maxWave)===last || maxWave===last))return false;
+    if(typeof w.pause!=='function' || typeof w.resume!=='function' || !signal.battleQuitSignal){s.status='缺少暂停退出接口';return false;}
+    // 与 UIBattleBase.btn_pause 的回调一致：暂停；已KO（胜利结算中）则恢复不退出；否则恢复并发出退出信号。
+    w.pause();
+    if(w.battleState.curState===modules.types.BattleState.KO){w.resume();s.status='已胜利结算，无需退出';s.cut=false;s.waitDie=null;return true;}
+    w.resume();
+    s.status='已退出';s.quitAt=now(w);
+    signal.battleQuitSignal.dispatch(w);
+    diagnostic('ghost-gate-quit',b);
+    return true;
+  }
   function tick(b,dt) {
     if(destroyed || !config.enabled || !running(b))return;
+    if(ghostGateTick(b))return;
     const time=now(b.world);
     if(tryLanternPet(b,dt,time))return;
     // Control-chain casts have priority over the optional energy-consuming Shijue loop.
@@ -467,6 +509,13 @@ function createBattleAssistRuntime(g, allowLanternAssist=false) {
     b.wrapper=function(dt){b.original.call(this,dt);try{tick(b,dt);}catch(e){b.shijue=false;for(const s of b.chains.values())s.active=false;console.error('[对战辅助]',e);}};
     system.onTick=b.wrapper;
     world.battleSignal.battleUseSkill.on(b.onSuccess,b);
+    if(debugBuild && world.options.battleData.type===GHOST_GATE_TYPE){
+      b.ghostGate={status:'等待最后一波Boss斩杀线',waitDie:null,cut:false,maxWave:null,name:null};
+      b.onWaitDie=entity=>{if(b.ghostGate && !b.ghostGate.cut && entity)b.ghostGate.waitDie=entity;};
+      b.onMaxWave=wave=>{if(b.ghostGate)b.ghostGate.maxWave=Number(wave);};
+      world.battleSignal.showBossWaitDieLine?.on?.(b.onWaitDie,b);
+      world.battleSignal.phaseMaxWave?.on?.(b.onMaxWave,b);
+    }
     bindings.set(world,b);
     diagnostic('battle-bound',b);
   }
@@ -474,6 +523,8 @@ function createBattleAssistRuntime(g, allowLanternAssist=false) {
     diagnostic('battle-unbind',b);
     if(b.system.onTick===b.wrapper)b.system.onTick=b.original;
     try{b.world.battleSignal.battleUseSkill.off(b.onSuccess,b);}catch(_){}
+    if(b.onWaitDie)try{b.world.battleSignal.showBossWaitDieLine?.off?.(b.onWaitDie,b);}catch(_){}
+    if(b.onMaxWave)try{b.world.battleSignal.phaseMaxWave?.off?.(b.onMaxWave,b);}catch(_){}
     b.chains.clear();b.shijue=false;bindings.delete(b.world);
   }
   function removePanel(){if(valid(panel))panel.destroy();panel=label=null;panelGraph=panelTransform=textTransform=null;overlayWorld=null;buttonPressed=false;buttonBounds=null;}
@@ -634,7 +685,7 @@ function createBattleAssistRuntime(g, allowLanternAssist=false) {
       }
       return result;
     },
-    snapshot(){return [...bindings.values()].map(b=>({battleId:b.world.options.battleData.id,shijue:b.shijue,shijueCount:b.shijueCount,shijueLast:b.shijueLast,shijueFirst:b.shijueFirst,shijueDue:b.shijueDue,
+    snapshot(){return [...bindings.values()].map(b=>({battleId:b.world.options.battleData.id,ghostGate:b.ghostGate?{status:b.ghostGate.status,cut:b.ghostGate.cut,name:b.ghostGate.name,maxWave:b.ghostGate.maxWave,cutAt:b.ghostGate.cutAt,quitAt:b.ghostGate.quitAt}:null,shijue:b.shijue,shijueCount:b.shijueCount,shijueLast:b.shijueLast,shijueFirst:b.shijueFirst,shijueDue:b.shijueDue,
       chains:[...b.chains].map(([id,s])=>({id,skillId:s.skillId,attackSkillId:s.attackSkillId,level:s.level,period:s.period,duration:s.duration,interval:s.interval,mode:s.mode,recommendedCount:s.recommendedCount,active:s.active,count:s.count,target:s.target,due:s.due,status:s.status}))}));},
     destroy(){destroyed=true;config={enabled:false,shijue:false,books:{}};syncSpeed([]);if(timer!==null)clearInterval(timer);timer=null;for(const b of [...bindings.values()])unbind(b);removePanel();if(pveOverlay){pveOverlay.destroy();pveOverlay=null;}}
   };

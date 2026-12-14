@@ -20,6 +20,7 @@ from package.daily_tasks.free_summon import FreeSummonTask
 from package.daily_tasks.pet_hatch import PetHatchTask
 from package.daily_tasks.pet_fodder import PetFodderTask
 from package.daily_tasks.arena import ArenaTask
+from package.daily_tasks.routine import RoutineTask
 from package.daily_tasks.tombs import TombCycleTask, TombFillTask, TombRaidTask
 from package.daily_tasks.tomb_history import TombRaidHistory
 from package.plugin_manager.resident import ResidentGame
@@ -53,8 +54,14 @@ class AutomationScheduler:
 
     def _reset_handlers(self) -> None:
         game = ResidentGame(self.transport)
+        progress_path = self.view.store.path.with_name('daily-progress.json')
         candidates = {
             'energy': lambda: EnergyTask(game, None),
+            # 日常扩展节点共用一份按天缓存的完成记录。
+            'routine_market': lambda: RoutineTask(game, 'market', progress_path),
+            'routine_fixed': lambda: RoutineTask(game, 'fixed', progress_path),
+            # 巅峰斗法的设置保存在「定时斗法」面板，阴司日常执行时现取。
+            'routine_legion': lambda: RoutineTask(game, 'legion', progress_path, extra_params=self._arena_params),
             'offline_reward': lambda: OfflineRewardTask(game),
             'arena': lambda: ArenaTask(game),
             'free_summon': lambda: FreeSummonTask(game),
@@ -145,6 +152,13 @@ class AutomationScheduler:
             self.view.set_operation_running(False)
 
     # ── 选择 ──
+
+    def _arena_params(self) -> dict:
+        """「定时斗法」面板里保存的巅峰斗法参数；只取巅峰相关的键。"""
+        task = self.view.store.snapshot()['daily']['tasks'].get('arena') or {}
+        params = task.get('params') or {}
+        keys = ('cross_arena_excluded_ids', 'skip_same_legion', 'cross_arena_lead_minutes', 'cross_arena_buy_tickets')
+        return {key: params[key] for key in keys if key in params}
 
     def daily_config(self):
         raw=self.view.store.snapshot()['daily']

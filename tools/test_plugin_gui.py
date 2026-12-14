@@ -7,7 +7,7 @@ import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
-from PySide6.QtCore import QTime
+from PySide6.QtCore import Qt, QTime
 from PySide6.QtTest import QSignalSpy
 from PySide6.QtWidgets import QApplication, QCheckBox, QSpinBox
 
@@ -60,7 +60,7 @@ def test_store_defaults_independent_and_only_configuration(app, tmp_path):
     assert state["treasure"] == {"enabled": False, "auto_dump": False, "overlay": False, "refresh_seconds": 30}
     assert state["damage"] == {"enabled": False, "auto_csv": True}
     assert not state["daily"]["enabled"]
-    assert len(state["daily"]["tasks"]) == 14
+    assert len(state["daily"]["tasks"]) == 17
     assert not any(t["enabled"] for t in state["daily"]["tasks"].values())
     assert not state["player"]["enabled"]
     assert not store.path.exists()
@@ -79,7 +79,7 @@ def test_new_gui_defaults_do_not_depend_on_editable_cli_configuration(app, tmp_p
             raise ValueError("旧CLI配置损坏")
         monkeypatch.setattr(s, "load_config", invalid_legacy)
     store = s.PluginConfigStore(tmp_path / "plugins.json")
-    assert len(store.snapshot()["daily"]["tasks"]) == 14
+    assert len(store.snapshot()["daily"]["tasks"]) == 17
     assert store.snapshot()["daily"]["tasks"]["energy"]["params"]["trigger_ratio"] == 0.9
     assert not store.snapshot()["daily"]["enabled"]
 
@@ -115,10 +115,14 @@ def test_invalid_saved_config_is_not_overwritten(app, tmp_path):
 
 def test_tree_navigation_and_truthful_unconnected_state(window):
     tree = window.tree
-    assert [tree.topLevelItem(i).text(0) for i in range(tree.topLevelItemCount())] == ["全局设置", "日常自动化", "PVE辅助", "血月战场", "语音配置", "血月数据透视", "血月积极度考核", "战旗升级", "玩家信息透视", "摸金地图", "阴司透视", "拍卖助手", "酆都拍卖", "PVP伤害分析", "三尸合成", "调试信息"]
+    assert [tree.topLevelItem(i).text(0) for i in range(tree.topLevelItemCount())] == ["全局设置", "日常自动化", "PVE辅助", "血月战场", "玩家信息透视", "拍卖助手", "PVP伤害分析", "摸金地图", "三尸合成", "调试信息"]
+    children = lambda key: [window.items[key].child(i).text(0) for i in range(window.items[key].childCount())]
+    assert children("bloodmoon") == ["血月数据透视", "血月积极度考核", "战旗升级", "语音配置"]
+    assert children("player") == ["阴司透视"]
+    assert children("auction") == ["酆都拍卖"]
     root = tree.topLevelItem(1)
-    assert [root.child(i).text(0) for i in range(root.childCount())] == ["日常扫荡", "鬼仆", "阴墟墓葬", "定时斗法", "定时拍卖准备"]
-    assert set(window.pages) == {"global", "daily", "energy", "pet_hatch", "mines", "arena", "daily_auctions", "battle_assist", "control_chain", "zhongkui", "bloodmoon", "voice", "season_insight", "season_activity", "flag_upgrade", "player", "treasure", "legion", "auction", "fengdu_auction", "damage", "desire", "debug"}
+    assert [root.child(i).text(0) for i in range(root.childCount())] == ["日常扫荡", "鬼仆", "阴墟墓葬", "黄泉集市", "固定玩法", "阴司日常", "定时斗法", "定时拍卖准备"]
+    assert set(window.pages) == {"global", "daily", "energy", "pet_hatch", "mines", "arena", "daily_auctions", "routine_market", "routine_fixed", "routine_legion", "battle_assist", "control_chain", "zhongkui", "bloodmoon", "voice", "season_insight", "season_activity", "flag_upgrade", "player", "treasure", "legion", "auction", "fengdu_auction", "damage", "desire", "debug"}
     assert "未接入" in window.connection_label.text()
     assert not window.game_connected
     # 血月页已接入：有开关，但游戏与插件未就绪时按钮一律不可用。
@@ -136,7 +140,7 @@ def test_tree_navigation_and_truthful_unconnected_state(window):
 
 def test_root_only_switches_and_child_switch_sync(window):
     root = window.pages["daily"]
-    assert len(root.findChildren(QCheckBox)) == 16
+    assert len(root.findChildren(QCheckBox)) == 19
     assert not root.findChildren(QSpinBox)
     root.toggles["energy"].setChecked(True)
     child = window.task_panels["energy"]
@@ -244,11 +248,32 @@ def test_mine_groups_and_arena_validation(window):
     assert "params.minimum_tombs" not in window.task_panels["sanshi_fill"].fields
     assert "params.recruit" in window.task_panels["sanshi_tombs"].fields
     arena = window.task_panels["arena"]
-    arena.fields["params.excluded_player_ids"].setPlainText("安卓|天书通悟561服#12402987\n456\n12402987")
+    # 斗法改成勾选名单：名单来自游戏排行，勾选的 ID 才保存。
+    arena.set_exclude_rows([{"id": 456, "name": "甲", "legion": "A"}, {"id": 789, "name": "乙", "legion": "B"}])
+    arena.exclude_rows[456].setCheckState(0, Qt.CheckState.Checked)
     arena.save_button.click()
-    assert window.store.snapshot()["daily"]["tasks"]["arena"]["params"]["excluded_player_ids"] == [12402987, 456]
+    assert window.store.snapshot()["daily"]["tasks"]["arena"]["params"]["excluded_player_ids"] == [456]
+    arena.set_cross_rows([{"id": 999, "name": "丙", "legion": "C"}])
+    arena.cross_rows[999].setCheckState(0, Qt.CheckState.Checked)
+    arena.fields["params.skip_same_legion"].setChecked(True)
+    arena.save_button.click()
+    cross_params = window.store.snapshot()["daily"]["tasks"]["arena"]["params"]
+    assert cross_params["cross_arena_excluded_ids"] == [999]
+    assert cross_params["skip_same_legion"] is True
+    # 固定不挑战的玩家不出现在任何一个名单里；已保存但这次没拉到的 ID 保留勾选。
+    arena.set_exclude_rows([{"id": 12402987, "name": "隐藏"}, {"id": 789, "name": "乙"}])
+    assert 12402987 not in arena.exclude_rows and arena.exclude_tree.topLevelItemCount() == 2
+    assert arena.exclude_rows[456].checkState(0) == Qt.CheckState.Checked
+    arena.set_cross_rows([{"id": 12402987, "name": "隐藏"}])
+    assert 12402987 not in arena.cross_rows and list(arena.cross_rows) == [999]
+    # 两个「拉取」按钮都要经窗口转发出去，运行时才能接到。
+    spy = QSignalSpy(window.exclude_requested)
+    arena.exclude_pull.click()
+    arena.cross_pull.click()
+    assert spy.count() == 2
+    assert [spy.at(i) for i in range(2)] == [["arena", "arena"], ["arena", "cross"]]
     before = window.store.path.read_bytes()
-    arena.fields["schedule.start"].setTime(QTime(11, 0))
+    arena.fields["schedule.start"].setTime(QTime(23, 0))
     arena.save_button.click()
     assert before == window.store.path.read_bytes()
     assert "失败" in arena.message.text()

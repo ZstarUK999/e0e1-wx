@@ -150,6 +150,12 @@ class PluginRuntime(QObject):
             offset_signal.connect(self.window.set_offset_detecting)
         window.configuration_changed.connect(self._on_config)
         window.test_requested.connect(self._on_test)
+        # 老测试替身没有这两个信号；真实窗口一定有，缺了就跳过接线。
+        for name, handler in (("stock_requested", self._on_stock_requested),
+                              ("exclude_requested", self._on_exclude_requested)):
+            signal = getattr(window, name, None)
+            if signal is not None:
+                signal.connect(handler)
         window.automation_requested.connect(self._on_automation_requested)
         window.treasure_requested.connect(self.treasure.request)
         window.damage_requested.connect(self.damage.request)
@@ -252,14 +258,20 @@ class PluginRuntime(QObject):
         platform=_season_account_platform(payload['account'])
         scanner=self.legion.scanner
         current={'微信':'wechat','抖音':'douyin','应用宝':'androws'}.get(self.platform_name,'douyin')
+        # 自动同步（全场扫描结束后）接在扫描结果后面显示，不覆盖扫描摘要。
+        prefix=panel.message.text()+'\n' if payload.get('auto') else ''
         if platform!=current or platform!=scanner.db.platform:
-            panel.message.setText('缓存所属平台与当前阴司数据库不一致，请切换对应平台后同步');return
+            panel.message.setText(prefix+'缓存所属平台与当前阴司数据库不一致，请切换对应平台后同步');return
         try:
             count=scanner.import_bloodmoon(payload['groups'])
-            panel.message.setText(f'已同步 {count} 名成员的归属；在阴司透视搜索对应阴司时可查看名单并补查资料。')
+            legion_panel=getattr(self.legion,'panel',None)
+            if legion_panel is not None:
+                legion_panel.remember_synced(payload['groups'])
+            panel.message.setText(prefix+f"已同步 {len(payload['groups'])} 个阴司、{count} 名成员的归属到阴司数据库；"
+                                  '阴司透视的历史记录里可查看这些阴司的名单并补查资料。')
         except Exception as exc:
             LOG.exception('血月成员同步失败')
-            panel.message.setText(f'同步失败：{exc}')
+            panel.message.setText(prefix+f'同步失败：{exc}')
 
     async def _fetch_scanned_player(self):
         session=self.state.installed
@@ -451,6 +463,77 @@ class PluginRuntime(QObject):
             self.window.set_automation_running(False)
         elif self.automation.active and not state['daily']['tasks'][self.automation.active]['enabled']:
             self.state.stop_operation = True
+
+    def _on_exclude_requested(self, task_id, kind):
+        """只读拉取斗法名单：kind=arena 取排行前20，kind=cross 取巅峰分组名单。"""
+        panel = self.window.task_panels.get(task_id)
+        if panel is None:
+            return
+        if not self.state.installed or self.state.blocked or self.transport is None:
+            panel.message.setText('无法读取：游戏尚未就绪')
+            return
+        panel.message.setText('正在读取斗法名单…')
+        self._exclude_job = asyncio.create_task(self._fetch_exclude(task_id, kind))
+
+    async def _fetch_exclude(self, task_id, kind):
+        panel = self.window.task_panels.get(task_id)
+        if panel is None:
+            return
+        try:
+            if kind == "cross":
+                state = await self.transport.call('cross_arena_members', {"limit": 200})
+                rows = (state or {}).get('members') if isinstance(state, dict) else None
+                if rows is None:
+                    raise RuntimeError('巅峰斗法回执无效')
+                if not rows:
+                    # 分组前（或本轮没报名）没有名单：保留已保存的排除名单，只提示状态。
+                    stage = state.get('stage')
+                    reason = '未分组' if type(stage) is int and stage < 2 else ('本轮未报名' if not state.get('signed_up') else '名单为空')
+                    panel.message.setText(f'巅峰斗法{reason}，暂无分组名单；已保存的排除名单仍然有效')
+                    return
+            else:
+                state = await self.transport.call('arena_rank_list', {"count": 20})
+                rows = (state or {}).get('rows') if isinstance(state, dict) else None
+                if rows is None:
+                    raise RuntimeError('斗法排行回执无效')
+            if kind == "cross" and hasattr(panel, "set_cross_rows"):
+                panel.set_cross_rows(rows)
+            else:
+                panel.set_exclude_rows(rows)
+            panel.message.setText(f"已读取 {len(rows)} 名玩家；勾选后点「保存参数」生效")
+            LOG.info('斗法名单已读取：%s，%d 名', kind, len(rows))
+        except Exception as exc:
+            LOG.exception('读取斗法名单失败')
+            panel.message.setText(f'读取失败：{exc}')
+
+    def _on_stock_requested(self, task_id):
+        """只读读取驿站今日在售，不购买、不切页面以外的任何操作。"""
+        panel = self.window.task_panels.get(task_id)
+        if panel is None:
+            return
+        if not self.state.installed or self.state.blocked or self.transport is None:
+            panel.message.setText('无法读取：游戏尚未就绪')
+            return
+        panel.message.setText('正在读取今日在售…')
+        self._stock_job = asyncio.create_task(self._fetch_stock(task_id))
+
+    async def _fetch_stock(self, task_id):
+        panel = self.window.task_panels.get(task_id)
+        if panel is None:
+            return
+        try:
+            state = await self.transport.call('market_state')
+            if not isinstance(state, dict):
+                raise RuntimeError('回执无效')
+            stock = {row['id']: row for row in state.get('stock') or [] if isinstance(row, dict) and 'id' in row}
+            panel.set_station_stock(stock)
+            panel.message.setText(f"今日在售 {sum(1 for r in stock.values() if r.get('on_sale'))} 项；刷新已用 "
+                                  f"{state.get('refresh_used')}/{state.get('refresh_total')}")
+            LOG.info('驿站今日在售已读取：%d 项，刷新 %s/%s', len(stock),
+                     state.get('refresh_used'), state.get('refresh_total'))
+        except Exception as exc:
+            LOG.exception('读取驿站今日在售失败')
+            panel.message.setText(f'读取失败：{exc}')
 
     def _on_test(self, task_id, options):
         if self.state.closing or self.automation.handle(task_id) is None or not self.state.installed or self.state.blocked or self.automation.busy:

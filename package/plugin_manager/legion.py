@@ -141,6 +141,15 @@ class LegionPanel(QWidget):
                 self.message.setText('请输入有效的正整数阴司ID');return
             key=str(int(key))
         self.requested.emit(key)
+    def remember_synced(self,groups):
+        """血月同步后把各阴司记进阴司透视历史；已有快照只补搜索时间，不覆盖资料。"""
+        platform=self.scan.db.platform
+        for group in groups:
+            lid=str(group['id']);previous=self.history.rows.get(lid)
+            data=previous or dict(id=lid,name=group.get('name') or '',members=[])
+            if not data.get('name') and group.get('name'):data=dict(data,name=group['name'])
+            self.history.save(data,search_platform=platform,refreshed=False)
+        self._reload()
     def accept(self,data,*,show=True,searched=False,refreshed=True):
         row=self.history.save(data,search_platform=self.scan.db.platform if searched else None,refreshed=refreshed)
         self._reload()

@@ -1254,3 +1254,32 @@ test('arena task can reuse an open selector, but never navigates a peak session'
   const peak=arenaNavigation({startAtPeak:true});const blocked=await peak.runtime.dispatch('arena_state');
   assert.equal(blocked.status,'unavailable');assert.match(blocked.message,/CrossArenaUI/);assert.deepEqual(peak.inputs,[]);
 });
+test('sweep that levels up accepts bonus energy and closes the level-up popup through its bound button',async()=>{
+  const f=fixture();
+  const ui=f.g.UIManager.ins;
+  const helper={popLevel:false};
+  class UIHelper {}
+  ui.root={getComponent:T=>T===UIHelper?helper:null};
+  const original=f.g.System.import;
+  f.g.System.import=async uri=>uri.endsWith('ui-helper.ts')?{UIHelper}:original(uri);
+  const realService=f.manager.service;
+  let closedLevel=false;
+  f.manager.service=async function(fn,params){
+    const receipt=await realService.call(this,fn,params);
+    if(fn===f.roleService.sweepHangUp){
+      // 升级：等级+1、奖励体力超过本次消耗，再稍后弹出升级界面。
+      setTimeout(()=>{f.role.level++;f.role.energy.energyValue+=100;helper.popLevel=true;
+        setTimeout(()=>{helper.popLevel=false;const screen={};screen.close=()=>{f.windows.delete(f.cfg.HeroLevelUp);closedLevel=true;};
+          screen.view={btn_close:f.inputButton('close-level-up',()=>screen.close())};f.windows.set(f.cfg.HeroLevelUp,screen);},10);},1);
+    }
+    return receipt;
+  };
+  const before=f.role.energy.energyValue;
+  const result=await f.runtime.dispatch('sweep');
+  assert.equal(result.status,'ok',JSON.stringify(result));
+  assert.equal(closedLevel,true);
+  assert.ok(f.inputs.includes('close-level-up'));
+  assert.ok(result.value.energy>=before);
+  assert.equal(result.value.level,11);assert.equal(result.value.level_before,10);
+  assert.match(result.ui_diagnostics.join('\n'),/升级弹窗 HeroLevelUp：已关闭/);
+});

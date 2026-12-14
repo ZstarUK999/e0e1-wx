@@ -171,8 +171,12 @@ class EnergyTask:
             after = await self.game.sweep()
             before_count = before.get("completed_count", before["sweep_num"])
             after_count = after.get("completed_count", after.get("sweep_num", -1))
-            if after_count <= before_count or after.get("energy", energy) >= energy:
+            # 扫荡升级会额外加体力，体力未下降时以等级上升作为另一种确认。
+            leveled = type(after.get("level")) is int and type(before.get("level")) is int and after["level"] > before["level"]
+            if after_count <= before_count or (after.get("energy", energy) >= energy and not leveled):
                 raise ExecutionUncertain("扫荡返回成功但自身次数/体力未确认变化，不重复调用")
+            if leveled:
+                LOG.info("扫荡后角色升级 %d→%d，升级奖励体力已计入；升级弹窗已关闭", before["level"], after["level"])
             count += 1
             LOG.info("扫荡第%d次已确认：%s倍消耗体力%g，体力 %g→%g，今日已完成%d次", count,
                      after.get("times", before.get("times", 1)), _finite_number(after.get("cost", cost), "本次消耗"),

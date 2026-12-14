@@ -36,6 +36,9 @@ PAGE_TASKS = {
     "mines": ("sanshi_tombs", "artifact_tombs", "sanshi_raid", "artifact_raid", "sanshi_fill", "artifact_fill"),
     "arena": ("arena",),
     "daily_auctions": tuple(AUCTION_TASKS),
+    "routine_market": ("routine_market",),
+    "routine_fixed": ("routine_fixed",),
+    "routine_legion": ("routine_legion",),
 }
 
 
@@ -68,6 +71,9 @@ class PluginWindow(QMainWindow):
     TARGET_APPID = "wx6d5e82c174635a48"
     configuration_changed = Signal(dict)
     test_requested = Signal(str, dict)
+    stock_requested = Signal(str)
+    # 斗法名单拉取：(任务ID, arena=普通斗法排行 / cross=巅峰分组)
+    exclude_requested = Signal(str, str)
     automation_requested = Signal(bool)
     treasure_requested = Signal(str, dict)
     damage_requested = Signal(str, dict)
@@ -128,7 +134,9 @@ class PluginWindow(QMainWindow):
         self._test_actions = {}
         self._add_page("global", GlobalPanel(self.store))
         self._add_page("daily", DailyPanel(self.store))
-        for key, title in (("energy", "日常扫荡与领取"), ("pet_hatch", "鬼仆：阴契解封与狗粮合成"), ("mines", "阴墟墓葬"), ("arena", "定时斗法"), ("daily_auctions", "定时拍卖准备")):
+        for key, title in (("energy", "日常扫荡与领取"), ("pet_hatch", "鬼仆：阴契解封与狗粮合成"), ("mines", "阴墟墓葬"),
+                           ("routine_market", "黄泉集市"), ("routine_fixed", "固定玩法"), ("routine_legion", "阴司日常"),
+                           ("arena", "定时斗法"), ("daily_auctions", "定时拍卖准备")):
             if not panel_enabled(key) or not visible_tasks(key):
                 continue
             self._add_page(key, self._task_page(key, title))
@@ -151,33 +159,41 @@ class PluginWindow(QMainWindow):
         self._add_page("debug", DebugPanel())
         from .polling_controls import install_switches
         install_switches(self.pages, self.store)
-        for key, title in (("global", "全局设置"), ("daily", "日常自动化"), ("battle_assist", "PVE辅助"), ("bloodmoon", "血月战场"), ("voice", "语音配置"), ("season_insight", "血月数据透视"), ("season_activity", "血月积极度考核"), ("flag_upgrade", "战旗升级"), ("player", "玩家信息透视"), ("treasure", "摸金地图"), ("legion", "阴司透视"), ("auction", "拍卖助手"), ("fengdu_auction", "酆都拍卖"), ("damage", "PVP伤害分析"), ("desire", "三尸合成"), ("debug", "调试信息")):
-            if key in ("auction", "fengdu_auction") and build_info().is_release:
-                continue
-            if not panel_enabled(key):
-                continue
-            item = QTreeWidgetItem([title])
-            item.setData(0, Qt.ItemDataRole.UserRole, key)
-            self.tree.addTopLevelItem(item)
-            self.items[key] = item
-        assist_item = self.items.get("battle_assist")
-        if assist_item is not None:
-            item = QTreeWidgetItem(assist_item, ["控制链"])
-            item.setData(0, Qt.ItemDataRole.UserRole, "control_chain")
-            self.items["control_chain"] = item
-            zhongkui_item = QTreeWidgetItem(assist_item, ["钟馗伏魔"])
-            zhongkui_item.setData(0, Qt.ItemDataRole.UserRole, "zhongkui")
-            self.items["zhongkui"] = zhongkui_item
-            assist_item.setExpanded(True)
+        # 相关功能折叠到同一根节点下；根节点本身也是一个页面。
+        daily_children = tuple((key, title) for key, title in (("energy", "日常扫荡"), ("pet_hatch", "鬼仆"), ("mines", "阴墟墓葬"), ("routine_market", "黄泉集市"), ("routine_fixed", "固定玩法"), ("routine_legion", "阴司日常"), ("arena", "定时斗法"), ("daily_auctions", "定时拍卖准备")) if visible_tasks(key))
+        tree_layout = (
+            ("global", "全局设置", ()),
+            ("daily", "日常自动化", daily_children),
+            ("battle_assist", "PVE辅助", (("control_chain", "控制链"), ("zhongkui", "钟馗伏魔"))),
+            ("bloodmoon", "血月战场", (("season_insight", "血月数据透视"), ("season_activity", "血月积极度考核"), ("flag_upgrade", "战旗升级"), ("voice", "语音配置"))),
+            ("player", "玩家信息透视", (("legion", "阴司透视"),)),
+            ("auction", "拍卖助手", (("fengdu_auction", "酆都拍卖"),)),
+            ("damage", "PVP伤害分析", ()),
+            ("treasure", "摸金地图", ()),
+            ("desire", "三尸合成", ()),
+            ("debug", "调试信息", ()),
+        )
+        for key, title, children in tree_layout:
+            parent = None
+            if key in self.pages and panel_enabled(key):
+                parent = QTreeWidgetItem([title])
+                parent.setData(0, Qt.ItemDataRole.UserRole, key)
+                self.tree.addTopLevelItem(parent)
+                self.items[key] = parent
+            for child_key, child_title in children:
+                if child_key not in self.pages or not panel_enabled(child_key):
+                    continue
+                # 根页面被关闭时子页面提升为顶层，不跟着一起消失。
+                item = QTreeWidgetItem([child_title])
+                item.setData(0, Qt.ItemDataRole.UserRole, child_key)
+                if parent is None:
+                    self.tree.addTopLevelItem(item)
+                else:
+                    parent.addChild(item)
+                self.items[child_key] = item
+            if parent is not None and parent.childCount():
+                parent.setExpanded(key in ("daily", "battle_assist"))
         daily_item = self.items.get("daily")
-        for key, title in (("energy", "日常扫荡"), ("pet_hatch", "鬼仆"), ("mines", "阴墟墓葬"), ("arena", "定时斗法"), ("daily_auctions", "定时拍卖准备")):
-            if daily_item is None or not panel_enabled(key) or not visible_tasks(key):
-                continue
-            item = QTreeWidgetItem(daily_item, [title])
-            item.setData(0, Qt.ItemDataRole.UserRole, key)
-            self.items[key] = item
-        if daily_item is not None:
-            daily_item.setExpanded(True)
         self.tree.currentItemChanged.connect(self._select_page)
         if daily_item is not None:
             self.tree.setCurrentItem(daily_item)
@@ -221,6 +237,12 @@ class PluginWindow(QMainWindow):
         player.copy_button.clicked.connect(self._copy_information)
         player.export_button.clicked.connect(self._export_information)
         self.pages['legion'].scan.player_requested.connect(self._open_scanned_player)
+        market_panel = self.task_panels.get("routine_market")
+        if market_panel is not None:
+            market_panel.stock_requested.connect(self.stock_requested.emit)
+        arena_panel = self.task_panels.get("arena")
+        if arena_panel is not None:
+            arena_panel.exclude_requested.connect(self.exclude_requested.emit)
         player.current_player_button.clicked.connect(lambda:self.player_requested.emit(''))
 
     def _open_scanned_player(self, player_id):

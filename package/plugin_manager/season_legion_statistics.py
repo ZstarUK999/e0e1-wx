@@ -190,6 +190,8 @@ async def scan_battlefield(feature,args,session,generation):
         + (f'\n名单有缺口（已发现/参考人数）：{coverage}。再次拉取会重新查询这些阴司的名单。' if gaps else '')
         + ('\n失败项：'+'；'.join(f'{key}：{value}' for key,value in list(failures.items())[:5]) if failures else ''))
     LOG.info('全场扫描结束：战场=%s 轮次=%s 玩家=%s 失败=%s',war,round_no,len(members),failures)
+    # 全部玩家战报读完后，自动把本场所有阴司的成员归属同步到阴司数据库（阴司透视）。
+    panel.sync_all_to_legion(war)
 
 
 def has_roster_gap(snapshot):
