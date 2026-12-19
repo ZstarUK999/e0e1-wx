@@ -1,0 +1,139 @@
+
+ui_yan_battle_11.png
+size: 1996,887
+format: RGBA8888
+filter: Linear,Linear
+repeat: none
+20261111-095907
+  rotate: true
+  xy: 1581, 398
+  size: 487, 390
+  orig: 511, 395
+  offset: 9, 4
+  index: -1
+20261111-095920
+  rotate: false
+  xy: 2, 324
+  size: 559, 561
+  orig: 579, 585
+  offset: 7, 14
+  index: -1
+firecloud4
+  rotate: true
+  xy: 569, 2
+  size: 51, 52
+  orig: 62, 62
+  offset: 8, 6
+  index: -1
+huaban-6485016613
+  rotate: false
+  xy: 1127, 426
+  size: 452, 459
+  orig: 512, 512
+  offset: 25, 31
+  index: -1
+huo
+  rotate: true
+  xy: 862, 6
+  size: 395, 213
+  orig: 411, 233
+  offset: 2, 7
+  index: -1
+huo2
+  rotate: false
+  xy: 1581, 4
+  size: 242, 187
+  orig: 242, 187
+  offset: 0, 0
+  index: -1
+huo3
+  rotate: false
+  xy: 563, 403
+  size: 562, 482
+  orig: 562, 482
+  offset: 0, 0
+  index: -1
+huo4
+  rotate: false
+  xy: 1457, 113
+  size: 122, 311
+  orig: 127, 326
+  offset: 3, 10
+  index: -1
+long_yan_guang1
+  rotate: false
+  xy: 1837, 198
+  size: 157, 198
+  orig: 168, 218
+  offset: 8, 14
+  index: -1
+long_yan_guang2
+  rotate: true
+  xy: 343, 24
+  size: 298, 224
+  orig: 318, 231
+  offset: 4, 5
+  index: -1
+sheshen1
+  rotate: false
+  xy: 1581, 193
+  size: 254, 203
+  orig: 350, 219
+  offset: 61, 16
+  index: -1
+sheshen2
+  rotate: false
+  xy: 1261, 109
+  size: 194, 315
+  orig: 548, 674
+  offset: 324, 216
+  index: -1
+shetou1
+  rotate: true
+  xy: 1077, 82
+  size: 319, 182
+  orig: 319, 193
+  offset: 0, 11
+  index: -1
+shetou2
+  rotate: true
+  xy: 2, 5
+  size: 317, 339
+  orig: 520, 561
+  offset: 149, 31
+  index: -1
+shitou1
+  rotate: true
+  xy: 1480, 13
+  size: 46, 53
+  orig: 87, 106
+  offset: 37, 39
+  index: -1
+shitou2
+  rotate: false
+  xy: 1480, 61
+  size: 80, 50
+  orig: 83, 59
+  offset: 2, 6
+  index: -1
+shitou3
+  rotate: false
+  xy: 1077, 4
+  size: 140, 76
+  orig: 144, 78
+  offset: 3, 1
+  index: -1
+shitou4
+  rotate: false
+  xy: 1261, 13
+  size: 217, 94
+  orig: 220, 110
+  offset: 1, 12
+  index: -1
+tou1
+  rotate: false
+  xy: 569, 55
+  size: 291, 346
+  orig: 293, 348
+  offset: 1, 2
+  index: -1

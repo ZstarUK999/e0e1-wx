@@ -1,0 +1,339 @@
+{
+ "server": "https://sw-yqzd-res.hortorgames.com/tap/",
+ "version": "e317b",
+ "maps": [
+  "map02/map02",
+  "map01/map01",
+  "map_2.90_champianship/map02",
+  "map_2.90_champianship/map01"
+ ],
+ "images": {
+  "map_2.90_champianship/my_dm2": "map_2.90_champianship__my_dm2.png",
+  "map_2.90_champianship/sea": "map_2.90_champianship__sea.png",
+  "spine/UI_盐场模型_1/ui_yan_battle_1": "spine__UI_盐场模型_1__ui_yan_battle_1.png",
+  "spine/UI_赛季玩法-战斗内-状态/Season_fight_status_Select": "spine__UI_赛季玩法-战斗内-状态__Season_fight_status_Select.png",
+  "map_2.90_champianship/dm4_za2": "map_2.90_champianship__dm4_za2.png",
+  "map_2.90_champianship/dm4": "map_2.90_champianship__dm4.png",
+  "spine/UI_盐场模型_6/ui_yan_battle_6": "spine__UI_盐场模型_6__ui_yan_battle_6.png",
+  "map_2.90_champianship/my2_za1": "map_2.90_champianship__my2_za1.png",
+  "map_2.90_champianship/my_dm1": "map_2.90_champianship__my_dm1.png",
+  "xianyu_res/zbz_effect_choose": "xianyu_res__zbz_effect_choose.png",
+  "spine/UI_盐场_建筑/ui_mh_jianzhu_lianhuadeng4": "spine__UI_盐场_建筑__ui_mh_jianzhu_lianhuadeng4.png",
+  "map02/my_zy2": "map02__my_zy2.png",
+  "spine/UI_盐场_建筑/ui_mh_jianzhu_lianhuadeng2": "spine__UI_盐场_建筑__ui_mh_jianzhu_lianhuadeng2.png",
+  "map02/my_ta": "map02__my_ta.png",
+  "spine/UI_盐场模型_2/ui_yan_battle_2": "spine__UI_盐场模型_2__ui_yan_battle_2.png",
+  "spine/UI_赛季玩法-战斗内-状态/Season_fight_status_Seal": "spine__UI_赛季玩法-战斗内-状态__Season_fight_status_Seal.png",
+  "map_2.90_champianship/jz_kb": "map_2.90_champianship__jz_kb.png",
+  "xianyu_res/zbz_ui_pointcircle": "xianyu_res__zbz_ui_pointcircle.png",
+  "map_2.90_champianship/my4_za1": "map_2.90_champianship__my4_za1.png",
+  "spine/UI_赛季玩法-战斗内-状态/Season_fight_perform_Seal": "spine__UI_赛季玩法-战斗内-状态__Season_fight_perform_Seal.png",
+  "map_2.90_champianship/my_ta": "map_2.90_champianship__my_ta.png",
+  "spine/UI_盐场模型_4/ui_yan_battle_4": "spine__UI_盐场模型_4__ui_yan_battle_4.png",
+  "spine/UI_赛季玩法-战斗内-状态/Season_fight_status_Defense": "spine__UI_赛季玩法-战斗内-状态__Season_fight_status_Defense.png",
+  "map_2.90_champianship/dm3_za2": "map_2.90_champianship__dm3_za2.png",
+  "spine/ui_xuanzhong": "spine__ui_xuanzhong.png",
+  "spine/UI_盐场_连斩_击败_挑战/ui_yan_lianzhan": "spine__UI_盐场_连斩_击败_挑战__ui_yan_lianzhan.png",
+  "map_2.90_champianship/my4_za2": "map_2.90_champianship__my4_za2.png",
+  "map_2.90_champianship/my2_za2": "map_2.90_champianship__my2_za2.png",
+  "map_2.90_champianship/dm4_za1": "map_2.90_champianship__dm4_za1.png",
+  "spine/UI_盐场_建筑/ui_mh_jianzhu_lianhuadeng3": "spine__UI_盐场_建筑__ui_mh_jianzhu_lianhuadeng3.png",
+  "map_2.90_champianship/my_jia": "map_2.90_champianship__my_jia.png",
+  "map_2.90_champianship/my_zy2": "map_2.90_champianship__my_zy2.png",
+  "spine/UI_盐场_连斩_击败_挑战/ui_yan_lianzhan_2": "spine__UI_盐场_连斩_击败_挑战__ui_yan_lianzhan_2.png",
+  "map_2.90_champianship/my1_za2": "map_2.90_champianship__my1_za2.png",
+  "spine/UI_盐场_连斩_击败_挑战/ui_yan_jibai1": "spine__UI_盐场_连斩_击败_挑战__ui_yan_jibai1.png",
+  "ui_img_saijiwan_jiantou": "ui_img_saijiwan_jiantou.png",
+  "map02/my_zy3": "map02__my_zy3.png",
+  "map_2.90_champianship/my1_za1": "map_2.90_champianship__my1_za1.png",
+  "map_2.90_champianship/my_zy3": "map_2.90_champianship__my_zy3.png",
+  "map_2.90_champianship/dm4_shui": "map_2.90_champianship__dm4_shui.png",
+  "map_2.90_champianship/dm3_lu": "map_2.90_champianship__dm3_lu.png",
+  "spine/UI_盐场_连斩_击败_挑战/ui_yan_lianzhan_3": "spine__UI_盐场_连斩_击败_挑战__ui_yan_lianzhan_3.png",
+  "map_2.90_champianship/shui": "map_2.90_champianship__shui.png",
+  "map02/my_jia": "map02__my_jia.png",
+  "map_2.90_champianship/my_shui2": "map_2.90_champianship__my_shui2.png",
+  "map_2.90_champianship/my_zy1": "map_2.90_champianship__my_zy1.png",
+  "spine/UI_赛季玩法-战斗内-状态/Season_fight_perform_Firework": "spine__UI_赛季玩法-战斗内-状态__Season_fight_perform_Firework.png",
+  "post-process/blood-moon-masks": "post-process__blood-moon-masks.png",
+  "spine/UI_盐场模型_10/ui_yan_battle_10": "spine__UI_盐场模型_10__ui_yan_battle_10.png",
+  "spine/UI_盐场模型_3/ui_yan_battle_3": "spine__UI_盐场模型_3__ui_yan_battle_3.png",
+  "map_2.90_champianship/my5_za2": "map_2.90_champianship__my5_za2.png",
+  "spine/UI_盐场_连斩_击败_挑战/ui_yan_shoudaogongji": "spine__UI_盐场_连斩_击败_挑战__ui_yan_shoudaogongji.png",
+  "spine/UI_盐场_建筑/ui_mh_jianzhu_zhongxindian": "spine__UI_盐场_建筑__ui_mh_jianzhu_zhongxindian.png",
+  "spine/UI_盐场_连斩_击败_挑战/ui_yan_lianzhan_5": "spine__UI_盐场_连斩_击败_挑战__ui_yan_lianzhan_5.png",
+  "spine/UI_盐场_建筑/ui_yanchang_jianzhu": "spine__UI_盐场_建筑__ui_yanchang_jianzhu.png",
+  "map_2.90_champianship/my_dm5": "map_2.90_champianship__my_dm5.png",
+  "spine/UI_盐场_连斩_击败_挑战/ui_yan_jibai3": "spine__UI_盐场_连斩_击败_挑战__ui_yan_jibai3.png",
+  "map_2.90_champianship/dm4_lu": "map_2.90_champianship__dm4_lu.png",
+  "spine/UI_赛季玩法-战斗内-状态/Season_fight_perform_Base2": "spine__UI_赛季玩法-战斗内-状态__Season_fight_perform_Base2.png",
+  "map_2.90_champianship/my_dm4": "map_2.90_champianship__my_dm4.png",
+  "spine/UI_盐场_建筑/ui_mh_jianzhu_lianhuadeng": "spine__UI_盐场_建筑__ui_mh_jianzhu_lianhuadeng.png",
+  "spine/UI_赛季玩法-战斗内-状态/Season_fight_status_Chest": "spine__UI_赛季玩法-战斗内-状态__Season_fight_status_Chest.png",
+  "spine/UI_赛季玩法-战斗内-状态/Season_fight_perform_Base1": "spine__UI_赛季玩法-战斗内-状态__Season_fight_perform_Base1.png",
+  "spine/UI_盐场_连斩_击败_挑战/ui_yan_lianzhan_4": "spine__UI_盐场_连斩_击败_挑战__ui_yan_lianzhan_4.png",
+  "spine/UI_盐场模型_9/ui_yan_battle_9": "spine__UI_盐场模型_9__ui_yan_battle_9.png",
+  "map_2.90_champianship/my3_za2": "map_2.90_champianship__my3_za2.png",
+  "map_2.90_champianship/dm3": "map_2.90_champianship__dm3.png",
+  "map_2.90_champianship/dm3_za1": "map_2.90_champianship__dm3_za1.png",
+  "spine/UI_盐场_连斩_击败_挑战/ui_yan_lianzhan_6": "spine__UI_盐场_连斩_击败_挑战__ui_yan_lianzhan_6.png",
+  "spine/UI_赛季玩法-战斗内-状态/Season_fight_status_Fight": "spine__UI_赛季玩法-战斗内-状态__Season_fight_status_Fight.png",
+  "spine/UI_赛季玩法-战斗内-状态/Season_fight_status_Base1": "spine__UI_赛季玩法-战斗内-状态__Season_fight_status_Base1.png",
+  "map_2.90_champianship/my_dm3": "map_2.90_champianship__my_dm3.png",
+  "spine/UI_赛季玩法-战斗内-状态/Season_fight_status_Base2": "spine__UI_赛季玩法-战斗内-状态__Season_fight_status_Base2.png",
+  "map_2.90_champianship/my_shui3": "map_2.90_champianship__my_shui3.png",
+  "spine/UI_盐场模型_8/ui_yan_battle_8": "spine__UI_盐场模型_8__ui_yan_battle_8.png",
+  "map_2.90_champianship/my5_za1": "map_2.90_champianship__my5_za1.png",
+  "map02/my_zy1": "map02__my_zy1.png",
+  "spine/UI_盐场_连斩_击败_挑战/ui_yan_tiaozhan": "spine__UI_盐场_连斩_击败_挑战__ui_yan_tiaozhan.png",
+  "spine/UI_盐场_连斩_击败_挑战/ui_yan_jibai2": "spine__UI_盐场_连斩_击败_挑战__ui_yan_jibai2.png",
+  "map_2.90_champianship/dm3_shui": "map_2.90_champianship__dm3_shui.png",
+  "spine/UI_盐场模型_11/ui_yan_battle_11": "spine__UI_盐场模型_11__ui_yan_battle_11.png",
+  "spine/UI_赛季玩法-战斗内-状态/Season_fight_perform_Smoke": "spine__UI_赛季玩法-战斗内-状态__Season_fight_perform_Smoke.png",
+  "spine/UI_盐场_建筑/ui_mh_jianzhu_chushengdian": "spine__UI_盐场_建筑__ui_mh_jianzhu_chushengdian.png",
+  "map_2.90_champianship/my_ds": "map_2.90_champianship__my_ds.png",
+  "spine/UI_盐场模型_5/ui_yan_battle_5": "spine__UI_盐场模型_5__ui_yan_battle_5.png",
+  "map_2.90_champianship/my3_za1": "map_2.90_champianship__my3_za1.png",
+  "20260403-104945": "20260403-104945.png",
+  "spine/UI_盐场_连斩_击败_挑战/ui_yan_lianzhan_1": "spine__UI_盐场_连斩_击败_挑战__ui_yan_lianzhan_1.png",
+  "spine/UI_盐场模型_7/ui_yan_battle_7": "spine__UI_盐场模型_7__ui_yan_battle_7.png",
+  "topUIRes/ui_icon_saiji_fangshou1": "topUIRes__ui_icon_saiji_fangshou1.png",
+  "map02/my5_za1": "map02__my5_za1.png",
+  "tile_res/选中": "tile_res__选中.png",
+  "map01/my3_za2": "map01__my3_za2.png",
+  "map01/my_dm2": "map01__my_dm2.png",
+  "map01/my_ds": "map01__my_ds.png",
+  "map01/my_zy3": "map01__my_zy3.png",
+  "map02/my2_za1": "map02__my2_za1.png",
+  "map02/dm3_lu": "map02__dm3_lu.png",
+  "topUIRes/qizhi1": "topUIRes__qizhi1.png",
+  "map01/my2_za2": "map01__my2_za2.png",
+  "topUIRes/UI_pbar_common_tianshujindu03": "topUIRes__UI_pbar_common_tianshujindu03.png",
+  "map01/dm4_za2": "map01__dm4_za2.png",
+  "map01/dm3_za1": "map01__dm3_za1.png",
+  "map02/my4_za1": "map02__my4_za1.png",
+  "map01/shui": "map01__shui.png",
+  "map01/my1_za2": "map01__my1_za2.png",
+  "tile_res/ui_img_saijiwan_xuxian": "tile_res__ui_img_saijiwan_xuxian.png",
+  "map01/my5_za1": "map01__my5_za1.png",
+  "map01/my5_za2": "map01__my5_za2.png",
+  "map01/my_zy2": "map01__my_zy2.png",
+  "map02/jz_kb": "map02__jz_kb.png",
+  "map01/dm4_za1": "map01__dm4_za1.png",
+  "map01/my_dm1": "map01__my_dm1.png",
+  "topUIRes/UI_pbar_common_tianshujindu01": "topUIRes__UI_pbar_common_tianshujindu01.png",
+  "map02/dm4_za1": "map02__dm4_za1.png",
+  "map02/dm3_za1": "map02__dm3_za1.png",
+  "map01/my_zy1": "map01__my_zy1.png",
+  "topUIRes/qizhi3": "topUIRes__qizhi3.png",
+  "map01/dm4_lu": "map01__dm4_lu.png",
+  "map01/jz_kb": "map01__jz_kb.png",
+  "map02/my1_za1": "map02__my1_za1.png",
+  "map01/sea": "map01__sea.png",
+  "map01/dm3_lu": "map01__dm3_lu.png",
+  "map01/my3_za1": "map01__my3_za1.png",
+  "map01/dm3": "map01__dm3.png",
+  "map01/my4_za1": "map01__my4_za1.png",
+  "map01/my_jia": "map01__my_jia.png",
+  "map02/dm3": "map02__dm3.png",
+  "map01/my_ta": "map01__my_ta.png",
+  "map02/shui2": "map02__shui2.png",
+  "topUIRes/qizhi4": "topUIRes__qizhi4.png",
+  "map01/dm4": "map01__dm4.png",
+  "topUIRes/qizhi2": "topUIRes__qizhi2.png",
+  "topUIRes/ui_icon_saiji_zhugong1": "topUIRes__ui_icon_saiji_zhugong1.png",
+  "map02/my_ds": "map02__my_ds.png",
+  "topUIRes/ui_icon_saiji_fugong1": "topUIRes__ui_icon_saiji_fugong1.png",
+  "map01/my_dm3": "map01__my_dm3.png",
+  "map01/my1_za1": "map01__my1_za1.png",
+  "map01/my2_za1": "map01__my2_za1.png",
+  "topUIRes/UI_pbar_common_tianshujindu05": "topUIRes__UI_pbar_common_tianshujindu05.png",
+  "map01/my_dm4": "map01__my_dm4.png",
+  "map01/dm3_za2": "map01__dm3_za2.png",
+  "map01/my_dm5": "map01__my_dm5.png",
+  "topUIRes/ui_img_saiji_heidi": "topUIRes__ui_img_saiji_heidi.png",
+  "map01/my4_za2": "map01__my4_za2.png"
+ },
+ "spines": {
+  "ui_mh_jianzhu_zhongxindian": {
+   "path": "spine/UI_盐场_建筑/ui_mh_jianzhu_zhongxindian",
+   "png": "spine__UI_盐场_建筑__ui_mh_jianzhu_zhongxindian.png"
+  },
+  "Season_fight_status_Base1": {
+   "path": "spine/UI_赛季玩法-战斗内-状态/Season_fight_status_Base1",
+   "png": "spine__UI_赛季玩法-战斗内-状态__Season_fight_status_Base1.png"
+  },
+  "ui_yan_jibai3": {
+   "path": "spine/UI_盐场_连斩_击败_挑战/ui_yan_jibai3",
+   "png": "spine__UI_盐场_连斩_击败_挑战__ui_yan_jibai3.png"
+  },
+  "ui_yan_battle_10": {
+   "path": "spine/UI_盐场模型_10/ui_yan_battle_10",
+   "png": "spine__UI_盐场模型_10__ui_yan_battle_10.png"
+  },
+  "Season_fight_perform_Base2": {
+   "path": "spine/UI_赛季玩法-战斗内-状态/Season_fight_perform_Base2",
+   "png": "spine__UI_赛季玩法-战斗内-状态__Season_fight_perform_Base2.png"
+  },
+  "ui_mh_jianzhu_chushengdian": {
+   "path": "spine/UI_盐场_建筑/ui_mh_jianzhu_chushengdian",
+   "png": "spine__UI_盐场_建筑__ui_mh_jianzhu_chushengdian.png"
+  },
+  "ui_yan_jibai2": {
+   "path": "spine/UI_盐场_连斩_击败_挑战/ui_yan_jibai2",
+   "png": "spine__UI_盐场_连斩_击败_挑战__ui_yan_jibai2.png"
+  },
+  "ui_yan_tiaozhan": {
+   "path": "spine/UI_盐场_连斩_击败_挑战/ui_yan_tiaozhan",
+   "png": "spine__UI_盐场_连斩_击败_挑战__ui_yan_tiaozhan.png"
+  },
+  "Season_fight_status_Select": {
+   "path": "spine/UI_赛季玩法-战斗内-状态/Season_fight_status_Select",
+   "png": "spine__UI_赛季玩法-战斗内-状态__Season_fight_status_Select.png"
+  },
+  "ui_yanchang_jianzhu": {
+   "path": "spine/UI_盐场_建筑/ui_yanchang_jianzhu",
+   "png": "spine__UI_盐场_建筑__ui_yanchang_jianzhu.png"
+  },
+  "Season_fight_status_Defense": {
+   "path": "spine/UI_赛季玩法-战斗内-状态/Season_fight_status_Defense",
+   "png": "spine__UI_赛季玩法-战斗内-状态__Season_fight_status_Defense.png"
+  },
+  "ui_yan_battle_5": {
+   "path": "spine/UI_盐场模型_5/ui_yan_battle_5",
+   "png": "spine__UI_盐场模型_5__ui_yan_battle_5.png"
+  },
+  "ui_mh_jianzhu_lianhuadeng2": {
+   "path": "spine/UI_盐场_建筑/ui_mh_jianzhu_lianhuadeng2",
+   "png": "spine__UI_盐场_建筑__ui_mh_jianzhu_lianhuadeng2.png"
+  },
+  "ui_yan_lianzhan_1": {
+   "path": "spine/UI_盐场_连斩_击败_挑战/ui_yan_lianzhan_1",
+   "png": "spine__UI_盐场_连斩_击败_挑战__ui_yan_lianzhan_1.png"
+  },
+  "ui_yan_battle_1": {
+   "path": "spine/UI_盐场模型_1/ui_yan_battle_1",
+   "png": "spine__UI_盐场模型_1__ui_yan_battle_1.png"
+  },
+  "Season_fight_status_Seal": {
+   "path": "spine/UI_赛季玩法-战斗内-状态/Season_fight_status_Seal",
+   "png": "spine__UI_赛季玩法-战斗内-状态__Season_fight_status_Seal.png"
+  },
+  "ui_yan_battle_8": {
+   "path": "spine/UI_盐场模型_8/ui_yan_battle_8",
+   "png": "spine__UI_盐场模型_8__ui_yan_battle_8.png"
+  },
+  "ui_yan_lianzhan": {
+   "path": "spine/UI_盐场_连斩_击败_挑战/ui_yan_lianzhan",
+   "png": "spine__UI_盐场_连斩_击败_挑战__ui_yan_lianzhan.png"
+  },
+  "ui_yan_battle_2": {
+   "path": "spine/UI_盐场模型_2/ui_yan_battle_2",
+   "png": "spine__UI_盐场模型_2__ui_yan_battle_2.png"
+  },
+  "ui_yan_battle_4": {
+   "path": "spine/UI_盐场模型_4/ui_yan_battle_4",
+   "png": "spine__UI_盐场模型_4__ui_yan_battle_4.png"
+  },
+  "Season_fight_status_Fight": {
+   "path": "spine/UI_赛季玩法-战斗内-状态/Season_fight_status_Fight",
+   "png": "spine__UI_赛季玩法-战斗内-状态__Season_fight_status_Fight.png"
+  },
+  "ui_yan_lianzhan_3": {
+   "path": "spine/UI_盐场_连斩_击败_挑战/ui_yan_lianzhan_3",
+   "png": "spine__UI_盐场_连斩_击败_挑战__ui_yan_lianzhan_3.png"
+  },
+  "zbz_ui_pointcircle": {
+   "path": "xianyu_res/zbz_ui_pointcircle",
+   "png": "xianyu_res__zbz_ui_pointcircle.png"
+  },
+  "ui_yan_battle_3": {
+   "path": "spine/UI_盐场模型_3/ui_yan_battle_3",
+   "png": "spine__UI_盐场模型_3__ui_yan_battle_3.png"
+  },
+  "ui_mh_jianzhu_lianhuadeng4": {
+   "path": "spine/UI_盐场_建筑/ui_mh_jianzhu_lianhuadeng4",
+   "png": "spine__UI_盐场_建筑__ui_mh_jianzhu_lianhuadeng4.png"
+  },
+  "ui_yan_lianzhan_4": {
+   "path": "spine/UI_盐场_连斩_击败_挑战/ui_yan_lianzhan_4",
+   "png": "spine__UI_盐场_连斩_击败_挑战__ui_yan_lianzhan_4.png"
+  },
+  "ui_yan_battle_7": {
+   "path": "spine/UI_盐场模型_7/ui_yan_battle_7",
+   "png": "spine__UI_盐场模型_7__ui_yan_battle_7.png"
+  },
+  "ui_yan_shoudaogongji": {
+   "path": "spine/UI_盐场_连斩_击败_挑战/ui_yan_shoudaogongji",
+   "png": "spine__UI_盐场_连斩_击败_挑战__ui_yan_shoudaogongji.png"
+  },
+  "Season_fight_status_Base2": {
+   "path": "spine/UI_赛季玩法-战斗内-状态/Season_fight_status_Base2",
+   "png": "spine__UI_赛季玩法-战斗内-状态__Season_fight_status_Base2.png"
+  },
+  "Season_fight_perform_Firework": {
+   "path": "spine/UI_赛季玩法-战斗内-状态/Season_fight_perform_Firework",
+   "png": "spine__UI_赛季玩法-战斗内-状态__Season_fight_perform_Firework.png"
+  },
+  "Season_fight_status_Chest": {
+   "path": "spine/UI_赛季玩法-战斗内-状态/Season_fight_status_Chest",
+   "png": "spine__UI_赛季玩法-战斗内-状态__Season_fight_status_Chest.png"
+  },
+  "ui_yan_battle_9": {
+   "path": "spine/UI_盐场模型_9/ui_yan_battle_9",
+   "png": "spine__UI_盐场模型_9__ui_yan_battle_9.png"
+  },
+  "ui_yan_lianzhan_5": {
+   "path": "spine/UI_盐场_连斩_击败_挑战/ui_yan_lianzhan_5",
+   "png": "spine__UI_盐场_连斩_击败_挑战__ui_yan_lianzhan_5.png"
+  },
+  "ui_yan_battle_6": {
+   "path": "spine/UI_盐场模型_6/ui_yan_battle_6",
+   "png": "spine__UI_盐场模型_6__ui_yan_battle_6.png"
+  },
+  "ui_mh_jianzhu_lianhuadeng3": {
+   "path": "spine/UI_盐场_建筑/ui_mh_jianzhu_lianhuadeng3",
+   "png": "spine__UI_盐场_建筑__ui_mh_jianzhu_lianhuadeng3.png"
+  },
+  "zbz_effect_choose": {
+   "path": "xianyu_res/zbz_effect_choose",
+   "png": "xianyu_res__zbz_effect_choose.png"
+  },
+  "ui_yan_battle_11": {
+   "path": "spine/UI_盐场模型_11/ui_yan_battle_11",
+   "png": "spine__UI_盐场模型_11__ui_yan_battle_11.png"
+  },
+  "ui_yan_lianzhan_6": {
+   "path": "spine/UI_盐场_连斩_击败_挑战/ui_yan_lianzhan_6",
+   "png": "spine__UI_盐场_连斩_击败_挑战__ui_yan_lianzhan_6.png"
+  },
+  "ui_yan_jibai1": {
+   "path": "spine/UI_盐场_连斩_击败_挑战/ui_yan_jibai1",
+   "png": "spine__UI_盐场_连斩_击败_挑战__ui_yan_jibai1.png"
+  },
+  "Season_fight_perform_Seal": {
+   "path": "spine/UI_赛季玩法-战斗内-状态/Season_fight_perform_Seal",
+   "png": "spine__UI_赛季玩法-战斗内-状态__Season_fight_perform_Seal.png"
+  },
+  "Season_fight_perform_Smoke": {
+   "path": "spine/UI_赛季玩法-战斗内-状态/Season_fight_perform_Smoke",
+   "png": "spine__UI_赛季玩法-战斗内-状态__Season_fight_perform_Smoke.png"
+  },
+  "ui_mh_jianzhu_lianhuadeng": {
+   "path": "spine/UI_盐场_建筑/ui_mh_jianzhu_lianhuadeng",
+   "png": "spine__UI_盐场_建筑__ui_mh_jianzhu_lianhuadeng.png"
+  },
+  "ui_xuanzhong": {
+   "path": "spine/ui_xuanzhong",
+   "png": "spine__ui_xuanzhong.png"
+  },
+  "ui_yan_lianzhan_2": {
+   "path": "spine/UI_盐场_连斩_击败_挑战/ui_yan_lianzhan_2",
+   "png": "spine__UI_盐场_连斩_击败_挑战__ui_yan_lianzhan_2.png"
+  },
+  "Season_fight_perform_Base1": {
+   "path": "spine/UI_赛季玩法-战斗内-状态/Season_fight_perform_Base1",
+   "png": "spine__UI_赛季玩法-战斗内-状态__Season_fight_perform_Base1.png"
+  }
+ }
+}
