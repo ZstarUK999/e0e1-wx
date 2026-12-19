@@ -1375,7 +1375,7 @@ function createEnergyRuntime(g, timing) {
     args=args || {};
     const overlay=g.__e0e1AutomationOverlay;
     const stopAllowed=['inspect','identity','capture','home','restore','player_information','reward_info','tomb_state','arena_state','free_summon_state','pet_hatch_state','pet_fodder_state',
-      'routine_clock','market_state','market_pool','privilege_state','legion_bargain_state','cross_arena_members','arena_rank_list','black_fog_state'];
+      'routine_clock','market_state','market_pool','privilege_state','black_fog_state'];
     if(overlay && overlay.shouldStop() && !stopAllowed.includes(op))
       return {status:'unavailable',message:'已请求退出托管，未发起新的游戏操作'};
     if(overlay) {

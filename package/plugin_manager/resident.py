@@ -66,8 +66,7 @@ class ResidentGame:
     # 日常扩展节点：只读检查与执行分开；执行类操作的结果未知绝不重试。
     async def routine_clock(self): return await self.transport.call('routine_clock')
     async def routine_call(self, op, payload=None):
-        if op in ('routine_clock','market_state','market_pool','privilege_state','legion_bargain_state',
-                  'cross_arena_members','arena_rank_list','black_fog_state'):
+        if op in ('routine_clock','market_state','market_pool','privilege_state','black_fog_state'):
             return await self.transport.call(op, payload or {})
         return await self._call(op, payload or {})
     async def tomb_state(self, kind): return await self._call('tomb_state', {'kind': kind})
