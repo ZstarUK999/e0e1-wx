@@ -5,6 +5,7 @@ from .build_info import current as build_info
 
 ROOT=Path(__file__).resolve().parent
 SOURCES={
+    'friend_simulation': [('plugin_manager','friend_simulation.js')],
     'ui': [('daily_tasks','sweep_runtime.js')],
     'daily': [('daily_tasks','daily_runtime.js')],
     'routine': [('daily_tasks','routine_runtime.js')],
@@ -14,6 +15,7 @@ SOURCES={
     'startup': [('plugin_manager','startup_cleanup.js')],
 }
 RETURNS={
+    'friend_simulation': 'createFriendSimulation(g)',
     'ui': 'createEnergyRuntime(g)',
     'daily': 'createDailyRuntime',
     'routine': 'createRoutineRuntime',

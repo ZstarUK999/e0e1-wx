@@ -161,6 +161,15 @@ class PluginRuntime(QObject):
         window.automation_requested.connect(self._on_automation_requested)
         window.treasure_requested.connect(self.treasure.request)
         window.damage_requested.connect(self.damage.request)
+        simulation = window.pages.get('friend_sim')
+        self.friend_simulation = None
+        if simulation is not None:
+            if self.player_pvp.platform in ('wechat', 'douyin') and hasattr(self.transport, 'friend_simulation'):
+                snapshots = window.store.path.parent / 'friend-snapshots'
+                simulation.bind(self.transport, self.state, snapshots)
+                self.friend_simulation = simulation
+            elif 'friend_sim' in window.items:
+                window.items['friend_sim'].setHidden(True)
         window.desire_requested.connect(self._on_desire_requested)
         window.bloodmoon_requested.connect(self.season.request)
         window.shutdown_requested.connect(self.request_shutdown)
@@ -271,9 +280,12 @@ class PluginRuntime(QObject):
         kinds = {key: int(value) for key, value in (status.get('kinds') or {}).items()
                  if isinstance(value, (int, float))}
         session = self.state.installed
+        simulation = getattr(self, 'friend_simulation', None)
         if self._passive_seen is None or self._passive_seen[0] != session:
             # 新连接：只记下起点；游戏里已有的副本等玩家手动读取或下次变化时再处理。
             self._passive_seen = (session, dict(kinds))
+            if simulation:
+                simulation.sync_friends()
             if not status.get('installed'):
                 LOG.info('被动截获钩子未就绪：%r', status)
             return
@@ -285,6 +297,8 @@ class PluginRuntime(QObject):
         insight = self.season_insight
         insight_idle = insight.job is None or insight.job.done()
         handled = set()
+        if simulation and ('friends' in changed or 'player' in changed):
+            simulation.sync_friends()
         if 'boss' in changed and hasattr(self.transport, 'legion_boss_read'):
             if self.legion.job is None or self.legion.job.done():
                 self.legion.request_boss()

@@ -32,6 +32,7 @@ function createPluginRuntime(g,id,loader) {
       args=args||{};
       if(op==='configure')return this.configure(args);
       if(op==='stop'){
+        features.friend_simulation?.stop();
         if(features.battle_assist)features.battle_assist.destroy();
         if(features.automation_overlay)features.automation_overlay.destroy();
         this.stopped=true;return {status:'ok',value:true};

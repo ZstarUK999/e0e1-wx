@@ -267,6 +267,7 @@
     const request=read('shutdown'), resident=g.__e0e1PluginRuntime;
     if(!request || request.token!==token || request.runtime!==runtime || !resident || request.resident!==resident.id)return;
     shutdownHandled=true;stopped=true;resident.stopped=true;releaseReserve();
+    resident.features?.friend_simulation?.stop();
     releaseKeepAlive();
     if(g.__e0e1BattleAssist)g.__e0e1BattleAssist.destroy();
     if(g.__e0e1AutomationOverlay)g.__e0e1AutomationOverlay.destroy();
@@ -367,6 +368,9 @@
         if(!['history','ranks','reports','replay','replay_status','statistics','legion_roster','guard_count','passive'].includes(args.op))throw Error('未知血月数据操作');
         return staticScripts.seasonInsight(args.op,args.args || {});
       }
+      case 'friend-simulation':
+        if (!resident || resident.stopped) throw Error('游戏会话未就绪');
+        return (await resident.ensure('friend_simulation'))(args);
       case 'legion-read': return staticScripts.legionRead(args.id);
       case 'legion-boss-read': return staticScripts.legionBossRead();
       case 'flag-upgrade-read': return staticScripts.flagUpgradeRead();
@@ -444,6 +448,7 @@
   g.__e0e1DouyinBridge = {runtime, build, stop() { stopped = true;releaseReserve();transfer=null;clearResponse();releaseKeepAlive();if(g.__e0e1BattleAssist)g.__e0e1BattleAssist.destroy();if(g.__e0e1AutomationOverlay)g.__e0e1AutomationOverlay.destroy();
     try {if(typeof g.tt.offHide==='function')g.tt.offHide(onHide);if(typeof g.tt.offShow==='function')g.tt.offShow(onShow);
       if(screenWrapper && g.tt.setKeepScreenOn===screenWrapper)g.tt.setKeepScreenOn=screenOriginal;} catch (_) {}
+    g.__e0e1PluginRuntime?.features?.friend_simulation?.stop();
     clearInterval(tick);clearInterval(transferPump);clearInterval(pulse);clearInterval(replay); }};
   const pulse = setInterval(heartbeat, 500);
   const tick = setInterval(function () {

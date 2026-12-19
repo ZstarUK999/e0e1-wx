@@ -155,6 +155,8 @@ class PluginWindow(QMainWindow):
             self._add_page("auction", AuctionPanel(self.store))
             self._add_page("fengdu_auction", AuctionPanel(self.store,kind="theater"))
         self._add_page("damage", DamagePanel(self.store))
+        from .friend_simulation import FriendSimulationPanel
+        self._add_page("friend_sim", FriendSimulationPanel())
         self._add_page("desire", DesirePanel(self.store))
         self._add_page("debug", DebugPanel())
         from .polling_controls import install_switches
@@ -168,7 +170,7 @@ class PluginWindow(QMainWindow):
             ("bloodmoon", "血月战场", (("season_insight", "血月数据透视"), ("season_activity", "血月积极度考核"), ("flag_upgrade", "战旗升级"))),  # 语音配置已永久隐藏
             ("player", "玩家信息透视", (("legion", "阴司透视"),)),
             ("auction", "拍卖助手", (("fengdu_auction", "酆都拍卖"),)),
-            ("damage", "PVP伤害分析", ()),
+            ("damage", "PVP伤害分析", (("friend_sim", "斗法模拟器"),)),
             ("treasure", "摸金地图", ()),
             ("desire", "三尸合成", ()),
             ("debug", "调试信息", ()),

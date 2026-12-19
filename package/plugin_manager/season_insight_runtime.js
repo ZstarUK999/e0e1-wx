@@ -4,10 +4,10 @@
 // 这里只在游戏统一的服务出口 Isolate.prototype.send 上挂一个只读钩子：玩家在游戏里打开对应界面时，
 // 游戏自己发出的请求一回来，就把回包（游戏调用 getData 时拿到的同一份数据）复制一份记下来。
 // 钩子不发请求、不改参数和回包，异常一律吞掉；读数据的各个 op 只查这里的缓存。
-const E0E1_PASSIVE_VERSION='2026-12-14-passive-v1';
+const E0E1_PASSIVE_VERSION='2026-12-17-passive-friends';
 const E0E1_PASSIVE_CMDS=['legion_getlegionseasoninfo','legion_getseasonbflegionrank','legion_getseasonbfrolerank',
   'legion_getseasonbfroleresult','legion_getseasonbattlereportdetail','legion_getlegionpreview','legion_getlegioninfo',
-  'legion_getbattlefieldinfo','battlefield_getbattlefieldrolebossdmgrank','battlefield_getbattlefieldrolerank',
+  'goodfriend_getmembershow','legion_getbattlefieldinfo','battlefield_getbattlefieldrolebossdmgrank','battlefield_getbattlefieldrolerank',
   'battlefield_getlegionbattlelog','game_getrolepreviewinfo','goodfriend_search'];
 const E0E1_PASSIVE_LIMIT=600;
 function e0e1PassivePlain(value){
@@ -42,6 +42,11 @@ function e0e1PassiveInstall(g,defs){
   const watched=new Set(E0E1_PASSIVE_CMDS);
   const record=(cmd,params,data)=>{
     const s=g.__e0e1Passive;if(!s)return;
+    // 好友名单由 FriendModule 保存，只通知面板读取，忽略黑名单等其他分组。
+    if(cmd==='goodfriend_getmembershow'){
+      if(Number(params?.memberType)===0)s.kinds.friends=++s.seq;
+      return;
+    }
     const legion=Number(g.ROLE && g.ROLE.legion && g.ROLE.legion.legionId)||0;
     const entry={seq:++s.seq,cmd,params:e0e1PassivePlain(params||{}),data:e0e1PassivePlain(data),
       at:Date.now(),account:String(g.ROLE && g.ROLE.id)+':'+String(legion)};
@@ -186,7 +191,19 @@ async function seasonInsight(g, op, args) {
     for(const [id,info] of entries(g.ROLE.season && g.ROLE.season.hisWarMap))
       add(id,info,g.ROLE.season.seasonId);
     for(const [id,info] of entries(season && season.bTimeInfos))add(id,info,season.seasonId);
-    return plain({account,legionId,rows:[...rows.values()].sort((a,b)=>b.bTimeId-a.bTimeId),
+    // Index only captured filters, without decoding every page or querying players.
+    let reportKeys;
+    if(args.includeReportKeys){
+      const types=defs.EMSeasonBattleReportType;
+      const scopes=new Map([[String(types.all),'all'],[String(types.role),'players'],[String(types.guard),'guards']]);
+      const keys=new Set();
+      for(const {params} of e0e1PassiveAll(g,'legion_getseasonbattlereportdetail',{},account)){
+        const scope=scopes.get(String(params.filter));
+        if(scope)keys.add([params.warId,params.roleId,scope].join(':'));
+      }
+      reportKeys=[...keys];
+    }
+    return plain({account,legionId,reportKeys,rows:[...rows.values()].sort((a,b)=>b.bTimeId-a.bTimeId),
       note:(season?'游戏当前保留的本阴司战场记录':'只有角色自带的历史战场；在游戏里打开阴司血月战绩界面后可补全')+
         '。插件只读游戏界面收到过的数据，在游戏里看过的排名、战绩和战报才会出现。'});
   }

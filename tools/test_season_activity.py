@@ -243,3 +243,36 @@ def test_average_drops_lowest_values_per_metric_and_persists_setting(app, tmp_pa
     assert restored.average_drop_input.value() == 3
     restored.close()
     panel.close()
+
+
+def test_passive_reports_skip_unopened_and_keep_real_failures(app, tmp_path, caplog):
+    async def run():
+        insight = SeasonInsightPanel(PluginConfigStore(tmp_path / 'plugins.json'))
+        panel = SeasonActivityPanel(insight)
+        account = '100001:42'
+        calls = []
+        async def fetch(op, args):
+            if op == 'history':
+                assert args['includeReportKeys']
+                return dict(account=account, legionId=42, rows=[dict(warId='w',name='段位赛',bTimeId=1)],
+                            reportKeys=['w:100001:players','w:100001:guards'])
+            if op == 'legion_roster':
+                return dict(account=account, legionId=42, memberIds=['100001','100002'])
+            if op == 'statistics':
+                return dict(account=account, warId='w', rows=[dict(id=str(i), score=80) for i in (100001,100002)])
+            if op == 'reports':
+                calls.append((args['roleId'],args['reportFilter']))
+                if args['reportFilter']=='players':
+                    raise RuntimeError('Uncaught (in promise) Error: 游戏里还没打开过该玩家的玩家对战战报，请先在游戏里查看')
+                raise RuntimeError('战报数据损坏')
+            return {}
+        feature = SeasonInsightFeature(SimpleNamespace(season_insight=fetch, platform_name='微信'),
+                                       SimpleNamespace(installed='one', closing=False), insight, None, activity=panel)
+        panel.set_ready(True)
+        panel.refresh.click()
+        await feature.job
+        assert calls == [(100001,'players'),(100001,'guards')]
+        assert '2 人次的战报尚未收齐' in panel.message.text()
+        assert '1 项读取失败' in panel.message.text()
+        assert '战报数据损坏' in caplog.text and '还没打开过' not in caplog.text
+    asyncio.run(run())

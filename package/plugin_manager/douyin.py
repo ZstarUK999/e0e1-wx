@@ -597,6 +597,9 @@ class DouyinTransport(PluginTransport):
         return await self._rpc('legion-boss-read', {}, timeout_ms=30000)
     async def flag_upgrade_read(self):
         return await self._rpc('flag-upgrade-read', {}, timeout_ms=15000)
+    async def friend_simulation(self, op, **args):
+        return await self._rpc('friend-simulation', dict(op=op, **args))
+
     async def legion_scan_call(self, op, value=None):
         if op not in ('player','players','search','player_details'):raise ValueError('未知阴司扫描操作')
         return await self._rpc('legion-scan', {'op':op,'value':value}, timeout_ms=8000)

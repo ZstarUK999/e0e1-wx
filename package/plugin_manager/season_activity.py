@@ -87,7 +87,8 @@ async def _load_edge_minutes(transport, args, current):
     return minutes
 
 
-async def _load_player_activity(feature, entry, settlement, account, session, generation, live, errors):
+async def _load_player_activity(feature, entry, settlement, account, session, generation, live, errors,
+                                report_keys, pending_reports):
     def current():
         return feature.current(session, generation)
 
@@ -96,6 +97,22 @@ async def _load_player_activity(feature, entry, settlement, account, session, ge
     pending = set(settlement.get('activityPending', ()))
     cache = feature.panel.cache[account]['reports']
 
+    def available(scope):
+        if not live:
+            return False
+        if report_keys is None or f'{war_id}:{role_id}:{scope}' in report_keys:
+            return True
+        pending_reports.add((war_id, role_id))
+        return False
+
+    def report_error(label, exc):
+        # Older clients and pages evicted after the history read can still miss.
+        text = str(exc)
+        if ('游戏里还没打开过该玩家的' in text and '战报' in text) or '游戏里只翻到了该玩家战报的前' in text:
+            pending_reports.add((war_id, role_id))
+        else:
+            errors.append(f"{entry['name']} · {settlement.get('name') or role_id} 的{label}：{exc}")
+
     minutes = settlement.get('activeMinutes')
     span_read = minutes is not None or settlement.get('activitySpanRead', False)
     if not span_read and 'duration' not in pending:
@@ -103,13 +120,13 @@ async def _load_player_activity(feature, entry, settlement, account, session, ge
         if full.get('complete'):
             minutes = _activity_minutes(full['rows'])
             span_read = minutes is not None or not full['rows']
-    if live and not span_read and current():
+    if not span_read and current() and available('all'):
         try:
             minutes = await _load_edge_minutes(feature.transport, args, current)
             span_read = True
             pending.discard('duration')
         except Exception as exc:
-            errors.append(f"{entry['name']} · {settlement.get('name') or role_id} 的活跃时长：{exc}")
+            report_error('活跃时长', exc)
 
     revives = settlement.get('activeReviveCount')
     if span_read and minutes is None:
@@ -119,22 +136,22 @@ async def _load_player_activity(feature, entry, settlement, account, session, ge
         reports = None
         if 'revives' not in pending:
             reports = complete_player_reports(cache, war_id, role_id)
-        if reports is None and live:
+        if reports is None and available('players'):
             try:
                 reports = await load_reports(feature, dict(args, reportFilter='players'),
                                              session, generation, account, force='revives' in pending)
             except Exception as exc:
-                errors.append(f"{entry['name']} · {settlement.get('name') or role_id} 的玩家战报：{exc}")
+                report_error('玩家战报', exc)
         if reports is not None:
             revives = active_revive_count(reports['rows'], role_id)
             pending.discard('revives')
     kills = settlement.get('guardKills')
     guards = complete_reports(cache, war_id, role_id, 'guards')
-    if guards is None and live and current():
+    if guards is None and current() and available('guards'):
         try:
             guards = await load_reports(feature, dict(args, reportFilter='guards'), session, generation, account)
         except Exception as exc:
-            errors.append(f"{entry['name']} · {settlement.get('name') or role_id} 的守卫战报：{exc}")
+            report_error('守卫战报', exc)
     if guards is not None:
         kills = guard_kills(guards['rows'], role_id)
     row = dict(activity_row(settlement, minutes, revives), guardKills=kills)
@@ -512,7 +529,9 @@ async def load_activity(feature, session, generation):
     def current():
         return feature.current(session, generation)
 
-    history = await feature.transport.season_insight('history', {})
+    history = await feature.transport.season_insight('history', {'includeReportKeys': True})
+    report_keys = set(history['reportKeys']) if 'reportKeys' in history else None
+    pending_reports = set()
     if not current():
         return
     panel.message.setText('正在核对本阴司当前成员名单…')
@@ -587,7 +606,7 @@ async def load_activity(feature, session, generation):
                     return
                 panel.message.setText(f"后台补算 {index}/{len(results)} 场 · {entry['name']} · 玩家 {player_index}/{len(member_rows)}")
                 updated = await _load_player_activity(feature, entry, row, account, session, generation,
-                                                      war_id in live, errors)
+                                                      war_id in live, errors, report_keys, pending_reports)
                 if not current():
                     return
                 if updated != row:
@@ -609,6 +628,8 @@ async def load_activity(feature, session, generation):
     panel.message.setToolTip('\n'.join(errors[:10]))
     scope = '含当前不在籍' if panel.include_former_members else '当前在籍'
     message = f'已收录 {len(results)}/{len(wars)} 场本阴司战绩 · {len(panel.players)} 位玩家有战绩（{scope}）。'
+    if pending_reports:
+        message += f' {len(pending_reports)} 人次的战报尚未收齐，可在游戏内查看对应战报并翻页补全。'
     if errors:
         LOG.warning('血月积极度部分读取失败：%s', errors[:10])
         message += f' {len(errors)} 项读取失败，已保留可用缓存。'

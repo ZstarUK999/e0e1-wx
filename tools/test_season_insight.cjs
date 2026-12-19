@@ -78,7 +78,8 @@ function fixture(){
   const after=await f.call('passive');
   assert.equal(after.count,7);
   assert.ok(after.kinds.ranks>0 && after.kinds.activity>0 && after.kinds.reports>0 && after.kinds.legion>0);
-  history=await f.call('history');
+  history=await f.call('history',{includeReportKeys:true});
+  assert.deepEqual(Array.from(history.reportKeys).sort(),['war-a:100001:guards','war-a:100001:players']);
   assert.equal(history.account,'100001:42');
   // 本阴司名单：游戏内存里的阴司信息。
   f.legionModule.legionInfo=f.ownLegion;

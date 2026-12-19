@@ -553,6 +553,29 @@ return {{resident_id:id,capabilities:['lazy-v1']}};
         if isinstance(result,dict) and result.get('error'):raise RuntimeError(result['error'])
         return result
 
+    async def friend_simulation(self, op, **args):
+        session = self.session_id
+        context = self.context_id
+        if not self.connected or not session or context is None:
+            raise ContextDestroyed('微信游戏会话未就绪')
+        await self._prepare_features(['friend_simulation'])
+        payload = json.dumps(dict(op=op, **args), ensure_ascii=True, allow_nan=False)
+        expression = """(async (session, args) => {
+          const resident = globalThis.__e0e1PluginRuntime;
+          if (!resident || resident.stopped || resident.id !== session)
+            return {error:'游戏会话已变化，请重新打开好友列表'};
+          try {
+            const simulate = await resident.ensure('friend_simulation');
+            return {value:await simulate(args)};
+          } catch (error) { return {error:String(error.message || error)}; }
+        })(""" + json.dumps(session) + ',' + payload + ')'
+        result = await self._evaluate(expression, context, timeout_ms=10000)
+        if session != self.session_id or context != self.context_id:
+            raise ContextDestroyed('游戏会话已变化，请重新打开好友列表')
+        if not isinstance(result, dict) or 'value' not in result:
+            raise RuntimeError((result or {}).get('error') or '微信模拟操作未返回结果')
+        return result['value']
+
     async def legion_boss_read(self):
         if not self.connected or self.context_id is None:
             raise RuntimeError('游戏未连接')
