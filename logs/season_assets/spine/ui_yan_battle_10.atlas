@@ -1,0 +1,48 @@
+
+ui_yan_battle_10.png
+size: 838,1066
+format: RGBA8888
+filter: Linear,Linear
+repeat: none
+jian_lizi
+  rotate: false
+  xy: 273, 242
+  size: 351, 822
+  orig: 382, 841
+  offset: 23, 19
+  index: -1
+ui_yan_battle_10-1
+  rotate: false
+  xy: 626, 558
+  size: 210, 506
+  orig: 210, 506
+  offset: 0, 0
+  index: -1
+ui_yan_battle_10-2-1
+  rotate: true
+  xy: 2, 24
+  size: 52, 181
+  orig: 52, 181
+  offset: 0, 0
+  index: -1
+ui_yan_battle_10-2-2
+  rotate: false
+  xy: 626, 412
+  size: 49, 144
+  orig: 49, 144
+  offset: 0, 0
+  index: -1
+ui_yan_battle_10-3
+  rotate: true
+  xy: 273, 2
+  size: 238, 546
+  orig: 247, 555
+  offset: 5, 4
+  index: -1
+ui_yan_battle_10-4
+  rotate: false
+  xy: 2, 78
+  size: 269, 986
+  orig: 274, 1032
+  offset: 3, 40
+  index: -1
