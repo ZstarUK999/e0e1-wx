@@ -18,7 +18,6 @@ from package.runtime.instance_guard import InstanceGuard
 from package.runtime.launch import run_gui
 
 from .background import BackgroundExecutor
-from . import updater
 from . import runtime as runtime_module
 from . import window as window_module
 from .build_info import current as build_info
@@ -48,7 +47,6 @@ class PluginApplication:
         if not self._guard.acquire():
             self._notify("插件管理器已运行", "已有一个插件管理器实例正在运行，请使用现有窗口。")
             return 0
-        update_launched = False
         try:
             self._file_logging = configure_logging(self.log_file)
             self._crash_log = self.log_file.with_name('plugin_native_crash.log').open('a',encoding='utf-8')
@@ -60,17 +58,6 @@ class PluginApplication:
             LOG.info('插件管理器启动，版本：%s；构建模式：%s；运行方式：%s；配置：%s；日志：%s',
                      info.version, info.mode, '打包程序' if getattr(sys, 'frozen', False) else 'Python源码',
                      self.config_path, self.log_file)
-            failed = updater.app_root() / '_staging' / 'failed.json'
-            if failed.is_file():
-                self._notify('上次更新未完成', '更新安装失败，请查看安装目录下的 _staging/update.log。\n更新文件与备份已保留。')
-                failed.replace(failed.with_name('last-failure.json'))
-            if updater.pending_update() is not None:
-                try:
-                    if updater.launch_pending():
-                        update_launched = True
-                        return 0
-                except Exception as exc:
-                    LOG.warning('待安装更新校验失败，继续运行当前版本：%s', exc)
             return run_gui(self._create_window, app_name=APP_NAME, executor_factory=BackgroundExecutor)
         except (OSError, ValueError) as exc:
             LOG.exception('插件管理器启动失败')
@@ -87,12 +74,6 @@ class PluginApplication:
                 LOG.info('插件管理器退出')
                 self._file_logging.close()
             self._guard.release()
-            if not update_launched:
-                try:
-                    updater.launch_pending()
-                except Exception as exc:
-                    # Keep ready metadata so the next launch can retry safely.
-                    self._notify('更新暂未安装', f'更新安装未能启动：{exc}\n更新文件已保留，请稍后重试。', critical=True)
 
     def _create_window(self):
         """装配窗口与运行服务；运行服务自己登记到窗口，入口不再挂属性。"""

@@ -225,8 +225,10 @@ class _RatingCombo(QComboBox):
 class SeasonActivityPanel(QWidget):
     requested = Signal(str, dict)
 
-    def __init__(self, insight):
+    def __init__(self, insight, *, defer_hidden=False):
         super().__init__()
+        self._defer_hidden = defer_hidden
+        self._summary_pending = False
         self.insight = insight
         self.bucket = {}
         self.players = {}
@@ -238,10 +240,9 @@ class SeasonActivityPanel(QWidget):
         layout.addWidget(title)
         controls = QHBoxLayout()
         layout.addLayout(controls)
-        self.refresh = QPushButton('读取本阴司战绩')
-        self.refresh.setToolTip('插件不再主动请求：在游戏里打开阴司的血月战绩（各场本阴司战绩、玩家战报）后，'
-                                '插件截获游戏收到的数据并自动读取；这个按钮只重新整理已截获的部分。')
-        self.refresh.clicked.connect(lambda: self.requested.emit('activity', {}))
+        self.refresh = QPushButton('打开血月并读取本阴司战绩')
+        self.refresh.setToolTip('打开血月主界面，汇总游戏已加载的战绩和战报，不自动逐人翻页。')
+        self.refresh.clicked.connect(lambda: self.requested.emit('activity', {'open_view': True}))
         controls.addWidget(self.refresh)
         self.stop = QPushButton('停止读取')
         self.stop.clicked.connect(lambda: self.requested.emit('stop_activity', {}))
@@ -343,7 +344,15 @@ class SeasonActivityPanel(QWidget):
         if self.selected_player not in self.players:
             self.selected_player = None
         self.export_web.setEnabled(bool(self.players))
+        if self._defer_hidden and not self.isVisible():
+            self._summary_pending = True
+            return
         self._fill_summary()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self._summary_pending:
+            self._fill_summary()
 
     def export_html(self):
         if not self.players:
@@ -414,6 +423,9 @@ class SeasonActivityPanel(QWidget):
         return item
 
     def refresh_metric_cells(self, keys=None):
+        if self._summary_pending or (self._defer_hidden and not self.isVisible()):
+            self._summary_pending = True
+            return
         table = self.summary
         table.setSortingEnabled(False)
         for index in range(table.rowCount()):
@@ -428,6 +440,7 @@ class SeasonActivityPanel(QWidget):
         self._fill_details()
 
     def _fill_summary(self):
+        self._summary_pending = False
         table = self.summary
         table.blockSignals(True)
         table.setSortingEnabled(False)
@@ -557,11 +570,10 @@ async def load_activity(feature, session, generation):
             cached_settlements[war_id] = dict(name=group.get('name') or war_id, rows=rows)
     wars = list(dict.fromkeys((*live, *cached_settlements, *results)))
     errors = []
+    missing = []
     bucket['activity_members'] = sorted(members)
     bucket['activity_member_powers'] = roster.get('memberPowers', {})
     bucket['activity_updated_at'] = time.time()
-    insight.save()
-    panel.show_bucket(bucket)
     try:
         for index, war_id in enumerate(wars, 1):
             previous = results.get(war_id)
@@ -579,7 +591,12 @@ async def load_activity(feature, session, generation):
                     settlement = fresh
                     battle_legion = legion
                 except Exception as exc:
-                    errors.append(f"{entry['name']}（{war_id}）结算：{exc}")
+                    # 各端会给 JS 异常加不同前缀。只识别本阴司结算的被动数据缺失提示。
+                    if '游戏里还没打开过该场血月的本阴司战绩' in str(exc):
+                        status = '沿用缓存' if settlement is not None else '暂未收录'
+                        missing.append(f"{entry['name']}（{war_id}）：{status}")
+                    else:
+                        errors.append(f"{entry['name']}（{war_id}）结算：{exc}")
             if not current():
                 return
             if settlement is None:
@@ -590,8 +607,9 @@ async def load_activity(feature, session, generation):
                                    bTimeId=entry.get('bTimeId'), legionId=battle_legion, rows=rows)
             if battle_legion:
                 remember_affiliations(bucket, war_id, rows, SETTLEMENT, legion_id=battle_legion)
-            insight.save()
     finally:
+        # Keep partial results on cancellation, without rewriting all accounts per war.
+        await insight.save_activity()
         panel.show_bucket(bucket)
 
     panel.message.setText('本阴司结算已保存，正在后台读取玩家对战和守卫战报，补算活跃时长与主动复活。')
@@ -613,21 +631,23 @@ async def load_activity(feature, session, generation):
                     row.update(updated)
                     dirty = True
                 if dirty and player_index % 10 == 0:
-                    insight.save()
+                    await insight.save_activity()
                     panel.refresh_metric_cells(BACKGROUND_METRICS)
                     dirty = False
                 await asyncio.sleep(0)
             if dirty:
-                insight.save()
+                await insight.save_activity()
                 panel.refresh_metric_cells(BACKGROUND_METRICS)
                 dirty = False
     finally:
         if dirty:
-            insight.save()
+            await insight.save_activity()
             panel.refresh_metric_cells(BACKGROUND_METRICS)
-    panel.message.setToolTip('\n'.join(errors[:10]))
+    panel.message.setToolTip('\n'.join(errors[:10] + missing))
     scope = '含当前不在籍' if panel.include_former_members else '当前在籍'
     message = f'已收录 {len(results)}/{len(wars)} 场本阴司战绩 · {len(panel.players)} 位玩家有战绩（{scope}）。'
+    if missing:
+        message += f' {len(missing)} 场未收到最新结算，请在游戏里打开对应场次的本阴司战绩。'
     if pending_reports:
         message += f' {len(pending_reports)} 人次的战报尚未收齐，可在游戏内查看对应战报并翻页补全。'
     if errors:

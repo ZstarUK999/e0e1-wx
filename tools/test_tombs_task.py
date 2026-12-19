@@ -219,6 +219,16 @@ def test_raid_requires_single_players_sixteen_tombs_and_executes_one_target(kind
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("kind", ["sanshi", "artifact"])
+def test_fill_without_rescan_uses_schedule_interval(kind):
+    game = FakeGame()
+    game.targets[kind] = []
+    task = TaskConfig(f"{kind}_fill", "fill", True, 60, 60, 90, Schedule("interval", 300), {})
+    result = asyncio.run(make_task(game, "fill", kind)(TaskContext(task, None, lambda: False)))
+    assert result.status == "waiting"
+    assert result.next_delay_seconds == 300
+
+
 @pytest.mark.parametrize("mode", ["raid", "fill"])
 def test_no_eligible_target_waits_for_configured_rescan(mode):
     async def run():
@@ -384,7 +394,7 @@ def test_explicit_rejection_returns_home_and_is_not_success(mode):
         result = await make_task(game, mode, failed_ids=failed)(context(mode=mode))
         assert result.status == "waiting"
         # 填土全部被拒绝时按“下次重扫”等待，其余按失败重试间隔。
-        assert result.next_delay_seconds == (60 if mode == "fill" else 20)
+        assert result.next_delay_seconds == (5 if mode == "fill" else 20)
         assert game.calls[-1] == ("home", None)
         # 填土会对每个可填目标各试一次；其余动作整轮只发一次。
         # 盗掠和填土都会遍历其他可用目标，而非第一个拒绝就结束批次。

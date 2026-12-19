@@ -20,3 +20,6 @@ apk/base.apk
 code/douyin/0.1.71
 # 发布脚本副本同样含管理员密码，不入库
 publish.bat.temp
+microGameCache
+# 打包时由 tools/config/players.json 生成的白名单模块
+package/plugin_manager/whitelist_data.py

@@ -71,7 +71,7 @@ output/ logs/ build/ dist/ .venv/   产物与本地环境（均不入库）
 | 功能 | `features/`（damage/desire/season/treasure）、`legion*.py`、`auction.py`、`season_*.py`、`flag_upgrade*.py`、`battle_assist.py`、`player_pvp.py`、`voice_*.py` | 业务功能；对应的游戏内逻辑在同名 `*_runtime.js` |
 | 报告 | `damage_report/`、`desire_report/`、`season_*_html.py` | 本地 HTML 报告（内联 SVG，GUI 与 CLI 共用模板） |
 | 界面 | `window.py`、`panels.py`、`wheel_focus.py` | 左侧树 + 功能面板 |
-| 发布 | `build_info.py`、`feature_flags.py`、`server_client.py`（gRPC mTLS）、`license.py` + `ed25519.py`（离线验签）、`updater.py`（增量更新）、`grpc_stub/` | release 构建才连后台；源码运行/debug 构建一律"调试版，跳过鉴权" |
+| 发布 | `build_info.py`、`feature_flags.py`、`whitelist.py`（玩家白名单，名单在 `tools/config/players.json`，打包时编进 exe） | 插件不连后台；release 构建按白名单放行，源码运行/debug 构建一律"调试版，跳过鉴权" |
 
 运行时数据位置：配置 `%APPDATA%`（Qt GenericConfigLocation）`/e0e1/e0e1-wx-plugins/plugins.json`；日志源码运行时在配置目录 `logs/plugin_manager.log`，打包后在 exe 同级目录。`store.py` 只存配置，不存任务进度/玩家快照/连接状态。
 
@@ -83,7 +83,7 @@ output/ logs/ build/ dist/ .venv/   产物与本地环境（均不入库）
 - GUI：PySide6 6.10 + qasync；异步：asyncio、websockets、httpx
 - 调试注入：Frida 17（hook `WeChatAppEx.exe` / WMPF）→ 自建裸 WebSocket CDP
 - 游戏内逻辑：纯 JS 运行时脚本（ES 风格，由 CDP 注入或静态编进抖音 game.js）
-- 通信/发布：gRPC + protobuf（`server/backend/app/grpc/plugin.proto`，改后用 `server/backend/tools/gen_proto.py` 重新生成两侧 stub）、Ed25519 license
+- 发布：`build_release.bat`（release，白名单）/ `build_debug.bat`（debug）→ `tools/build_exe.py`；插件端已不含 gRPC、license、自动更新
 - 其他：opencv/Pillow/pyautogui（截图与点击）、edge-tts/sounddevice/miniaudio/av（语音）、PyInstaller（打包）
 - 后台：FastAPI + uvicorn + SQLAlchemy + pydantic-settings + JWT/bcrypt，Linux systemd 部署（`e0e1-server.service`、`install.sh`）
 - 测试：pytest（Qt 用 `QT_QPA_PLATFORM=offscreen`）+ Node 内置 `node:test`（`.cjs`，用 `vm` 跑假游戏）
@@ -148,7 +148,7 @@ publish.bat [版本号]                      # 构建 + 上传 + 发布（调用
 - **分层**：连接层只管"能不能操作游戏"，调度层只管"下一个跑谁"，功能逻辑放 `features/` 或独立模块，游戏内操作放 `*_runtime.js`；Python 只下发配置、读低频摘要。
 - **游戏操作安全**：明确未执行的操作可重试（`RetryableTaskError` / `TaskDeferredError`），**结果未知的一律不重试**（`ExecutionUncertain`），合成、购买等不可逆操作必须有服务端回执确认。
 - **只读优先**：探针、导出、透视功能不得触发游戏内写操作；会消耗资源的功能需显式开关，后台新增开关默认关闭。
-- **被动截获优先（2026-12-14 起）**：为降低服务器负载，不再新增插件自己发起的批量/轮询请求。阴司区段扫描、血月全场扫描、战旗探测、语音辅助已永久隐藏关闭（`SCAN_DISABLED` / `FLAG_PROBE_DISABLED` / `VOICE_DISABLED`）。血月透视排名/战报、本阴司战绩、跨服 Boss 只读游戏界面已收到的回包：`season_insight_runtime.js` 的 `e0e1PassiveInstall` 在 `Isolate.prototype.send` 上挂只读钩子，玩家打开对应游戏界面时复制回包到 `globalThis.__e0e1Passive`；`runtime.py` 的 `_poll_passive_capture` 每 5 秒看一次，有新数据就自动重读。
+- **被动截获优先（2026-12-14 起）**：为降低服务器负载，不再新增插件自己发起的批量/轮询请求。阴司区段扫描、血月全场扫描、语音辅助已隐藏关闭。战旗探测只读战场快照和当前账号已截获的资料。本阴司成员从阴司界面读取。巅峰斗法只读取已加载分组，手动读取按钮可打开原生页面，后台轮询不得打开页面。血月透视排名/战报、本阴司战绩、跨服 Boss 只读游戏界面已收到的回包：`season_insight_runtime.js` 的 `e0e1PassiveInstall` 在 `Isolate.prototype.send` 上挂只读钩子，玩家打开对应游戏界面时复制回包到 `globalThis.__e0e1Passive`；`runtime.py` 的 `_poll_passive_capture` 每 5 秒看一次，有新数据就自动重读。
 - **多平台**：微信 / 抖音 / 应用宝复用同一份 JS 运行时与功能代码，差异只在 transport；平台相关数据按平台隔离（如 `player_pvp.py`）。
 - **发行版与开发版**：拍卖类等功能只在开发版出现，发行版既隐藏面板也不打包对应 JS（见 `feature_flags.py`、`build_info.py`）。
 - **向后兼容配置**：升级旧 `plugins.json` 时保留用户原值，新增项给默认值。

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
@@ -49,9 +49,10 @@ class PlayerOut(BaseModel):
 
 @router.get("", response_model=list[PlayerOut])
 def list_players(
-    session: Session = Depends(db_session), _admin: str = Depends(current_admin)
+    session: Session = Depends(db_session), _admin: str = Depends(current_admin),
+    offset: int = Query(0, ge=0), limit: int = Query(100, ge=1, le=501),
 ) -> list[PlayerOut]:
-    players = session.query(Player).order_by(Player.id.desc()).all()
+    players = session.query(Player).order_by(Player.id.desc()).offset(offset).limit(limit).all()
     return [PlayerOut.from_model(item) for item in players]
 
 

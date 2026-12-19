@@ -198,7 +198,7 @@ def test_release_zhongkui_hides_auto_pet_without_hiding_base_controls(tmp_path, 
     from package.plugin_manager import build_info
     from package.plugin_manager.battle_assist import create_zhongkui_panel
     from PySide6.QtWidgets import QDoubleSpinBox
-    monkeypatch.setattr(build_info,'_CACHED',build_info.BuildInfo('release','1.0',''))
+    monkeypatch.setattr(build_info,'_CACHED',build_info.BuildInfo('release', '1.0'))
     app=QApplication.instance() or QApplication([])
     store=PluginConfigStore(tmp_path/'release.json')
     data=default_battle_assist();data['zhongkui']['lantern_auto_pet']=True
@@ -219,7 +219,7 @@ def test_ghost_gate_finish_debug_only(tmp_path, monkeypatch):
         data=default_battle_assist();data['ghost_gate_finish']=bad
         with pytest.raises(ValueError):validate_battle_assist(data)
     app=QApplication.instance() or QApplication([])
-    monkeypatch.setattr(build_info,'_CACHED',build_info.BuildInfo('debug','0.0.0-dev',''))
+    monkeypatch.setattr(build_info,'_CACHED',build_info.BuildInfo('debug', '0.0.0-dev'))
     store=PluginConfigStore(tmp_path/'debug.json')
     root=create_battle_assist_panel(store,root=True)
     chain=create_battle_assist_panel(store)
@@ -229,7 +229,7 @@ def test_ghost_gate_finish_debug_only(tmp_path, monkeypatch):
     assert store.snapshot()['battle_assist']['ghost_gate_finish'] is True
     chain.findChild(QCheckBox,'battle_assist.enabled').setChecked(True)
     assert store.snapshot()['battle_assist']['ghost_gate_finish'] is True,'控制链页保存不能清掉开发版开关'
-    monkeypatch.setattr(build_info,'_CACHED',build_info.BuildInfo('release','1.0',''))
+    monkeypatch.setattr(build_info,'_CACHED',build_info.BuildInfo('release', '1.0'))
     release=create_battle_assist_panel(store,root=True)
     assert release.findChild(QCheckBox,'battle_assist.ghost_gate_finish') is None
     for panel in (root,chain,release):panel.deleteLater()

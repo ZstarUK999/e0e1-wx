@@ -261,39 +261,28 @@ async function test(name, fn) { await fn(); console.log('PASS',name); }
     configs.SeasonBuildingCfg={list:[{buildingName:'金鼎'},{buildingName:'石鼎'}]};
     const original=f.context.System.import;let queried;
     f.context.System.import=async name=>{
-      if(name.endsWith('module-manager.ts'))return {GET_MODULE:()=>({sendGetLegionInfo:async id=>{
-        queried=id;return {id:10,memberNum:2,members:new Map([[1,{id:1,name:'甲'}],[2,{id:2,name:'乙'}]])};
-      }})};
+      if(name.endsWith('module-manager.ts'))return {GET_MODULE:()=>({legionInfo:{
+        id:10,memberNum:2,members:new Map([[1,{id:1,name:'甲'}],[2,{id:2,name:'乙'}]])}})};
       if(name.endsWith('base-module.ts'))return {ModuleLocalType:{LEGION:1}};
       return original(name);
     };
-    const s=await f.run(f.api.voiceRoster());assert.equal(s.ok,true);assert.equal(queried,10);
+    const s=await f.run(f.api.voiceRoster());assert.equal(s.ok,true);assert.equal(queried,undefined);
     assert.deepEqual(Array.from(s.members,m=>m.id),['1','2']);assert.equal(s.places.length,2);
     const success=f.context.System.import;
     f.context.System.import=async name=>name.endsWith('module-manager.ts')?
-      {GET_MODULE:()=>({sendGetLegionInfo:async()=>({id:11,members:new Map()})})}:success(name);
+      {GET_MODULE:()=>({legionInfo:{id:11,members:new Map()}})}:success(name);
     const mismatch=await f.run(f.api.voiceRoster());assert.equal(mismatch.ok,false);
   });
-  await test('flag power queries public player preview with verified target ID',async()=>{
-    const f=fixture();let params;
-    f.context.System.import=async name=>name.endsWith('define-index.ts')?{GameService:{getRolePreviewInfo:async p=>{
-      params=p;return {code:0,getData:()=>({preview:{id:2,fightPower:123456}})};
-    }}}:null;
-    const result=await f.run(f.api.playerPower({roleId:2}));
-    assert.equal(params.targetId,2);assert.equal(result.ok,true);assert.equal(result.power,123456);
-    assert.equal(f.sent.length,0);
+  await test('flag power reads only profiles captured for this account',async()=>{
+    const f=fixture();
+    const entry={account:'1:0',cmd:'game_getrolepreviewinfo',params:{targetId:2},data:{preview:{id:2,fightPower:700}}};
+    f.context.__e0e1Passive={replies:new Map([['profile',entry]])};
+    const target=async()=> (await f.run(f.api.flags())).groups.flatMap(x=>x.members).find(x=>x.roleId===2);
+    assert.equal((await target()).profile_power,700);
+    entry.account='9:0';assert.equal((await target()).profile_power,undefined);
+    entry.account='1:0';entry.data.preview.id=3;assert.equal((await target()).profile_power,undefined);
+    assert.equal(f.api.playerPower,undefined);assert.equal(f.sent.length,0);
   });
-  for(const kind of ['mismatch','missing','negative','rejected','timeout']){
-    await test('flag player query isolates '+kind+' without poisoning attack state',async()=>{
-      const f=fixture();
-      f.context.System.import=async()=>({GameService:{getRolePreviewInfo:()=>kind==='timeout'?new Promise(()=>{}):
-        Promise.resolve({code:kind==='rejected'?1:0,getData:()=>({preview:{id:kind==='mismatch'?3:2,
-          fightPower:kind==='missing'?undefined:kind==='negative'?-1:100}})})}});
-      const result=await f.run(f.api.playerPower({roleId:2}));
-      assert.equal(result.ok,false);assert.equal(f.api.pendingState().uncertain,false);
-      assert.equal(f.api.pendingState().outstanding,0);
-    });
-  }
   await test('stop invalidates a marks activation awaiting module loading',async()=>{
     const f=fixture();const pending=f.api.marks({on:true});
     await f.api.stop();await f.run(pending);
@@ -425,7 +414,7 @@ async function test(name, fn) { await fn(); console.log('PASS',name); }
     f.api.version='old-fixture';
     await f.run(vm.runInNewContext('(async()=>{'+source+'})()',f.context));
     const updated=f.context.e0e1Season;
-    assert.equal(updated.version,'2026-12-14-bloodmoon-ui-trigger-v39');assert.notEqual(updated,f.api);
+    assert.equal(updated.version,'2026-12-19-bloodmoon-passive-v40');assert.notEqual(updated,f.api);
     assert.equal((await f.run(updated.march())).speed_up.times,1);
     assert.equal((await f.run(updated.speedUp({max_times:1}))).ok,false);
     assert.equal(f.sent.length,1);

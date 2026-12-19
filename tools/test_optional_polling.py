@@ -132,7 +132,7 @@ def test_overlay_off_sends_one_cleanup_and_controls_bypass_busy(app, tmp_path):
             assert not controller.legion.scanner.control_enabled
             assert not controller.legion.scanner.timer.isActive()
             window.store.set_ui_flag('legion_scan_enabled',True)
-            assert controller.legion.scanner.control_enabled
+            assert not controller.legion.scanner.control_enabled  # 旧配置不能重新开启主动扫描
             window.store.set_ui_flag('legion_scan_enabled',False)
             assert not controller.legion.scanner.timer.isActive()
         finally:

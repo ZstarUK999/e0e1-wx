@@ -39,7 +39,7 @@ def test_dependency_mapping_and_factory_isolation():
 
 def test_battle_assist_factory_bakes_in_build_capability(monkeypatch):
     from package.plugin_manager import build_info
-    monkeypatch.setattr(build_info,'_CACHED',build_info.BuildInfo('release','1.0',''))
+    monkeypatch.setattr(build_info,'_CACHED',build_info.BuildInfo('release', '1.0'))
     assert 'createBattleAssistRuntime(g, false)' in factory_source('battle_assist')
-    monkeypatch.setattr(build_info,'_CACHED',build_info.BuildInfo('debug','1.0',''))
+    monkeypatch.setattr(build_info,'_CACHED',build_info.BuildInfo('debug', '1.0'))
     assert 'createBattleAssistRuntime(g, true)' in factory_source('battle_assist')

@@ -22,6 +22,8 @@ from .store import BLOODMOON_POWER_MAX, PRIORITY_MAX, RATIO_MIN, SECONDS_MAX, Pl
 
 
 def set_checked(box: QCheckBox, enabled: bool) -> None:
+    if box.isChecked() == enabled:
+        return
     blocker = QSignalBlocker(box)
     box.setChecked(enabled)
     del blocker
@@ -175,7 +177,7 @@ class TaskPanel(QGroupBox):
                 if item.checkState(0) == Qt.CheckState.Checked]
 
     def __init__(self, store: PluginConfigStore, task_id: str):
-        task = store.snapshot()["daily"]["tasks"][task_id]
+        task = store.snapshot("daily")["daily"]["tasks"][task_id]
         super().__init__(task["name"])
         self.store, self.task_id = store, task_id
         self.fields = {}
@@ -273,7 +275,7 @@ class TaskPanel(QGroupBox):
             reserve = QSpinBox()
             reserve.setRange(0, 999999999)
             reserve.setSingleStep(1000)
-            reserve.setValue(int(params.get("gold_reserve", store.snapshot()["ui"].get("gold_reserve", 8000))))
+            reserve.setValue(int(params.get("gold_reserve", store.snapshot("ui")["ui"].get("gold_reserve", 8000))))
             self._field("params.gold_reserve", "黄金保留线（低于不花黄金）", reserve)
             if task_id == "routine_market":
                 self._bool("params.market_refresh", "用刷新次数刷出勾选商品", params.get("market_refresh", True))
@@ -311,7 +313,7 @@ class TaskPanel(QGroupBox):
                 note.setWordWrap(True)
                 layout.addWidget(note)
             else:
-                note = QLabel("签到、阴司通宝、砍一刀、鬼门关。20:00 后人数超过 50 才买砍价商品，23:00 售价为负也买；"
+                note = QLabel("签到、阴司通宝、砍一刀、鬼门关。每小时检查俸禄，满20人签到后领取。黄泉货舫首次运送后立即退出，不重新挑战。20:00 后人数超过 50 才买砍价商品，23:00 售价为负也买；"
                               "鬼门关只在备战阶段处理，10:00 起选强化等级最高的分路入驻，再用铜钱次数强化到要花黄金为止。")
                 note.setWordWrap(True)
                 layout.addWidget(note)
@@ -339,7 +341,7 @@ class TaskPanel(QGroupBox):
             self._fill_excluded(params.get("excluded_player_ids", []), None)
             local_layout.addWidget(QLabel("勾选的玩家不会被挑战："))
             local_layout.addWidget(self.exclude_tree)
-            self.exclude_pull = QPushButton("拉取斗法排行前20")
+            self.exclude_pull = QPushButton("打开斗法排行并读取当前名单")
             self.exclude_pull.setObjectName("arena.exclude.pull")
             self.exclude_pull.clicked.connect(lambda: self.exclude_requested.emit(self.task_id, "arena"))
             local_layout.addWidget(self.exclude_pull)
@@ -376,7 +378,7 @@ class TaskPanel(QGroupBox):
             self._fill_cross(params.get("cross_arena_excluded_ids", []), None)
             cross_layout.addWidget(QLabel("勾选的玩家不会被挑战："))
             cross_layout.addWidget(self.cross_tree)
-            self.cross_pull = QPushButton("拉取巅峰分组名单")
+            self.cross_pull = QPushButton("打开巅峰斗法并读取当前名单")
             self.cross_pull.setObjectName("routine_legion.cross.pull")
             self.cross_pull.clicked.connect(lambda: self.exclude_requested.emit(self.task_id, "cross"))
             cross_layout.addWidget(self.cross_pull)
@@ -400,7 +402,7 @@ class TaskPanel(QGroupBox):
         self.enabled.toggled.connect(self._toggle)
         self.save_button.clicked.connect(self.save)
         store.changed.connect(self.sync_switch)
-        self.sync_switch(store.snapshot())
+        set_checked(self.enabled, task["enabled"])
 
     # ── 黄泉集市：无常驿站商品勾选表 ──
     def _fill_station(self, selected, stock=None):
@@ -539,17 +541,17 @@ class GlobalPanel(QWidget):
         self.delay.setRange(0, 5000)
         self.delay.setSingleStep(100)
         self.delay.setSuffix(" 毫秒")
-        self.delay.setValue(store.snapshot()["ui"]["delay_ms"])
+        self.delay.setValue(store.snapshot("ui")["ui"]["delay_ms"])
         self.form.addRow("UI 操作间隔", self.delay)
         self.game_overlays = QCheckBox("显示日常／PVE游戏悬浮窗")
         self.game_overlays.setObjectName("ui.game_overlays")
-        self.game_overlays.setChecked(store.snapshot()["ui"]["game_overlays"])
+        self.game_overlays.setChecked(store.snapshot("ui")["ui"]["game_overlays"])
         self.game_overlays.setToolTip("关闭后移除日常和PVE的自定义悬浮窗，用于白屏对照排查；日常、控制链和3倍按钮功能仍保留。")
         self.form.addRow("游戏悬浮窗", self.game_overlays)
         self.game_overlays.toggled.connect(store.set_game_overlays)
         self.legion_scan_auto_start = QCheckBox('启动时自动进行区段扫描')
         self.legion_scan_auto_start.setObjectName('ui.legion_scan_auto_start')
-        self.legion_scan_auto_start.setChecked(store.snapshot()['ui']['legion_scan_auto_start'])
+        self.legion_scan_auto_start.setChecked(store.snapshot('ui')['ui']['legion_scan_auto_start'])
         self.legion_scan_auto_start.setToolTip('默认关闭。开启后，启动辅助及重启游戏连接就绪时自动更新阴司、成员并续扫；关闭后仍可手动启动任务。开关立即保存。')
         # 区段扫描已永久停用（降低服务器负载）：开关不再显示，也不再写配置。
         self.legion_scan_auto_start.setEnabled(False)
@@ -562,8 +564,8 @@ class GlobalPanel(QWidget):
         self.reconnect_seconds.setSuffix(' 秒')
         self.form.addRow('微信顶号重连', self.wechat_reconnect)
         self.form.addRow('顶号后等待时间', self.reconnect_seconds)
-        self.wechat_reconnect.setChecked(store.snapshot()['ui']['wechat_reconnect'])
-        self.reconnect_seconds.setValue(store.snapshot()['ui']['reconnect_seconds'])
+        self.wechat_reconnect.setChecked(store.snapshot('ui')['ui']['wechat_reconnect'])
+        self.reconnect_seconds.setValue(store.snapshot('ui')['ui']['reconnect_seconds'])
         self.wechat_reconnect.toggled.connect(lambda enabled: store.set_wechat_reconnect(enabled, self.reconnect_seconds.value()))
         note = QLabel("每一步 UI 操作之间等待的时间，方便观察执行过程；只影响节奏，不改变任何安全检查。\n"
                       "微信未打开游戏时自动从最近使用入口启动；顶号后按倒计时重开。游戏客户区纯白／纯黑持续15秒自动重开，连接正常时仅检测前台游戏窗口。"
@@ -704,7 +706,7 @@ class PlayerPanel(QWidget):
         self.store = store
         layout = QVBoxLayout(self)
         layout.addWidget(QLabel("玩家信息透视"))
-        # 绑定ID是后台签发 license 时要用到的账号ID（游戏 g.ROLE.id），玩家照这个报给管理员
+        # 绑定ID是白名单用的账号ID（游戏 g.ROLE.id），玩家照这个报给管理员
         self.bound_id = QLabel("绑定ID：未读取")
         layout.addWidget(self.bound_id)
         self.enabled = QCheckBox("启用玩家信息展示")
@@ -805,7 +807,7 @@ class BloodmoonPanel(QWidget):
         self.record_box = self._build_record_box()
         layout.addWidget(self.record_box)
 
-        self.probe_box = QGroupBox("入场战旗探测（按阴司分组，战力降序）")
+        self.probe_box = QGroupBox("战旗与战力（被动读取，按阴司分组）")
         probe_layout = QVBoxLayout(self.probe_box)
         buttons = QHBoxLayout()
         self.probe_start = QPushButton("开始探测")
@@ -835,8 +837,8 @@ class BloodmoonPanel(QWidget):
         self.probe_tree.setAlternatingRowColors(True)
         self.probe_tree.setMinimumHeight(240)
         probe_layout.addWidget(self.probe_tree, 1)
-        # 战旗探测已永久停用（降低服务器负载）：控件保留给旧代码引用，但不再显示。
-        self.probe_box.hide()
+        self.probe_box.setToolTip("仅使用战场同步数据和已打开的玩家资料，未下发的战力留空。")
+        layout.addWidget(self.probe_box)
 
         self.speed_box = QGroupBox("自动赶路（UI触发：点游戏「加速行军」）")
         speed_layout = QVBoxLayout(self.speed_box)
@@ -949,6 +951,7 @@ class BloodmoonPanel(QWidget):
         layout.addWidget(self.message)
         layout.addStretch()
         scroll.setWidget(content)
+        self._status_config = {}
         self.set_ready(False)
         self.enabled.toggled.connect(lambda value: self._patch({"enabled": value}))
         self.attack_mode.currentIndexChanged.connect(lambda _index: self._patch({"attack": {"mode": self.attack_mode.currentData()}}))
@@ -1114,6 +1117,7 @@ class BloodmoonPanel(QWidget):
 
     def sync(self, state):
         bloodmoon = state.get("bloodmoon") or {}
+        self._status_config = bloodmoon
         set_checked(self.record_enabled, bool((bloodmoon.get('recording') or {}).get('enabled')))
         for key, box in self.sub_switches.items():
             set_checked(box, bool((bloodmoon.get(key) or {}).get('enabled')))
@@ -1152,10 +1156,10 @@ class BloodmoonPanel(QWidget):
 
     def set_ready(self, ready: bool) -> None:
         """游戏与插件未就绪时，除总开关外一律禁用。"""
-        for widget in (self.probe_start, self.diagnose_button, self.reset_button):
+        for widget in (self.diagnose_button, self.reset_button):
             widget.setEnabled(bool(ready))
         self._ready = bool(ready)
-        master = bool((self.store.snapshot().get('bloodmoon') or {}).get('enabled'))
+        master = bool(self._status_config.get('enabled'))
         active = bool(ready) and master
         self.probe_start.setEnabled(active and not getattr(self, '_probe_running', False))
         self.probe_stop.setEnabled(bool(ready) and getattr(self, '_probe_running', False))
@@ -1164,7 +1168,7 @@ class BloodmoonPanel(QWidget):
         self._update_status_bar()
 
     def _update_status_bar(self) -> None:
-        bloodmoon = self.store.snapshot().get('bloodmoon') or {}
+        bloodmoon = self._status_config
         master, ready = bool(bloodmoon.get('enabled')), getattr(self, '_ready', False)
         names = {'speed_up': '赶路', 'attack': '挑战', 'stealth_mark': '隐匿标注', 'voice_assist': '语音'}
         running = [names[key] for key, _title in self.SUB_SWITCHES
@@ -1182,7 +1186,8 @@ class BloodmoonPanel(QWidget):
             text += ' · 正在录制'
         elif (bloodmoon.get('recording') or {}).get('enabled'):
             text += ' · 录制待命'
-        self.master_status.setText(text)
+        if self.master_status.text() != text:
+            self.master_status.setText(text)
 
     def set_probe_running(self, running: bool) -> None:
         self._probe_running = bool(running)

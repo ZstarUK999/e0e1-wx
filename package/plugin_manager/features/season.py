@@ -38,9 +38,6 @@ def _decision(name: str, payload: dict) -> None:
         LOG.log(level, '血月决策 %s %s', name, encoded)
         _DECISION_LOG[name] = (encoded, now)
 
-# 战旗探测（含每5秒一次的玩家资料战力查询）为降低服务器负载永久关闭，面板也不再显示。
-FLAG_PROBE_DISABLED = True
-
 SOURCE_TEXT = {
     'season_map': '战场同步数据（含战旗）',
     'preview_signup': '入场前报名名单（战旗未下发）',
@@ -75,10 +72,7 @@ class SeasonFeature:
         self._battles = 0
         self._snapshot = None
         self._power_cache = {}
-        self._power_task = None
         self._power_epoch = 0
-        self._power_last_id = None
-        self._next_power_query = 0.0
         self._config_epoch = 0
         self.store.changed.connect(self._configuration_changed)
 
@@ -112,11 +106,6 @@ class SeasonFeature:
 
     async def handle(self, op: str, args: dict) -> None:
         LOG.info('血月面板操作：op=%s args=%r injected=%s battles=%s', op,args,self._injected,self._battles)
-        if op == 'probe' and FLAG_PROBE_DISABLED:
-            self.set_probing(False)
-            if args.get('on'):
-                self.panel.set_message('战旗探测已永久停用（降低服务器负载）')
-            return
         if op == 'probe' and args.get('on') and not (self.store.snapshot().get('bloodmoon') or {}).get('enabled'):
             LOG.info('血月探测未启动：总开关关闭 op=%s args=%r', op, args)
             self.panel.set_message('请先开启血月总开关，再开始战旗探测')
@@ -161,7 +150,6 @@ class SeasonFeature:
         self._overlay_control_seq = 0
 
     def set_probing(self, on: bool) -> None:
-        on = bool(on) and not FLAG_PROBE_DISABLED
         if bool(on) != self._probing:
             self._power_epoch += 1
         self._probing = bool(on)
@@ -198,8 +186,6 @@ class SeasonFeature:
         self._snapshot = None
         self._power_cache.clear()
         self._power_epoch += 1
-        self._power_last_id = None
-        self._next_power_query = 0.0
         self.panel.set_probe_running(False)
 
     # ── 每秒轮询 ──
@@ -250,7 +236,6 @@ class SeasonFeature:
             await self._sync_marks(bloodmoon)
             if not self._scan_ready:
                 return
-            self._schedule_power_query()
             if self._probing and time.monotonic() >= self._next_probe:
                 interval = max(1, int((bloodmoon.get('flag_probe') or {}).get('refresh_seconds') or 5))
                 self._next_probe = time.monotonic() + interval
@@ -285,7 +270,10 @@ class SeasonFeature:
     # ── 战旗探测 ──
 
     async def probe_once(self) -> None:
+        epoch=self._power_epoch
         result = await self.transport.season_call('flags')
+        if self.state.closing or epoch!=self._power_epoch:
+            return
         _decision('flags_snapshot', {'snapshot': result})
         if not isinstance(result, dict):
             LOG.error('战旗读取返回无效类型：%r', result)
@@ -297,7 +285,6 @@ class SeasonFeature:
         if self._snapshot and self._snapshot.get('war_id') != result.get('war_id'):
             self._power_epoch += 1
             self._power_cache.clear()
-            self._power_last_id = None
         self._snapshot = copy.deepcopy(result)
         if self.player_db and result.get('war_id') and result.get('source')=='season_map':
             epoch=self._power_epoch
@@ -306,45 +293,10 @@ class SeasonFeature:
                 if epoch!=self._power_epoch or self.state.closing:
                     return
                 for role_id,power in saved.items():
-                    self._power_cache.setdefault(role_id,power)
+                    self._power_cache[role_id]=power
             except Exception:
                 LOG.exception('保存血月战旗和战力快照失败')
         self._render_flags()
-        self._schedule_power_query()
-
-    def _schedule_power_query(self) -> None:
-        if (not self._probing or not self._snapshot or self.state.closing
-                or not self.state.installed or time.monotonic() < self._next_power_query
-                or (self._power_task is not None and not self._power_task.done())):
-            return
-        ids = sorted({int(member['roleId']) for group in self._snapshot.get('groups') or []
-                      for member in group.get('members') or [] if int(member.get('roleId') or 0) > 0})
-        if not ids:
-            return
-        missing=[role_id for role_id in ids if role_id not in self._power_cache]
-        ids=missing or ids
-        role_id = next((i for i in ids if self._power_last_id is None or i > self._power_last_id), ids[0])
-        self._power_last_id = role_id
-        self._next_power_query = time.monotonic() + 5.0
-        self._power_task = asyncio.create_task(self._query_player_power(role_id, self._power_epoch))
-
-    async def _query_player_power(self, role_id: int, epoch: int) -> None:
-        try:
-            result = await self.transport.season_call('playerPower', {'roleId': role_id})
-            if epoch != self._power_epoch or not self._probing or self.state.closing:
-                return
-            if (not isinstance(result, dict) or result.get('ok') is not True
-                    or result.get('roleId') != role_id or isinstance(result.get('power'), bool)
-                    or not isinstance(result.get('power'), (int, float))
-                    or not 0 <= result['power'] < float('inf')):
-                LOG.warning('血月玩家战力查询失败，后续轮询重试：玩家=%s，回执=%r', role_id, result)
-                return
-            self._power_cache[role_id] = result['power']
-            self._render_flags()
-            if self.player_db and self._snapshot and self._snapshot.get('source')=='season_map' and self._snapshot.get('war_id'):
-                await asyncio.to_thread(self.player_db.save_bloodmoon_profile_power,str(self._snapshot['war_id']),role_id,result['power'])
-        except Exception as exc:
-            LOG.warning('血月玩家战力查询失败，后续轮询重试：玩家=%s，%s', role_id, exc)
 
     def _render_flags(self) -> None:
         if not self._snapshot:
@@ -353,10 +305,14 @@ class SeasonFeature:
         groups = result.get('groups') or []
         for group in groups:
             for member in group.get('members') or []:
+                if member.get('profile_power') is not None:
+                    member['power'] = member['profile_power']
+                    member['power_source'] = '已查看资料'
+                    continue
                 power = self._power_cache.get(int(member.get('roleId') or 0))
-                if power is not None:
+                if power is not None and member.get('power') is None:
                     member['power'] = power
-                    member['power_source'] = '玩家资料'
+                    member['power_source'] = '本场缓存'
         rows = []
         for group in groups:
             members = sorted(group.get('members') or [], key=lambda m: -(m.get('power') or 0))
@@ -469,8 +425,8 @@ class SeasonFeature:
                 self._power_epoch+=1
                 self._snapshot=None
                 self._power_cache.clear()
-                self._power_last_id=None
-                self._next_power_query=0.0
+                if self._probing:
+                    self.panel.set_flags([], '等待进入血月战场，入场后自动读取战旗')
         stream = result.get('stream_id')
         if stream is not None and stream != self._event_stream:
             self._event_stream = stream

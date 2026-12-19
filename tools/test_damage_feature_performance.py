@@ -24,6 +24,41 @@ def fixture():
     return f,t
 
 
+def test_single_simulation_writes_own_report_and_restores_switch():
+    async def run(enabled):
+        f,t=fixture()
+        f.store.snapshot=lambda: {'damage':{'enabled':enabled}}
+        calls=[]
+        async def inject():
+            return {}
+        async def stop():
+            calls.append('stop')
+        async def status():
+            return dict(hooked=2,sides={s:dict(simulationId='duel') for s in ('self','other')})
+        async def snapshot():
+            return {k:dict(instanceId=i,battleType=19,eventCount=3,simulationId='duel')
+                    for i,k in enumerate(('self','other'))}
+        async def write(data,label):
+            calls.append('report')
+            f._report_path=Path('sim.html')
+            return True
+        async def play():
+            assert f.forced_replay
+            await f.poll({'damage':{'enabled':enabled}})
+            return dict(scores=[900,700])
+        t.damage_inject=inject
+        t.damage_stop=stop
+        t.damage_status=status
+        t.damage_snapshot=snapshot
+        f.write_report=write
+        result,path,reason=await f.trace_simulation('duel',play)
+        assert path==Path('sim.html') and not reason and result['scores']==[900,700]
+        assert not f.forced_replay and f._injected==enabled
+        assert calls==(['report'] if enabled else ['report','stop'])
+    asyncio.run(run(False))
+    asyncio.run(run(True))
+
+
 def test_zero_damage_initial_snapshot_is_reportable():
     from package.plugin_manager.damage_report.serialize import slim
     snapshot = {'status': 'captured', 'time': 0, 'attributes': {'1': 100}}

@@ -16,7 +16,7 @@
 //   · 仅显示客户端已同步数据，不改角色状态；提前窗口允许请求，由服务端判定开战资格。
 
 await (async function () {
-  var g = globalThis, VERSION = '2026-12-14-bloodmoon-ui-trigger-v39', restored = null;
+  var g = globalThis, VERSION = '2026-12-19-bloodmoon-passive-v40', restored = null;
   if (g.e0e1Season) {
     if (g.e0e1Season.version === VERSION) return;
     var previous = await g.e0e1Season.diagnose();
@@ -343,27 +343,24 @@ await (async function () {
     return groups;
   }
 
-  async function playerPower(args) {
-    var id = Number(args && args.roleId);
-    if (!Number.isSafeInteger(id) || id <= 0) return bad('玩家ID无效');
-    if (!lib.defs) lib.defs = await chunk('define-index.ts');
-    var service = lib.defs.GameService;
-    if (!service || typeof service.getRolePreviewInfo !== 'function') return bad('玩家资料接口尚未就绪');
-    // Read-only, bounded separately from attack/speed request state.
-    var reply = await new Promise(function(resolve, reject) {
-      var timer = setTimeout(function() { reject(new Error('玩家战力查询超时')); }, 8000);
-      Promise.resolve().then(function() { return service.getRolePreviewInfo({targetId:id}); })
-        .then(function(value) { clearTimeout(timer); resolve(value); },
-          function(error) { clearTimeout(timer); reject(error); });
-    });
-    if (!reply || reply.code !== 0 || typeof reply.getData !== 'function')
-      return bad('玩家战力查询失败：' + String(reply && (reply.error || reply.code)));
-    var preview = reply.getData().preview;
-    if (!preview || Number(preview.id) !== id) return bad('玩家资料ID不匹配');
-    var power = Number(preview.fightPower);
-    if (preview.fightPower == null || !Number.isFinite(power) || power < 0)
-      return bad('玩家资料未下发战力');
-    return done({roleId:id, power:power});
+  // 仅读取本账号已收到的资料，不遍历请求玩家详情。
+  function applyCapturedPower(groups) {
+    var replies=g.__e0e1Passive?.replies;
+    if(!replies || !g.ROLE)return;
+    var account=String(g.ROLE.id)+':'+String(Number(g.ROLE.legion?.legionId)||0);
+    var byId=new Map();
+    for(var entry of replies.values()){
+      if(entry.cmd==='game_getrolepreviewinfo' && entry.account===account)
+        byId.set(Number(entry.params.targetId),entry);
+    }
+    for(var group of groups)for(var member of group.members){
+      var hit=byId.get(member.roleId);
+      if(!hit)continue;
+      var preview=hit.data?.preview;
+      if(Number(preview?.id)===member.roleId && Number.isFinite(preview.fightPower) && preview.fightPower>=0){
+        member.profile_power=preview.fightPower;
+      }
+    }
   }
 
   async function flags() {
@@ -373,7 +370,7 @@ await (async function () {
     var data = mapData();
     var now = await serverNow();
     var source = 'none', groups = [];
-    if (data && data.roles && data.roles.size) { source = 'season_map'; groups = groupsFromMap(data); }
+    if (data && data.roles && data.roles.size) { source = 'season_map'; groups = groupsFromMap(data); applyCapturedPower(groups); }
     else {
       var preview = groupsFromPreview(m);
       if (preview) { source = 'preview_signup'; groups = preview; }
@@ -479,8 +476,7 @@ await (async function () {
     if(!id || !legionId)return bad('当前角色未加入阴司或身份数据尚未就绪');
     var modules=await chunk('module-manager.ts'), base=await chunk('base-module.ts');
     var legion=modules.GET_MODULE(base.ModuleLocalType.LEGION);
-    if(!legion || typeof legion.sendGetLegionInfo!=='function')return bad('本阴司完整成员接口尚未就绪');
-    var info=await legion.sendGetLegionInfo(legionId);
+    var info=legion && legion.legionInfo;
     if(num(g.ROLE && g.ROLE.id)!==id || num(g.ROLE && g.ROLE.legion && g.ROLE.legion.legionId)!==legionId)
       return bad('查询期间角色或阴司发生变化，请重试');
     if(!info || num(info.id)!==legionId || !info.members)return bad('本阴司成员列表未返回或ID不匹配');
@@ -1947,7 +1943,7 @@ await (async function () {
   }
 
   g.e0e1Season = { ready: true, version: VERSION, detachBattleObserver: detachBattleObserver, pendingState: function(){return {pending:state.pending,uncertain:state.uncertain,outstanding:state.outstanding};} };
-  var methods = { flags: flags, playerPower: playerPower, voiceSnapshot:voiceSnapshot, voiceRoster:voiceRoster,
+  var methods = { flags: flags, voiceSnapshot:voiceSnapshot, voiceRoster:voiceRoster,
     march: march, speedUp: speedUp, candidates: candidates,
     automationConfigure:automationConfigure, automationEvents:automationEvents,
     overlayControl:overlayControl, emergencyRetreat:emergencyRetreat,

@@ -83,7 +83,7 @@ class LegionBloodmoonPanel(QWidget):
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         self.table.horizontalHeader().setStretchLastSection(True)
         layout.addWidget(self.table, 1)
-        self.history.clicked.connect(lambda: self.requested.emit('history', {}))
+        self.history.clicked.connect(lambda: self.requested.emit('history', {'open_view':True}))
         self.fetch.clicked.connect(self.request_statistics)
         self.selector.currentIndexChanged.connect(self.select_war)
         self.refresh.clicked.connect(lambda: self.request_statistics(force=True))
@@ -164,7 +164,7 @@ class LegionBloodmoonPanel(QWidget):
             if cached and not force:
                 self.accept(cached, save=False)
                 return
-            self.requested.emit('statistics', dict(war, cacheAccount=self.account))
+            self.requested.emit('statistics', dict(war, cacheAccount=self.account, open_view=force))
 
     def accept(self, data, *, save=True):
         war = self.selector.currentData()

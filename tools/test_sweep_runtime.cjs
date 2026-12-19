@@ -104,27 +104,30 @@ function fixture() {
   return {runtime:sandbox.createEnergyRuntime(g,{timeoutMs:50,pauseMs:1}),sandbox,g,role,requests,manager,roleService,petService,windows,cfg,inputs,petUI,uiNode,inputButton,setMode:v=>mode=v};
 }
 
-test('selected scan player uses public preview API without changing game UI',async()=>{
-  const f=fixture(),original=f.g.System.import;
-  const preview={id:12300123,name:'扫描玩家',previewHide:0,attribute:new Map(),seasonInitPower:9390000,seasonModulePower:20020000};
-  let response={code:0,getData:()=>({preview,ascension:{initPower:17760000}})};
-  f.g.System.import=async name=>{
-    const module=await original(name);
-    return name.includes('define-index')?{...module,GameService:{getRolePreviewInfo:async args=>{
-      assert.equal(args.targetId,12300123);return response;
-    }}}:module;
+function profilePage(f,get){
+  f.cfg.Setting={id:'Setting'};
+  f.g.UIManager.ins.openAwaitLoad=async (which,self,id)=>{
+    assert.equal(which,f.cfg.Setting);assert.equal(self,false);assert.equal(get().id,id);
+    f.windows.set(which,{content:{get info(){return get();}}});
   };
+}
+test('selected player opens the native profile and uses captured ascension data',async()=>{
+  const f=fixture();
+  const preview={id:12300123,name:'扫描玩家',previewHide:0,attribute:new Map(),seasonInitPower:9390000,seasonModulePower:20020000};
+  profilePage(f,()=>preview);
+  const hit={account:'123:0',cmd:'game_getrolepreviewinfo',params:{targetId:preview.id},data:{preview,ascension:{initPower:17760000}}};
+  f.g.__e0e1Passive={replies:new Map([['entry',hit]])};
   const result=await f.runtime.dispatch('player_information',{target_id:'12300123'});
   assert.equal(result.status,'ok');assert.match(result.value.subject,/扫描玩家.*12300123/);
   assert.match(result.value.text,/个人势力值=17760000/);
-  response={code:0,getData:()=>({preview,ascension:{initPower:0}})};
+  hit.data.ascension.initPower=0;
   assert.match((await f.runtime.dispatch('player_information',{target_id:12300123})).value.text,/个人势力值=0(?:\s|$)/);
-  response={code:0,getData:()=>({preview})};
+  delete hit.data.ascension;
   assert.match((await f.runtime.dispatch('player_information',{target_id:12300123})).value.text,/个人势力值=9390000/);
   assert.equal(f.inputs.length,0);
-  response={code:330015,error:'未找到对方数据'};
+  preview.id=999;
   const failed=await f.runtime.dispatch('player_information',{target_id:'12300123'});
-  assert.notEqual(failed.status,'ok');assert.match(failed.message,/未找到对方数据.*330015/);
+  assert.notEqual(failed.status,'ok');assert.match(failed.message,/关闭当前玩家资料页/);
 });
 
 test('season attributes use the selected target and SeasonAttrCfg, beyond the normal attribute limit',async()=>{
@@ -138,10 +141,7 @@ test('season attributes use the selected target and SeasonAttrCfg, beyond the no
   attribute.set(200101,10300);attribute.set('200103',5000);
   attribute.set(200105,3300);attribute.set(200107,26500);
   const snapshot={id:12300123,name:'目标玩家',attribute};
-  f.g.System.import=async name=>{
-    const module=await original(name);
-    return name.includes('define-index')?{...module,GameService:{getRolePreviewInfo:async()=>({code:0,getData:()=>({preview:snapshot})})}}:module;
-  };
+  profilePage(f,()=>snapshot);
   const result=await f.runtime.dispatch('player_information',{target_id:12300123});
   assert.equal(result.status,'ok');
   assert.match(result.value.text,/── 赛季属性 ──/);
@@ -193,10 +193,7 @@ test('player information shows public and local artifact sanshi without adding t
   configs.DesireCfg={getById:id=>({name:'套件'+id,attr:new Map([[117,id===702?5000:1000]])})};
   const preview={id:12000100,desirePlan:new Map([[65536,701]]),allDesirePlan:new Map(),
     magicDesirePlan:new Map([[131072,702]]),allMagicDesirePlan:new Map([[2,new Map([[131072,703]])]])};
-  f.g.System.import=async name=>{
-    const module=await original(name);
-    return name.includes('define-index')?{...module,GameService:{getRolePreviewInfo:async()=>({code:0,getData:()=>({preview})})}}:module;
-  };
+  profilePage(f,()=>preview);
   const remote=(await f.runtime.dispatch('player_information',{target_id:preview.id})).value;
   assert.match(remote.text,/── 法器三尸 ──\n  \[当前\] 槽2#1 套件702/);
   assert.match(remote.text,/\[方案2\] 槽2#1 套件703/);
@@ -246,10 +243,7 @@ test('empty alternate sanshi plans use the 35.2 percent PVP estimate without cha
   const configs=await original('chunks:///_virtual/configs.ts');
   configs.DesireCfg={getById:id=>({name:'三尸',attr:new Map([[117,id===1?1000:4000]])})};
   const preview={id:12300123,desirePlan:new Map([[65536,1]]),allDesirePlan:new Map()};
-  f.g.System.import=async name=>{
-    const module=await original(name);
-    return name.includes('define-index')?{...module,GameService:{getRolePreviewInfo:async()=>({code:0,getData:()=>({preview})})}}:module;
-  };
+  profilePage(f,()=>preview);
   const read=async()=>(await f.runtime.dispatch('player_information',{target_id:preview.id})).value;
   let result=await read();
   assert.equal(result.pvp_estimate.desire.current,10);
@@ -277,10 +271,7 @@ test('PVP inputs use raw permanent attributes, plan differences and complete Erl
   configs.EquipmentCfg={getById:()=>({name:'二郎',quality:6,star:1,LevelGrowthAttr:Array.from({length:41},()=>new Map([['117',400],['118',100]]))})};
   configs.EquipmentEntryCfg={getById:()=>({group:117,name:'PVP增伤'})};
   configs.AttrCfg={getById:id=>({note:id===117?'PVP增伤':'PVP减免',style:2})};
-  f.g.System.import=async name=>{
-    const module=await original(name);
-    return name.includes('define-index')?{...module,GameService:{getRolePreviewInfo:async()=>({code:0,getData:()=>({preview:snapshot})})}}:module;
-  };
+  profilePage(f,()=>snapshot);
   let result=await f.runtime.dispatch('player_information',{target_id:12324803});
   assert.equal(result.status,'ok');
   let p=result.value.pvp_estimate;
@@ -321,10 +312,7 @@ test('desire details resolve real nested item configs and never silently omit un
   configs.ItemCfg={getById:id=>id===9002?{name:'嗔尸舍利',desc:'PVP减免20%'}:null};
   const snapshot={id:12324803,name:'测试',desirePlan:new Map([[65536,601]]),
     allDesirePlan:new Map([[1,new Map([[65536,602],[131072,999]])]])};
-  f.g.System.import=async name=>{
-    const module=await original(name);
-    return name.includes('define-index')?{...module,GameService:{getRolePreviewInfo:async()=>({code:0,getData:()=>({preview:snapshot})})}}:module;
-  };
+  profilePage(f,()=>snapshot);
   const result=await f.runtime.dispatch('player_information',{target_id:12324803});
   assert.equal(result.status,'ok');
   assert.match(result.value.text,/── 三尸 ──/);assert.match(result.value.text,/\[当前\].*贪尸核心.*概率触发PVP增伤99%/);
@@ -341,10 +329,7 @@ test('12324803 magic fixture distinguishes equipped Greed from named Bloodmoon a
   const snapshot={id:12324803,name:'屿澈',magic:{onUsePlan:5,plan:new Map([
     ['3',plan('血月最佳',[720,780,720,630,580])],['4',plan('无敌血月',[600,690,610,750,600,460])],['5',plan('贪财',[])]])}};
   snapshot.magic.plan.get('3').entry.set(6,{cfgId:22,value:1372});
-  f.g.System.import=async name=>{
-    const module=await original(name);
-    return name.includes('define-index')?{...module,GameService:{getRolePreviewInfo:async()=>({code:0,getData:()=>({preview:snapshot})})}}:module;
-  };
+  profilePage(f,()=>snapshot);
   let result=await f.runtime.dispatch('player_information',{target_id:12324803});
   const p=result.value.pvp_estimate.magic;
   assert.equal(p.current_id,5);assert.equal(p.current_name,'贪财');assert.equal(p.current,0);
@@ -398,7 +383,7 @@ test('all mutations use registered UI node inputs and pet lookup is first',async
   assert.equal((await f.runtime.dispatch('sweep')).status,'ok');assert.ok(f.inputs.includes('sweep'));
   assert.equal((await f.runtime.dispatch('restore',{original})).status,'ok');
   const source=fs.readFileSync(sourcePath,'utf8');
-  for(const forbidden of [/\.curSelectId\s*=(?!=)/,/\.setSelectedArtifactId\(/,/\.gotoPage\(/,/\.onEquip\(/,/\.onPlanSelect\(/,/\.clickSweep\(/,/\.openAwaitLoad\(/,/screen\.close\(/])assert.ok(!forbidden.test(source),String(forbidden));
+  for(const forbidden of [/\.curSelectId\s*=(?!=)/,/\.setSelectedArtifactId\(/,/\.gotoPage\(/,/\.onEquip\(/,/\.onPlanSelect\(/,/\.clickSweep\(/,/\.openAwaitLoad\(/,/screen\.close\(/])assert.ok(!forbidden.test(source.replace('manager.openAwaitLoad(cfg.Setting,false,id)','nativeProfile')),String(forbidden));
 });
 
 test('missing pet name still stops in pet page and returns home',async()=>{
@@ -524,10 +509,37 @@ test('player information marks equipped Leifa before other sections without usin
   assert.equal(f.requests.length,0);
 });
 
-test('optimize picks the gold plan from entry data and measures sanshi inside its page',async()=>{
+test('体力扫荡全程使用贪财最高的法器和三尸方案，结束恢复原装',async()=>{
   const f=fixture();
   const configs=await f.g.System.import('chunks:///_virtual/configs.ts');
-  // 法器方案2词条带贪财(attrType 42)，方案1没有；三尸方案1实测贪财更高。
+  configs.MagicArtifactEntryCfg={getById:id=>({attrType:id===23?42:107})};
+  f.role.magic.plan.get(1).entry=[{cfgId:23,value:500}];
+  f.role.magic.plan.get(2).entry=new Map([[1,{cfgId:23,value:300}],[2,{cfgId:23,value:400}]]);
+  configs.DesireCfg={getById:id=>id===11?{itemId:{desc:'贪财30%'},attr:{42:3000}}:{itemId:31}};
+  configs.ItemCfg={getById:()=>({desc:'贪财+12%'})};
+  f.role.desire.bag=new Map([[100,{id:100,cfgId:11}],[101,{id:101,cfgId:12}]]);
+  const run=async(op,args)=>{
+    const result=await f.runtime.dispatch(op,args);
+    assert.equal(result.status,'ok',JSON.stringify(result));
+    return result.value;
+  };
+  const original=await run('capture');
+  await run('eye',{eye:11});
+  const best=await run('optimize');
+  assert.deepEqual(Array.from(best.desire_scores,p=>p[1]),[0,12]);
+  for(let i=0;i<2;i++){
+    await run('quote');
+    assert.equal(f.role.desire.planOnUsed,1);
+    assert.equal(f.role.magic.onUsePlan,2);
+    await run('sweep');
+  }
+  assert.deepEqual(await run('restore',{original}),original);
+});
+
+test('法器按词条选择，三尸没有直接加成描述时不试穿',async()=>{
+  const f=fixture();
+  const configs=await f.g.System.import('chunks:///_virtual/configs.ts');
+  // 三尸方案1的模拟面板读数更高，但没有直接加成描述。
   configs.MagicArtifactEntryCfg={getById:id=>({des:id===23?'贪财':'法术暴伤',attrType:id===23?42:107})};
   f.g.ROLE.magic.plan.set(2,{name:'贪财方案',entry:[23]});
   f.magicModuleGetTemperPlans=()=>[
@@ -538,11 +550,11 @@ test('optimize picks the gold plan from entry data and measures sanshi inside it
   const result=await f.runtime.dispatch('optimize');
   assert.equal(result.status,'ok',JSON.stringify(result));
   assert.equal(result.value.choice.plan,2,'应按词条数据选贪财方案');
-  assert.equal(result.value.choice.sanshi,1,'应实测三尸方案');
+  assert.equal(result.value.choice.sanshi,0);
   assert.equal(f.g.ROLE.magic.onUsePlan,2);
-  assert.equal(f.g.ROLE.desire.planOnUsed,1);
+  assert.equal(f.g.ROLE.desire.planOnUsed,0);
   assert.ok(f.inputs.includes('magic-plan:2'));
-  assert.equal(f.requests.length,2,'只切换三尸与法器各一次');
+  assert.equal(f.requests.length,1,'只切换法器一次');
 });
 
 test('optimize prefers desire plan scores from item descriptions over live measurement',async()=>{

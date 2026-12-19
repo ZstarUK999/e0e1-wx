@@ -12,22 +12,13 @@ from package.plugin_manager.features import SeasonFeature
 from package.plugin_manager.panels import BloodmoonPanel
 from package.plugin_manager.state import RuntimeState
 from package.plugin_manager.store import PluginConfigStore
-from package.plugin_manager.features import season as season_module
 
 
-@pytest.fixture(autouse=True)
-def flag_probe_logic_enabled(request, monkeypatch):
-    """战旗探测已永久停用；其余用例仍验证保留的探测逻辑，所以临时打开。"""
-    if request.node.name!='test_flag_probe_is_permanently_disabled':
-        monkeypatch.setattr(season_module, 'FLAG_PROBE_DISABLED', False)
-
-
-def test_flag_probe_is_permanently_disabled(tmp_path):
+def test_flag_probe_passive_panel_is_available(tmp_path):
     app=QApplication.instance() or QApplication([])
-    assert season_module.FLAG_PROBE_DISABLED is True
     store=PluginConfigStore(tmp_path/'plugins.json')
     panel=BloodmoonPanel(store)
-    assert panel.probe_box.isHidden() and panel.voice_box.isHidden()
+    assert not panel.probe_box.isHidden() and panel.voice_box.isHidden()
     calls=[]
     class Transport:
         async def season_call(self,name,payload=None):calls.append(name);return {'ok':True}
@@ -35,9 +26,9 @@ def test_flag_probe_is_permanently_disabled(tmp_path):
     state=RuntimeState();state.installed='s'
     feature=SeasonFeature(Transport(),state,panel,store)
     feature.set_probing(True)
-    assert feature._probing is False
-    asyncio.run(feature.handle('probe',{'on':True}))
-    assert feature._probing is False and calls==[]
+    assert feature._probing and not calls
+    feature.set_probing(False)
+    assert not feature._probing
     panel.close()
 
 
@@ -330,7 +321,7 @@ def test_preentry_persists_flags_and_power_but_skips_other_features(app,tmp_path
     async def run():
         transport=FakeTransport(
             flags={'ok':True,'source':'season_map','war_id':'w1','groups':[{'legionId':42,'title':'甲',
-                   'members':[{'roleId':12000100,'name':'玩家','flagId':7,'power':123}]}]},
+                   'members':[{'roleId':12000100,'name':'玩家','flagId':7,'power':123,'profile_power':456}]}]},
             receipts={'automationConfigure':{'ok':True,'scan_ready':True,'battle_live':False},
                       'playerPower':{'ok':True,'roleId':12000100,'power':456}})
         feature=build(transport,tmp_path)
@@ -339,7 +330,7 @@ def test_preentry_persists_flags_and_power_but_skips_other_features(app,tmp_path
         feature.voice=type('Voice',(),{'poll':lambda self, cfg:voice_calls.append(cfg)})()
         feature.set_probing(True)
         await feature.poll(config(stealth_mark={'enabled':True}))
-        await feature._power_task
+        assert not any(c[0]=="playerPower" for c in transport.calls)
         assert not voice_calls
         assert not any(isinstance(call,tuple) and call[0] in ('marks','diagnose') for call in transport.calls)
         with feature.player_db.connect() as db:
@@ -665,80 +656,18 @@ def test_overlay_patch_accepts_only_boolean_controls_and_resets_ack_for_new_scri
     feature._display_automation({'stream_id':'new','overlay_controls':{'seq':1,'patch':{'attack':{'lowest_power_first':True}}}})
     assert feature._overlay_control_seq==1 and feature.store.snapshot()['bloodmoon']['attack']['lowest_power_first'] is True
 
-def test_player_power_round_robin_rate_limit_and_cache(app, tmp_path, monkeypatch):
-    import package.plugin_manager.features.season as season
-    clock = [100.0]
-    monkeypatch.setattr(season.time, 'monotonic', lambda: clock[0])
-    transport = FakeTransport(flags={'ok': True, 'groups': [{'members': [
-        {'roleId': 1, 'name': 'A', 'power': None}, {'roleId': 2, 'name': 'B', 'power': None}]}]})
-    original = transport.season_call
-    async def call(name, payload=None):
-        if name == 'playerPower':
-            transport.calls.append((name, payload))
-            return {'ok': True, 'roleId': payload['roleId'], 'power': payload['roleId'] * 100}
-        return await original(name, payload)
-    transport.season_call = call
-    feature = build(transport, tmp_path)
+def test_flags_read_only_local_snapshot_and_clear_on_reset(app,tmp_path):
+    transport=FakeTransport(flags={'ok':True,'source':'season_map','war_id':'one','groups':[
+        {'members':[{'roleId':1,'power':None},{'roleId':2,'power':500,'profile_power':600}]}]})
+    feature=build(transport,tmp_path)
     async def run():
         feature.set_probing(True)
-        await feature.probe_once()
-        await feature._power_task
-        assert feature._power_cache == {1: 100}
         for _ in range(3):
-            feature._schedule_power_query()
-        assert len([c for c in transport.calls if c[0] == 'playerPower']) == 1
-        clock[0] += 5
-        feature._schedule_power_query()
-        await feature._power_task
-        assert feature._power_cache == {1: 100, 2: 200}
-        assert feature.panel.probe_tree.topLevelItem(0).child(0).text(0) == 'B'
-        await feature.probe_once()
-        assert feature.panel.probe_tree.topLevelItem(0).child(0).text(1) == '200'
-        clock[0] += 5
-        feature._schedule_power_query()
-        await feature._power_task
-        assert [c[1]['roleId'] for c in transport.calls if c[0] == 'playerPower'] == [1, 2, 1]
+            await feature.probe_once()
+        assert [call[0] for call in transport.calls]==['flags']*3
+        assert feature._snapshot['groups'][0]['members'][0]['power'] is None
+        assert not feature._power_cache
         feature.set_probing(False)
-        clock[0] += 5
-        feature._schedule_power_query()
-        assert feature._next_power_query == 115
-    asyncio.run(run())
-
-
-def test_player_power_inflight_stop_reset_and_failure_are_isolated(app, tmp_path, monkeypatch):
-    import package.plugin_manager.features.season as season
-    clock = [100.0]
-    monkeypatch.setattr(season.time, 'monotonic', lambda: clock[0])
-    transport = FakeTransport(flags={'ok': True, 'groups': [{'members': [{'roleId': 1, 'power': None}]}]})
-    feature = build(transport, tmp_path)
-    async def run():
-        gate = asyncio.Future()
-        async def call(name, payload=None):
-            if name == 'flags':
-                return transport.flags
-            return await gate
-        transport.season_call = call
-        feature.set_probing(True)
-        await feature.probe_once()
-        task = feature._power_task
-        clock[0] += 10
-        feature._schedule_power_query()
-        assert feature._power_task is task
-        feature.set_probing(False)
-        feature.set_probing(True)
-        gate.set_result({'ok': True, 'roleId': 1, 'power': 900})
-        await task
-        assert not feature._power_cache
-        async def failed(*args, **kwargs):
-            raise RuntimeError('timeout')
-        transport.season_call = failed
-        feature._schedule_power_query()
-        await feature._power_task
-        assert not feature._power_cache
-        assert feature._probing
-        feature._power_cache[1] = 1
-        feature.reset()
-        assert not feature._power_cache
         assert not feature._probing
     asyncio.run(run())
 

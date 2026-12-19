@@ -327,6 +327,6 @@ class TombFillTask(_TombTask):
         if not filled:
             detail = f"，被拒绝{len(refused)}个" if refused else ""
             return TaskResult("waiting", f"{self.name}墓本轮没有成功填土的目标{detail}",
-                              ctx.task.params.get("rescan_seconds", 60))
+                              ctx.task.params.get("rescan_seconds", ctx.task.schedule.interval_seconds))
         return TaskResult("success", f"{self.name}墓本轮填土{len(filled)}次（可重复填同一玩家），" +
                           f"剩余次数{state['fill_remaining']}")

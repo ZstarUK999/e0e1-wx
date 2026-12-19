@@ -53,7 +53,7 @@ assert(find('pve.speed').active);helpers.allowLanternAssist=true;update();
 const paints=paintCount,activations=activationCount,camerasBefore=cameraReads;
 update();assert.equal(activationCount,activations,'stable refresh must not disable/re-enable Cocos nodes');
 assert.equal(paintCount-paints,0,'stable arrow geometry needs no repaint');
-assert.equal(cameraReads-camerasBefore,1,'find projection cameras once for the whole list');
+assert.equal(cameraReads-camerasBefore,0,'reuse valid projection cameras across list updates');
 assert(find('pve.monsters.title').active);
 const stableActivation=activationCount;
 for(let i=0;i<500;i++)update();
@@ -74,7 +74,8 @@ const arrow=find('pve.arrow.1');assert(arrow.Graphics.colors.some(c=>c.values[0]
 assert.equal(arrow.position.x,102,'arrow uses camera/UI projection rather than raw battle X');
 click('pve.speed');assert.equal(world.battleTime.timeScale,3);click('pve.speed');assert.equal(world.battleTime.timeScale,1);
 click('pve.collapse');assert(!api.snapshot().expanded);assert(find('pve.ball').active);assert(!find('pve.monsters.title').active);
-const scansBefore=monsterScans;update();update();assert.equal(monsterScans,scansBefore);
+const scansBefore=monsterScans,ballPaints=paintCount;update();update();assert.equal(monsterScans,scansBefore);
+assert.equal(paintCount,ballPaints,'breathing ring should not repaint the ball');
 click('pve.ball');assert(api.snapshot().expanded);assert(animations>0);
 click('pve.tab.chain');click('pve.shijue');assert(b.shijue);click('pve.tab.zhongkui');
 const dead=context.pickupMonsters.find(m=>m.uuid===2);dead.compDead={};dead.compLife.current=0;context.pickupMonsters=context.pickupMonsters.filter(e=>e!==dead);update();

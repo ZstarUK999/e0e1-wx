@@ -108,6 +108,44 @@ async def ready(controller, service):
     await controller.poll()
 
 
+def test_wechat_status_timeout_skips_one_poll_without_blocking_daily(app,tmp_path):
+    async def run():
+        from package.plugin_manager.reconnect import WechatReconnect
+        c,service,transport,window=make_controller(tmp_path)
+        checks=[]
+        picks=[]
+        async def status(enabled):
+            checks.append(enabled)
+            if len(checks)==1:
+                raise TimeoutError()
+            return {'kicked':False}
+        try:
+            window.store.set_wechat_reconnect(True,60)
+            await ready(c,service)
+            transport.context_id=7
+            transport.wechat_reconnect_status=status
+            c.wechat_reconnect=WechatReconnect(transport)
+            c.automation.set_automation(True)
+            c.automation.pick=lambda now:picks.append(now)
+            await c.poll()
+            assert len(checks)==1 and not picks
+            assert c.automation.running and not c.state.blocked and not c.state.stop_operation
+            await c.poll()
+            assert checks==[True,True] and len(picks)==1
+            assert c.automation.running and not c.state.blocked
+            c.state.blocked='扫荡结果未确认'
+            c.state.blocked_session=c.state.installed
+            checks.clear()
+            await c.poll()
+            await c.poll()
+            assert checks==[True,True] and len(picks)==1
+            assert c.state.blocked=='扫荡结果未确认'
+        finally:
+            await c.shutdown()
+            window.close()
+    asyncio.run(run())
+
+
 def test_main_poll_keeps_probing_while_mailbox_is_busy(app,tmp_path):
     async def run():
         controller,service,transport,window=make_controller(tmp_path)
@@ -1196,71 +1234,41 @@ def test_transport_refuses_foreign_target_and_invalidates_destroyed_context():
     asyncio.run(run())
 
 
-def test_license_match_opens_ui_and_handshake_never_blocks(app,tmp_path,monkeypatch):
-    """门禁只认 license 绑定ID；后台 handshake 是上报，在飞或失败都不许拖住主 UI。"""
-    import threading
+def test_whitelisted_player_opens_main_ui(app,tmp_path,monkeypatch):
     m=runtime()
     from package.plugin_manager import build_info as build_info_module
-    from package.plugin_manager import license as license_module
-    from package.plugin_manager import server_client
     async def run():
         c,s,t,w=make_controller(tmp_path)
-        entered,release=threading.Event(),threading.Event()
         try:
-            monkeypatch.setattr(m,'build_info',lambda:build_info_module.BuildInfo('release','1.0.0','localhost:1'))
-            monkeypatch.setattr(m.updater,'check',lambda **kwargs:None)
-            monkeypatch.setattr(license_module,'load',lambda:{'player_id':'role-7'})
-            monkeypatch.setattr(license_module,'verify',lambda payload:True)
-            calls=[]
-            def slow_handshake(**kwargs):
-                calls.append(kwargs)
-                entered.set()
-                release.wait(5)   # 后台很慢，但主 UI 不能等它
-                return server_client.HandshakeResult(False,'denied','后台未放行','9.9.9',True)
-            monkeypatch.setattr(server_client,'handshake',slow_handshake)
+            monkeypatch.setattr(m,'build_info',lambda:build_info_module.BuildInfo('release','1.0.0'))
+            monkeypatch.setattr(m.whitelist,'allowed_ids',lambda:frozenset({'role-7'}))
             original=t.call
             async def call(op,args=None):
                 if op=='identity':return {'player_id':'role-7','legion_name':'阴司'}
                 return await original(op,args)
             t.call=call
             await ready(c,s)
-            # 上报还在飞（甚至还没调度到），主 UI 已经放出来了。
             assert w.main_ui_shown
             assert not c.state.blocked
-            for _ in range(200):
-                if entered.is_set():break
-                await asyncio.sleep(0.01)
-            assert entered.is_set(),'登录信息应该报给后台'
-            release.set()
-            await asyncio.wait_for(c._handshake_job, 10)   # 等它真正跑完，别留个被取消的任务
-            assert calls==[{'player_id':'role-7','legion_name':'阴司','player_name':''}]
-            assert not c.state.blocked,'后台不放行／要求更新都不能拦住已放行的用户'
-            assert w.main_ui_shown
         finally:
-            release.set()
             await c.shutdown();w.close()
     asyncio.run(run())
 
 
-def test_license_mismatch_keeps_ui_on_gate(app,tmp_path,monkeypatch):
+def test_player_outside_whitelist_stays_on_gate(app,tmp_path,monkeypatch):
     m=runtime()
     from package.plugin_manager import build_info as build_info_module
-    from package.plugin_manager import license as license_module
-    from package.plugin_manager import server_client
     async def run():
         c,s,t,w=make_controller(tmp_path)
+        identities=[]
         try:
-            monkeypatch.setattr(m,'build_info',lambda:build_info_module.BuildInfo('release','1.0.0','localhost:1'))
-            monkeypatch.setattr(license_module,'load',lambda:{'player_id':'role-7'})
-            monkeypatch.setattr(license_module,'verify',lambda payload:True)
-            reports=[]
-            def rejected_report(**kwargs):
-                reports.append(kwargs)
-                return server_client.HandshakeResult(False,'player_id_mismatch','账号未授权','',False)
-            monkeypatch.setattr(server_client,'handshake',rejected_report)
+            monkeypatch.setattr(m,'build_info',lambda:build_info_module.BuildInfo('release','1.0.0'))
+            monkeypatch.setattr(m.whitelist,'allowed_ids',lambda:frozenset({'role-7'}))
             original=t.call
             async def call(op,args=None):
-                if op=='identity':return {'player_id':'role-9'}
+                if op=='identity':
+                    identities.append(op)
+                    return {'player_id':'role-9'}
                 return await original(op,args)
             t.call=call
             await ready(c,s)
@@ -1268,45 +1276,11 @@ def test_license_mismatch_keeps_ui_on_gate(app,tmp_path,monkeypatch):
             assert w.gate.title.text()=='此账号未授权'
             assert 'role-9' in w.gate.detail.text()
             assert c.state.blocked
-            await c._handshake_job
-            assert reports[0]['player_id']=='role-9'
             await c._ensure_authorized()
-            assert len(reports)==1
+            assert len(identities)==1,'结论已定，不再重复读账号'
         finally:
             await c.shutdown();w.close()
     asyncio.run(run())
-
-
-@pytest.mark.parametrize("payload", [None, {"player_id":"role-7", "signature":"bad"}])
-def test_invalid_or_missing_license_still_reports_login(app,tmp_path,monkeypatch,payload):
-    m=runtime()
-    from package.plugin_manager import build_info as build_info_module, license as license_module, server_client
-    async def run():
-        c,s,t,w=make_controller(tmp_path)
-        calls=[]
-        try:
-            monkeypatch.setattr(m,'build_info',lambda:build_info_module.BuildInfo('release','1.0.0','localhost:1'))
-            monkeypatch.setattr(license_module,'load',lambda:payload)
-            monkeypatch.setattr(license_module,'verify',lambda _:False)
-            def report(**kwargs):
-                calls.append(kwargs)
-                return server_client.HandshakeResult(False,'invalid_license','授权无效','',False)
-            monkeypatch.setattr(server_client,'handshake',report)
-            original=t.call
-            async def call(op,args=None):
-                if op=='identity':return {'player_id':'role-9','name':'来访玩家','legion_name':'阴司'}
-                return await original(op,args)
-            t.call=call
-            await ready(c,s)
-            assert not w.main_ui_shown and c.state.blocked
-            await c._handshake_job
-            await c._ensure_authorized()
-            assert len(calls)==1
-            assert calls[0]['player_id']=='role-9' and calls[0]['player_name']=='来访玩家'
-        finally:
-            await c.shutdown();w.close()
-    asyncio.run(run())
-
 
 
 def test_douyin_shutdown_has_deadline_when_game_never_replies(app,tmp_path):
@@ -1423,55 +1397,6 @@ def test_idle_overlay_reports_waiting_and_next_check_timestamp(app,tmp_path):
             assert value['active'] and value['phase']=='waiting'
             assert '体力' in value['next_task']
             assert 88 < value['next_check_at']/1000-time.time() <= 90
-        finally:
-            await c.shutdown();w.close()
-    asyncio.run(run())
-
-
-def test_update_download_runs_without_blocking_runtime_and_reports_progress(app,tmp_path,monkeypatch):
-    import threading
-    from package.plugin_manager import runtime as module
-    async def run():
-        c,s,t,w=make_controller(tmp_path)
-        entered=threading.Event();release=threading.Event()
-        monkeypatch.setattr(module.updater,'pending_update',lambda:None)
-        monkeypatch.setattr(module.updater,'check',lambda **kwargs:{'version':'9.9','changed':[{}],'removed':[]})
-        def prepare(plan,progress,cancel_event):
-            entered.set();progress(5,10,'app.bin');release.wait(1)
-        monkeypatch.setattr(module.updater,'prepare',prepare)
-        try:
-            await c._check_update_once()
-            for _ in range(100):
-                if entered.is_set():break
-                await asyncio.sleep(.005)
-            assert entered.is_set() and not c._update_job.done()
-            await asyncio.sleep(.01)
-            assert '50%' in w.action_label.text()
-            release.set();await c._update_job
-            assert c._update_checked and '自动安装' in w.action_label.text()
-        finally:
-            release.set();await c.shutdown();w.close()
-    asyncio.run(run())
-
-
-def test_update_failure_retries_and_handles_removal_only(app,tmp_path,monkeypatch):
-    from package.plugin_manager import runtime as module
-    async def run():
-        c,s,t,w=make_controller(tmp_path);checks=[];downloads=[]
-        monkeypatch.setattr(module.updater,'pending_update',lambda:None)
-        def check(**kwargs):
-            checks.append(1)
-            if len(checks)==1:raise RuntimeError('offline')
-            return {'version':'9.9','changed':[],'removed':['old.dll']}
-        monkeypatch.setattr(module.updater,'check',check)
-        monkeypatch.setattr(module.updater,'prepare',lambda plan,**kwargs:downloads.append(plan))
-        try:
-            await c._check_update_once();await c._update_job
-            assert not c._update_checked and c._next_update_check>0
-            await c._check_update_once();assert len(checks)==1
-            c._next_update_check=0
-            await c._check_update_once();await c._update_job
-            assert c._update_checked and downloads[0]['removed']==['old.dll']
         finally:
             await c.shutdown();w.close()
     asyncio.run(run())

@@ -10,7 +10,9 @@ from contextlib import closing
 import uuid
 from datetime import datetime
 
-from PySide6.QtCore import QIODevice, QSaveFile, Qt
+from pathlib import Path
+from PySide6.QtCore import QIODevice, QSaveFile, Qt, QUrl
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QComboBox, QGroupBox, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QInputDialog, QMessageBox, QPushButton,
     QSpinBox, QVBoxLayout, QWidget, QTabWidget, QTableWidget, QTableWidgetItem, QHeaderView, QAbstractItemView,
@@ -191,10 +193,15 @@ class FriendSimulationPanel(QWidget):
         self.preset.activated.connect(lambda:self.preset.setCurrentIndex(0))
         actions.addWidget(self.preset)
         actions.addStretch()
+        self.damage = None
+        self.damage_path = None
+        self.open_damage = button(actions,'本局伤害分析',lambda:self.open_damage_report(self.damage_path))
+        self.open_damage.hide()
         self.stop=button(actions,'停止',self.cancel)
         self.compare=button(actions,'对比已存方案',lambda:self.request('compare'))
         self.simulate=button(actions,'开始模拟',lambda:self.request('simulate'))
         self.simulate.setProperty('variant', 'primary')
+        self.simulate.setToolTip('单次模拟自动生成双方 PVP 伤害分析，多次模拟仅统计结果。')
         layout.addLayout(actions)
         self.message=QLabel('打开游戏好友列表。发起切磋会使用当前布阵并正常结算。')
         self.message.setWordWrap(True)
@@ -276,7 +283,7 @@ class FriendSimulationPanel(QWidget):
         title = (f"{stamp}  {name}  {' vs '.join(descriptions)}  {len(rounds)}局  "
                  f"胜率 {stats['rate']:.1f}%  净胜 {stats['margin']:+.1f}  优势 {stats['grade']:+.1f}")
         detail = dict(sides=configs,mode=params['mode'],seed=params.get('seed'),rules=rules,summary=stats,
-                      rounds=rounds,replay=replay)
+                      rounds=rounds,replay=replay,damageReport=params.get('damageReport'))
         with closing(self.history_db()) as db, db:
             db.execute('INSERT INTO duels(pair,title,detail) VALUES(?,?,?)',
                        ('/'.join(sorted(ids)),title,json.dumps(detail,ensure_ascii=False)))
@@ -330,8 +337,19 @@ class FriendSimulationPanel(QWidget):
         dialog.resize(800,580)
         text = QPlainTextEdit('\n'.join(lines))
         text.setReadOnly(True)
-        QVBoxLayout(dialog).addWidget(text)
+        layout = QVBoxLayout(dialog)
+        layout.addWidget(text)
+        if data.get('damageReport'):
+            button(layout,'打开本局 PVP 伤害分析',lambda:self.open_damage_report(data['damageReport']))
         dialog.exec()
+
+    def open_damage_report(self, filename):
+        from .features.damage import REPORT_DIR
+        path = REPORT_DIR / Path(filename).name
+        if path.suffix!='.html' or not path.is_file():
+            QMessageBox.information(self,'伤害分析','本局报告文件已移动或删除。')
+        elif not QDesktopServices.openUrl(QUrl.fromLocalFile(str(path.resolve()))):
+            QMessageBox.information(self,'伤害分析',f'请手动打开 {path}')
 
     def friend_name(self):
         target = self.friends.currentData()
@@ -442,6 +460,7 @@ class FriendSimulationPanel(QWidget):
         self.controls(False)
 
     def clear_results(self):
+        self.open_damage.hide()
         self.results.clear()
         self.summary.setRowCount(0)
         self.output.setCurrentIndex(0)
@@ -671,20 +690,36 @@ class FriendSimulationPanel(QWidget):
                 params.update(mode='goodFriend', mirror=False, right={}, fast=True, replaySeed=True,
                               frameLag=replay_frame_lag(self.record.get('rows') or []))
                 params.pop('seed')
-            await rpc('simulate',**params)
-            limit=time.monotonic()+360+10*count
-            while True:
-                await asyncio.sleep(0.5)
-                if self.state.closing or session!=self.state.installed:
-                    raise ValueError('连接已变化')
-                if self.stop_requested or time.monotonic()>limit:
-                    await rpc('cancel',role=self.role,id=token)
-                    self.message.setText('模拟已停止或超时，未完成的方案不参与比较')
-                    return
-                info=await rpc('status',id=token,role=self.role)
-                self.message.setText(name+' · '+info['message'])
-                if info['done']:
-                    break
+            self.open_damage.hide()
+            async def play():
+                await rpc('simulate',**params)
+                limit=time.monotonic()+360+10*count
+                while True:
+                    await asyncio.sleep(0.5)
+                    if self.state.closing or session!=self.state.installed:
+                        raise ValueError('连接已变化')
+                    if self.stop_requested or time.monotonic()>limit:
+                        await rpc('cancel',role=self.role,id=token)
+                        self.message.setText('模拟已停止或超时，未完成的方案不参与比较')
+                        return
+                    info=await rpc('status',id=token,role=self.role)
+                    self.message.setText(name+' · '+info['message'])
+                    if info['done']:
+                        return info
+
+            notice = ''
+            if count==1 and not compare and not replay and self.damage:
+                info, path, notice = await self.damage.trace_simulation(token, play)
+                if path:
+                    self.damage_path = params['damageReport'] = path.name
+                    self.open_damage.show()
+                    notice = '已生成本局 PVP 伤害分析'
+            else:
+                info = await play()
+            if not info:
+                return
+            if notice:
+                self.message.setText(self.message.text()+' · '+notice)
             rounds=info.get('rounds',[info] if 'scores' in info else [])
             if len(rounds)!=count:
                 raise ValueError(info['message'])

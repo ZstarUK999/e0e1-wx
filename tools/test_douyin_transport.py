@@ -222,12 +222,12 @@ def test_real_node_python_bridge_reuses_resident_and_damage_script(tmp_path):
             startup = await transport.dismiss_startup()
             assert startup['ready'] is False
             assert startup['message'] == '确认大厅稳定'
-            assert (await transport.legion_read('42'))['name'] == '测试阴司'
-            scanned = await transport.legion_scan_call('player','12000100')
-            assert scanned['id'] == '12000100' and scanned['sName'] == '540服'
-            batch=await transport.legion_scan_call('players',['12000100','12000101'])
-            assert [row['value']['id'] for row in batch]==['12000100','12000101']
-            assert (await transport.legion_scan_call('search','测试阴司'))['id'] == '42'
+            assert (await transport.legion_read('own'))['name']=='测试阴司'
+            with pytest.raises(RuntimeError,match='仅支持读取本阴司'):
+                await transport.legion_read('42')
+            for op in ('player','players','search','player_details'):
+                with pytest.raises(RuntimeError,match='已停用'):
+                    await transport.legion_scan_call(op,'12000100')
             insight=await transport.season_insight('history')
             assert insight['rows'][0]['warId']=='fixture-war'
             # 血月排名只读被动截获的游戏回包；游戏里没打开过排名时明确报错，不主动请求。

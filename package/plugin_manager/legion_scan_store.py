@@ -356,6 +356,10 @@ class LegionScanStore:
                          OR (excluded.flag_id IS NOT NULL AND excluded.flag_id IS NOT scan_bloodmoon_players.flag_id)
                          OR (excluded.battle_power IS NOT NULL AND excluded.battle_power IS NOT scan_bloodmoon_players.battle_power)''',
                       (self.platform,war_id,pid,lid,legion_name,flag,power,stamp))
+                    profile=member.get('profile_power')
+                    if type(profile) in (int,float) and math.isfinite(profile) and profile>=0:
+                        db.execute('UPDATE scan_bloodmoon_players SET profile_power=? WHERE platform=? AND war_id=? AND pid=? AND profile_power IS NOT ?',
+                                   (profile,self.platform,war_id,pid,profile))
             return dict(db.execute('SELECT pid,profile_power FROM scan_bloodmoon_players WHERE platform=? AND war_id=? AND profile_power IS NOT NULL',
                                    (self.platform,war_id)))
 

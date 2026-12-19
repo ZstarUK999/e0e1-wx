@@ -109,6 +109,7 @@ class SeasonRecordingFeature:
         self.session_key = None
         self.configured = None
         self.next_pull = 0.0
+        self._finishing = False
         self.war_by_sid: dict[str, str] = {}
         self.jobs: set[asyncio.Task] = set()
         self.last_status = None
@@ -123,6 +124,9 @@ class SeasonRecordingFeature:
         self.instance = None
         self.configured = None
         self.session_key = None
+        self.next_pull = 0.0
+        self._finishing = False
+        self.war_by_sid.clear()
 
     def _supported(self):
         return callable(getattr(self.transport, 'season_record', None))
@@ -134,12 +138,14 @@ class SeasonRecordingFeature:
         if self.session_key != self.state.installed:
             self.reset()
             self.session_key = self.state.installed
-        if not enabled and self.configured is not True:
+        if not enabled and self.configured is not True and not self._finishing:
             return  # 从未开过录制：不注入脚本
         now = time.monotonic()
         if self.configured != enabled:
+            self._finishing = not enabled
             status = await self.transport.season_record('configure', {'enabled': enabled})
             self.configured = enabled
+            self.next_pull = 0.0
             self._show(status)
             LOG.info('血月录制开关已同步：enabled=%s status=%s', enabled, _brief(status))
         if now < self.next_pull:
@@ -148,6 +154,7 @@ class SeasonRecordingFeature:
         await self._drain()
 
     async def _drain(self):
+        deadline = time.monotonic() + .04
         for _ in range(20):
             result = await self.transport.season_record('pull', {'ack': self.cursor, 'instance': self.instance})
             if not isinstance(result, dict) or not result.get('ok'):
@@ -170,11 +177,19 @@ class SeasonRecordingFeature:
                     event['_war'] = self.war_by_sid.get(event.get('sid'), 'unknown')
                 finished = await asyncio.to_thread(self.writer.append, events)
                 self.cursor = max(int(e.get('seq') or 0) for e in events)
+                for event in events:
+                    if event.get('kind') == 'end':
+                        self.war_by_sid.pop(event.get('sid'), None)
                 for folder in finished:
                     self._build(folder)
             self._show(result)
-            if not result.get('more'):
-                return  # 已写盘的部分在下一拍 pull 的 ack 里确认并从游戏内缓冲删除
+            if not result.get('more') and not (self._finishing and events):
+                self._finishing = False
+                return
+            if time.monotonic() >= deadline:
+                break
+        # Resume on the next poll. On disable, also acknowledge the final disk write.
+        self.next_pull = 0.0
 
     def _build(self, folder: Path):
         async def run():

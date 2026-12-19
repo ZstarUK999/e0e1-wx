@@ -113,7 +113,7 @@ return {resident_id:id,capabilities:['lazy-v1']};
                  ',season:'+once(('season_bloodmoon.js',))+',seasonRecorder:'+once(('season_recorder.js',))+',dismissStartup:function(){\n'+manager.joinpath('startup_cleanup.js').read_text(encoding='utf-8-sig')+'\nreturn dismissStartupPage(g);}}'
         template = manager.joinpath('douyin_bridge.js').read_text(encoding='utf-8')
         legion_source=manager.joinpath('legion_runtime.js').read_text(encoding='utf-8-sig')
-        bundle=bundle[:-1]+',legionRead:async function(id){\n'+legion_source+'\nreturn readLegionPerspective(g,id);},legionScan:async function(op,value){\n'+legion_source+'\nif(op==="player")return scanLegionPlayer(g,value);if(op==="players")return scanLegionPlayers(g,value);if(op==="search")return searchScanLegion(g,value);if(op==="player_details")return readLegionPlayerDetailsBatch(g,value);throw Error("未知阴司扫描操作");}}'
+        bundle=bundle[:-1]+',legionRead:async function(id){\n'+legion_source+'\nreturn readLegionPerspective(g,id);}}'
         insight_source=manager.joinpath('season_insight_runtime.js').read_text(encoding='utf-8-sig')
         bundle=bundle[:-1]+',seasonInsight:async function(op,args){\n'+insight_source+'\nreturn await seasonInsight(g,op,args);}}'
         boss_source=manager.joinpath('legion_boss_runtime.js').read_text(encoding='utf-8-sig')
@@ -588,8 +588,11 @@ class DouyinTransport(PluginTransport):
         if current_build().is_release:raise RuntimeError('发行版不开放拍卖助手')
         if op not in ('status','prepare','arm','stop') or kind not in ('war','theater'):raise ValueError('未知拍卖操作')
         return await self._rpc('auction-call',{'op':op,'keys':(payload or {}).get('keys',[]),'kind':kind},timeout_ms=4000)
+    async def season_capture(self):
+        return await self._rpc('season-capture', timeout_ms=3000)
+
     async def season_insight(self, op, args=None):
-        if op not in ('history','ranks','reports','replay','replay_status','statistics','legion_roster','guard_count','live_roster','passive'):raise ValueError('未知血月数据操作')
+        if op not in ('open_view','history','ranks','reports','replay','replay_status','statistics','legion_roster','guard_count','live_roster','passive'):raise ValueError('未知血月数据操作')
         return await self._rpc('season-insight',{'op':op,'args':args or {}},timeout_ms=3000 if op in ('live_roster','passive') else 15000)
     async def legion_read(self, legion_id=None):
         return await self._rpc('legion-read', {'id':legion_id}, timeout_ms=8000)
@@ -597,12 +600,11 @@ class DouyinTransport(PluginTransport):
         return await self._rpc('legion-boss-read', {}, timeout_ms=30000)
     async def flag_upgrade_read(self):
         return await self._rpc('flag-upgrade-read', {}, timeout_ms=15000)
+    async def legion_scan_call(self, op, value=None):
+        raise RuntimeError('已停用阴司扫描和批量资料查询')
+
     async def friend_simulation(self, op, **args):
         return await self._rpc('friend-simulation', dict(op=op, **args))
-
-    async def legion_scan_call(self, op, value=None):
-        if op not in ('player','players','search','player_details'):raise ValueError('未知阴司扫描操作')
-        return await self._rpc('legion-scan', {'op':op,'value':value}, timeout_ms=8000)
 
     async def damage_status(self): return await self._rpc('damage-status')
     async def damage_snapshot(self,cursor=None): return await self._rpc('damage-snapshot',{'cursor':cursor},timeout_ms=30000)

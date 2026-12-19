@@ -57,23 +57,43 @@ function createBattleAssistRuntime(g, allowLanternAssist=false) {
     for(const key of ['setSpeed','refreshSpeedNode'])if(view[key]===saved[key].wrapper){
       if(saved[key].own)view[key]=saved[key].original;else delete view[key];
     }
-    const node=view.view && view.view.node_gameScale;
-    if(node && valid(node))node.active=saved.visible;
-    if(valid(view.node))view.refreshSpeedNode();
+    if(valid(saved.node))saved.node.active=saved.visible;
+    if(valid(view.node) && valid(view.view?.node_gameScale))view.refreshSpeedNode();
   }
+  const nextSpeedScan=new WeakMap();
   function syncSpeed(worlds) {
-    for(const view of speedViews.keys())if(!valid(view.node) || !worlds.includes(view.battleWorld) || !speedUnlocked(view))restoreSpeed(view);
-    if(!config.enabled || !config.auto_speed)return;
+    const views=new Set(speedViews.keys());
+    for(const [view,saved] of speedViews){
+      if(!valid(view.node) || !valid(saved.node) || saved.node!==view.view?.node_gameScale ||
+         !worlds.includes(view.battleWorld) || !speedUnlocked(view))restoreSpeed(view);
+    }
+    if(!config.enabled || !config.auto_speed || !worlds.some(speedEligible))return;
     const ui=g.UIManager && g.UIManager.ins;
     if(!ui)return;
     const root=ui.root,type=modules.speedUi && modules.speedUi.UIBattleBase;
-    const views=new Set(Object.values(ui.viewParams || {}).map(p=>p.ui).filter(Boolean));
-    if(root && root.getComponentsInChildren && type)for(const view of root.getComponentsInChildren(type))views.add(view);
+    const usable=v=>valid(v?.node) && valid(v.view?.node_gameScale) &&
+      typeof v.setSpeed==='function' && typeof v.refreshSpeedNode==='function';
+    for(const v of views)if(!usable(v))views.delete(v);
+    for(const p of Object.values(ui.viewParams || {}))if(usable(p?.ui))views.add(p.ui);
+    // Let the battle UI register during loading. Only search the tree for missing worlds.
+    if(root && root.getComponentsInChildren && type){
+      const covered=new Set([...views].map(v=>v.battleWorld));
+      const wall=Date.now();
+      let scan=false;
+      for(const world of worlds){
+        if(!speedEligible(world))continue;
+        if(covered.has(world)){nextSpeedScan.delete(world);continue;}
+        const due=nextSpeedScan.get(world);
+        if(due===undefined)nextSpeedScan.set(world,wall+500);
+        else if(wall>=due){scan=true;nextSpeedScan.set(world,wall+2000);}
+      }
+      if(scan)for(const v of root.getComponentsInChildren(type))if(usable(v))views.add(v);
+    }
     for(const view of views){
       const node=view.view && view.view.node_gameScale;
       if(!node || typeof view.setSpeed!=='function' || typeof view.refreshSpeedNode!=='function' || !worlds.includes(view.battleWorld) || !speedUnlocked(view))continue;
       if(!speedViews.has(view)){
-        const saved={visible:node.active,buttons:[],labels:[]};
+        const saved={node,visible:node.active,buttons:[],labels:[]};
         for(const [index,value] of [[0,1],[1,1.3],[2,1.6]]){
           const child=node.children[index];
           const button=child && child.getComponents(cc.Component).find(c=>typeof c.addClick==='function' && 'clickCallback' in c);
@@ -121,8 +141,8 @@ function createBattleAssistRuntime(g, allowLanternAssist=false) {
         };
         speedViews.set(view,saved);
         view.setSpeed=saved.setSpeed.wrapper;view.refreshSpeedNode=saved.refreshSpeedNode.wrapper;
+        view.refreshSpeedNode();
       }
-      view.refreshSpeedNode();
     }
   }
 
@@ -334,11 +354,12 @@ function createBattleAssistRuntime(g, allowLanternAssist=false) {
     let wave=Infinity, next=null;
     for(const e of monsters){
       const m=e.compMonster, life=e.compLife;
-      if(!m || !life || e.isValid===false || e.compDead || e.compWaitDead || e.compDestroy || !(number(life.current)>0) || controlled(e))continue;
+      if(!m || !life || e.isValid===false || e.compDead || e.compWaitDead || e.compDestroy)continue;
       const w=b.lanternWaves.get(Number(m.phase));
       if(!w || w>wave)continue;
       const recipe=e.compSkillAssistant?.allSkills?.get(LANTERN_SHOT);
       if(!recipe && !String(m.config?.name || e.name || '').includes('提灯人') && !m.config?.skill?.includes?.(LANTERN_SHOT))continue;
+      if(!(number(life.current)>0) || controlled(e))continue;
       if(w<wave){wave=w;next=null;}
       if(!recipe?.executing)continue;
       for(const context of recipe.skillContexts?.values?.() || []){
@@ -383,7 +404,7 @@ function createBattleAssistRuntime(g, allowLanternAssist=false) {
     if(!cooldown || !Number.isFinite(recipe.cdTimer) || !Number.isFinite(recipe.cd) || cooldown.holdTime>0)return false;
     const period=cooldown.getCooldown();
     if(!Number.isFinite(period) || recipe.cd>0 && recipe.cdTimer<period)return false;
-    const shot=nextLanternShot(b,dt);
+    const shot=g.e0e1Perf?.measure?g.e0e1Perf.measure('battle.lantern.sync',nextLanternShot,null,[b,dt]):nextLanternShot(b,dt);
     if(!shot)return false;
     const usable=button=>button?.battleWorld===b.world && valid(button.node) && button.node.activeInHierarchy!==false &&
       button.enabledInHierarchy!==false && button.btn_skill?.interactable!==false && button.btn_skill?.node?.activeInHierarchy!==false &&
@@ -626,12 +647,17 @@ function createBattleAssistRuntime(g, allowLanternAssist=false) {
   function discover() {
     if(!modules || destroyed)return;
     const worlds=modules.manager.BattleManager.ins.getBattles();
-    syncSpeed(worlds);
+    if(g.e0e1Perf)g.e0e1Perf.measure('battle.speed.sync',syncSpeed,null,[worlds]);
+    else syncSpeed(worlds);
     for(const [w,b] of bindings)if(!worlds.includes(w) || !acceptable(w))unbind(b);
-    if(config.enabled)for(const w of worlds)bind(w);
+    if(config.enabled)for(const w of worlds){
+      if(g.e0e1Perf)g.e0e1Perf.measure('battle.bind.sync',bind,null,[w]);
+      else bind(w);
+    }
     const first=[...bindings.values()].find(b=>!b.diagnosticRendered);
     if(first)diagnostic('overlay-before-first-render',first);
-    renderOverlay();
+    if(g.e0e1Perf)g.e0e1Perf.measure('battle.overlay.sync',renderOverlay,null,[]);
+    else renderOverlay();
     if(first){first.diagnosticRendered=true;diagnostic('overlay-after-first-render',first);}
     const wall=Date.now();
     if(bindings.size && (diagnosticAt===null || wall-diagnosticAt>=5000)){

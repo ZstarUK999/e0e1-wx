@@ -7,14 +7,12 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-import threading
 from datetime import datetime
 
 from PySide6.QtCore import QObject, QTimer
 
 from package.daily_tasks.scheduler import BEIJING
-from . import license as license_module
-from . import server_client, updater
+from . import whitelist
 from .automation import AutomationScheduler
 from .build_info import current as build_info
 from .features import DamageFeature, DesireFeature, SeasonFeature, TreasureFeature
@@ -83,13 +81,14 @@ class PluginRuntime(QObject):
         self.season_recording.fetch_reports = None
         from .flag_upgrade import FlagUpgradeFeature
         self.flag_upgrade = FlagUpgradeFeature(self.transport, self.state, window.pages['flag_upgrade'])
-        self.legion=LegionFeature(self.transport,self.state,window.pages['legion'])
+        self.legion=LegionFeature(self.transport,self.state,window.pages['legion'],
+                                  busy=lambda:self.automation.busy or self.desire.busy)
         self.season.player_db=self.legion.scanner.db
         window.pages['season_insight'].live_affiliations=self.bloodmoon_affiliations
         window.pages['season_insight'].sync_requested.connect(self.sync_season_members)
-        self.legion.scanner.set_auto_start(window.store.snapshot()['ui']['legion_scan_auto_start'])
+        self.legion.scanner.set_auto_start(window.store.snapshot('ui')['ui']['legion_scan_auto_start'])
         window.store.changed.connect(lambda config: self.legion.scanner.set_auto_start(config['ui']['legion_scan_auto_start']))
-        self.legion.scanner.set_control_enabled(window.store.snapshot()['ui']['legion_scan_enabled'])
+        self.legion.scanner.set_control_enabled(window.store.snapshot('ui')['ui']['legion_scan_enabled'])
         window.store.changed.connect(lambda config: self.legion.scanner.set_control_enabled(config['ui']['legion_scan_enabled']))
         from .player_pvp import PlayerPvpHistory
         self.player_pvp=PlayerPvpHistory(window.store.path.with_name('legion_scan.sqlite3'),
@@ -105,7 +104,6 @@ class PluginRuntime(QObject):
         self._next_controls_sync = 0.0
         self._overlay_session = None
         self._shutdown_job = None
-        self._handshake_job = None   # 后台登录上报；纯上报，失败不影响使用
         self._next_overlay_sync = 0.0
         self._overlay_error = False
         self._next_battle_timing = 0.0
@@ -127,21 +125,21 @@ class PluginRuntime(QObject):
         self._next_check_error_log = 0.0
         self._player_snapshot = None
         self._player_target_id=None
+        self._exclude_job=None
         self._player_request_job=None
         self._feature_ready_session = None
         self._startup_ready_session = None
         self._startup_cleanup_job = None
+        self._debug_export = None
+        if self.platform_name == '微信' and self.target_appid == TARGET_APPID and not build_info().is_release:
+            try:
+                from .wechat_debug_export import WechatDebugExport
+                self._debug_export = WechatDebugExport(TARGET_APPID)
+            except ImportError:
+                LOG.debug('此构建未包含微信代码提取模块')
         self._authorized = None      # 账号门禁结论；None=还没判定
-        self._auth = None            # 后台握手回执，只用于记录与提示
         self._bound_id = None        # 游戏里读到的主角ID，也就是绑定ID
         self._identity_misses = 0
-        self._legion_name = ''
-        self._player_name = ''
-        self._update_checked = False
-        self._update_job = None
-        self._update_attempts = 0
-        self._next_update_check = 0.0
-        self._update_cancel = threading.Event()
         self.timer = QTimer(self)
         self.timer.setInterval(100 if window.store.snapshot().get('bloodmoon', {}).get('enabled') else 1000)
         self.timer.timeout.connect(self._schedule_poll)
@@ -167,6 +165,7 @@ class PluginRuntime(QObject):
             if self.player_pvp.platform in ('wechat', 'douyin') and hasattr(self.transport, 'friend_simulation'):
                 snapshots = window.store.path.parent / 'friend-snapshots'
                 simulation.bind(self.transport, self.state, snapshots)
+                simulation.damage = self.damage
                 self.friend_simulation = simulation
             elif 'friend_sim' in window.items:
                 window.items['friend_sim'].setHidden(True)
@@ -255,9 +254,25 @@ class PluginRuntime(QObject):
         if read is None or now < self._next_bloodmoon_roster:
             return
         self._next_bloodmoon_roster = now + 5
-        await self._poll_passive_capture(read, epoch)
+        capture = getattr(self.transport, 'season_capture', None)
+        packet = None
+        if capture:
+            try:
+                packet = await capture()
+            except Exception as exc:
+                LOG.debug('读取血月状态失败：%s', exc)
+                return
+            if not isinstance(packet, dict):
+                return
+            async def cached_status(op, args):
+                return packet.get('status')
+            await self._poll_passive_capture(cached_status, epoch)
+        else:
+            await self._poll_passive_capture(read, epoch)
         try:
-            snapshot = await read('live_roster', {})
+            if packet and packet.get('error'):
+                LOG.debug('读取血月实战名单失败：%s', packet['error'])
+            snapshot = packet.get('roster') if packet is not None else await read('live_roster', {})
             if not snapshot or self.state.closing or self.session.stale(epoch):
                 return
             await asyncio.to_thread(self.legion.scanner.db.save_bloodmoon_participants,
@@ -293,7 +308,6 @@ class PluginRuntime(QObject):
         changed = {key for key, value in kinds.items() if value > seen.get(key, 0)}
         if not changed:
             return
-        LOG.info('被动截获到新数据：%s', sorted(changed))
         insight = self.season_insight
         insight_idle = insight.job is None or insight.job.done()
         handled = set()
@@ -301,7 +315,7 @@ class PluginRuntime(QObject):
             simulation.sync_friends()
         if 'boss' in changed and hasattr(self.transport, 'legion_boss_read'):
             if self.legion.job is None or self.legion.job.done():
-                self.legion.request_boss()
+                self.legion.request_boss(passive=True)
                 handled.add('boss')
         if insight_idle and 'activity' in changed:
             insight.request('activity', {})
@@ -389,7 +403,7 @@ class PluginRuntime(QObject):
             return
         if self._controls_job is None or self._controls_job.done():
             self._controls_job = loop.create_task(self._sync_optional_controls())
-        if self.blank_recovery is not None and self.window.store.snapshot()['ui'].get('blank_recovery', True):
+        if self.blank_recovery is not None and self.window.store.snapshot('ui')['ui'].get('blank_recovery', True):
             active = bool(self.state.installed) or self.automation.running or self.automation.busy or self.desire.busy
             self.blank_recovery.observe(active)
             if ((self._recovery_job is None or self._recovery_job.done())
@@ -532,13 +546,15 @@ class PluginRuntime(QObject):
             self.state.stop_operation = True
 
     def _on_exclude_requested(self, task_id, kind):
-        """只读拉取斗法名单：kind=arena 取排行前20，kind=cross 取巅峰分组名单。"""
+        """打开原生斗法界面，读取游戏已加载的排行或分组。"""
         panel = self.window.task_panels.get(task_id)
         if panel is None:
             return
         if not self.state.installed or self.state.blocked or self.transport is None:
             panel.message.setText('无法读取：游戏尚未就绪')
             return
+        if self.automation.busy or self.desire.busy or (self._exclude_job and not self._exclude_job.done()):
+            panel.message.setText('已有操作进行中，请稍后再读取名单');return
         panel.message.setText('正在读取斗法名单…')
         self._exclude_job = asyncio.create_task(self._fetch_exclude(task_id, kind))
 
@@ -632,13 +648,13 @@ class PluginRuntime(QObject):
         if setter and signature != self._controls_applied:
             if await apply('PVE辅助', lambda: setter(config)):
                 self._controls_applied = signature
-        config = self.window.store.snapshot()
+        config = self.window.store.snapshot('treasure')
         if not config['treasure']['enabled']:
             await apply('摸金', lambda: self.treasure.poll(config))
         elif not config['treasure']['overlay'] and self.treasure._injected and self.treasure._overlay is not False:
             if await apply('摸金标注', lambda: self.transport.treasure_overlay(False)):
                 self.treasure._overlay = False
-        config = self.window.store.snapshot()
+        config = self.window.store.snapshot('damage')
         if not config['damage']['enabled']:
             await apply('伤害采集', lambda: self.damage.poll(config))
         config = self.window.store.snapshot()
@@ -646,16 +662,16 @@ class PluginRuntime(QObject):
             await apply('血月', lambda: self.season.poll(config))
         elif self.season._injected and not config['bloodmoon']['stealth_mark']['enabled'] and self.season._marks:
             await apply('血月标注', lambda: self.season._sync_marks(config['bloodmoon']))
-        if self.auction and not self.window.store.snapshot()['ui'].get('auction_poll', False):
+        if self.auction and not self.window.store.snapshot('ui')['ui'].get('auction_poll', False):
             await apply('拍卖', lambda: self.auction.poll(read_daily=False))
-        if self.fengdu_auction and not self.window.store.snapshot()['ui'].get('fengdu_auction_poll', False):
+        if self.fengdu_auction and not self.window.store.snapshot('ui')['ui'].get('fengdu_auction_poll', False):
             await apply('酆都拍卖', lambda: self.fengdu_auction.poll(read_daily=False))
         await apply('日常浮层', self._sync_automation_overlay)
 
     async def _poll_recording(self):
         # 录制只读且与血月自动化无关：失败只记日志，不能卡住其它功能的轮询。
         try:
-            await self.season_recording.poll(self.window.store.snapshot())
+            await self.season_recording.poll(self.window.store.snapshot('bloodmoon'))
         except ContextDestroyed:
             raise
         except Exception as exc:
@@ -667,7 +683,7 @@ class PluginRuntime(QObject):
         if not sync or not self.state.installed or not self.transport.connected or time.monotonic() < self._next_overlay_sync:
             return
         self._next_overlay_sync = time.monotonic() + 1.0
-        enabled = self.window.store.snapshot()['ui'].get('automation_overlay', False)
+        enabled = self.window.store.snapshot('ui')['ui'].get('automation_overlay', False)
         if not enabled or not (self.automation.running or self.automation.stopping):
             if self._overlay_session == self.state.installed:
                 await sync({'active': False, 'run_id': self.automation.run_id})
@@ -787,6 +803,16 @@ class PluginRuntime(QObject):
         self._next_startup_retry=0.0
         return True
 
+    def _poll_config(self):
+        store = self.window.store
+        revision = getattr(store, 'revision', None)
+        if revision is None:
+            return store.snapshot()
+        if getattr(self, '_poll_revision', None) != (store, revision):
+            self._poll_snapshot = store.snapshot()
+            self._poll_revision = (store, revision)
+        return self._poll_snapshot
+
     async def poll(self):
         if self.state.closing or self._poll_lock.locked():
             return
@@ -794,7 +820,7 @@ class PluginRuntime(QObject):
             try:
                 # Bloodmoon needs 50–100 ms target checks, not a full GUI/CDP
                 # refresh at that rate. Keep connection/configuration work at 1 Hz.
-                config = self.window.store.snapshot()
+                config = self._poll_config()
                 poll_commands_ready = getattr(self.transport,'poll_commands_ready',None)
                 if self.season_insight.replay_job and not self.season_insight.replay_job.done():
                     # Replay owns the temporary collector and game scene until
@@ -817,10 +843,14 @@ class PluginRuntime(QObject):
                 self._observe_restart_tasks()
                 if not poll_commands_ready:
                     await self._sync_optional_controls()
-                    if self.window.store.snapshot()['ui'].get('memory_poll', False):
+                    if self.window.store.snapshot('ui')['ui'].get('memory_poll', False):
                         await self.memory_monitor.sample(self.transport,self.state.installed)
                 if self.wechat_reconnect and self.transport.connected and getattr(self.transport, 'context_id', None) is not None:
-                    message = await self.wechat_reconnect.poll(self.window.store.snapshot()['ui'])
+                    try:
+                        message = await self.wechat_reconnect.poll(self.window.store.snapshot('ui')['ui'])
+                    except TimeoutError as exc:
+                        # 顶号状态未确认时跳过本轮，不改动执行中的任务或已有暂停原因。
+                        raise CdpConnectionPending('微信顶号状态检查超时，等待下一轮检查') from exc
                     if message:
                         self.state.stop_operation = True
                         self.state.blocked = message
@@ -880,7 +910,7 @@ class PluginRuntime(QObject):
                     if not poll_commands_ready():
                         return
                     await self._sync_optional_controls()
-                    if self.window.store.snapshot()['ui'].get('memory_poll', False):
+                    if self.window.store.snapshot('ui')['ui'].get('memory_poll', False):
                         await self.memory_monitor.sample(self.transport,self.state.installed)
                 # 挂载只依赖游戏运行环境，不要求大厅或任何开屏已经关闭。
                 if self.state.installed and (epoch != self.state.epoch or probe.get('resident_id') != self.state.installed):
@@ -916,12 +946,13 @@ class PluginRuntime(QObject):
                     self._next_energy = 0.0
                 # Popup cleanup is housekeeping, never a mounting/readiness gate.
                 self._schedule_startup_cleanup(epoch)
+                if self._debug_export is not None:
+                    self._debug_export.schedule(self.state.installed)
                 if self.state.configured is None:
                     self.window.action_label.setText('插件已挂载，正在检查账号与功能配置')
                 if not await self._ensure_authorized():
                     return
-                await self._check_update_once()
-                config = self.window.store.snapshot()
+                config = self._poll_config()
                 if config != self.state.configured and not self.state.blocked:
                     enabled={key:bool((config.get(key) or {}).get('enabled')) for key in ('daily','player','bloodmoon','damage','treasure','desire')}
                     LOG.info('开始同步插件配置：实例=%s；功能开关=%s', self.state.installed,enabled)
@@ -935,7 +966,7 @@ class PluginRuntime(QObject):
                         await self._capture_bloodmoon_roster(epoch, now)
                 if self.state.closing or self.automation.busy or self.session.stale(epoch):
                     return
-                config = self.window.store.snapshot()
+                config = self._poll_config()
                 # These manual readers only need an authorized, configured session.
                 # Restore readiness on every reconnect, including a surviving
                 # resident with the same ID, before unrelated feature polls run.
@@ -954,32 +985,32 @@ class PluginRuntime(QObject):
                         self.window.action_label.setText('正在初始化功能：' + name)
                         LOG.info('功能初始化阶段：%s；实例=%s', name, self.state.installed)
                 feature_stage('血月战场')
-                await self.season.poll(self.window.store.snapshot())
-                await self._sync_battle_assist_timing(self.window.store.snapshot())
+                await self.season.poll(self._poll_config())
+                await self._sync_battle_assist_timing(self._poll_config())
                 await self._poll_recording()
                 self.timer.setInterval(self.season.scan_interval_ms if config.get('bloodmoon', {}).get('enabled') else 1000)
                 player_visible = self.window.stack.currentWidget() is self.window.pages['player']
-                if player_visible and self.window.store.snapshot()['player']['enabled'] and self._player_target_id is None:
+                if player_visible and self.window.store.snapshot('player')['player']['enabled'] and self._player_target_id is None:
                     feature_stage('玩家信息')
                     snapshot = await self.transport.call('player_information')
                     if self.state.closing or self.session.stale(epoch):
                         return
-                    if self.window.store.snapshot()['player']['enabled'] and self._player_target_id is None and isinstance(snapshot, dict) and snapshot != self._player_snapshot:
+                    if self.window.store.snapshot('player')['player']['enabled'] and self._player_target_id is None and isinstance(snapshot, dict) and snapshot != self._player_snapshot:
                         self._player_snapshot = snapshot
                         rendered=self.player_pvp.decorate(snapshot)
                         self.window.set_player_information(rendered.get('text', ''), rendered.get('subject', '玩家信息'))
                         LOG.info('玩家信息页面更新：%s', snapshot.get('subject', '玩家信息'))
                 feature_stage('摸金地图')
-                await self.treasure.poll(self.window.store.snapshot())
+                await self.treasure.poll(self.window.store.snapshot('treasure'))
                 await self.legion.poll()
                 if self.auction is not None:
                     await self.auction.poll()
                 if self.fengdu_auction is not None:
                     await self.fengdu_auction.poll()
                 feature_stage('PVP伤害采集')
-                await self.damage.poll(self.window.store.snapshot())
+                await self.damage.poll(self.window.store.snapshot('damage'))
                 feature_stage('三尸合成')
-                await self.desire.poll(self.window.store.snapshot())
+                await self.desire.poll(self.window.store.snapshot('ui'))
                 if self.state.closing or self.session.stale(epoch):
                     return
                 self.window.set_connection(connected=True, target_appid=self.target_appid, runtime_ready=not bool(self.state.blocked))
@@ -1034,11 +1065,7 @@ class PluginRuntime(QObject):
                 self.window.set_gate(self._link_phase(self.session.engine_state), 'CDP检查失败：' + detail)
 
     async def _ensure_authorized(self) -> bool:
-        """账号门禁：以 exe 同级 license 的绑定ID为准，比对通过就放出主 UI。
-
-        门禁到此为止——与后台的 handshake 只是上报，结果不参与能不能用
-        （见 _report_handshake）。调试版连这层都不查，直接放行。
-        """
+        """账号门禁：游戏里读到的角色ID在白名单里才放出主 UI。调试版不查，直接放行。"""
         if self._authorized is not None:
             if self._authorized:
                 self.window.show_main_ui()
@@ -1046,7 +1073,6 @@ class PluginRuntime(QObject):
         # 只有 release 构建才读主角ID：调试版不做任何鉴权相关的事
         if not build_info().is_release:
             self._authorized = True
-            self._auth = server_client.HandshakeResult.debug_skip()
             LOG.info('调试版：跳过账号门禁')
             self.window.show_main_ui()
             return True
@@ -1061,65 +1087,25 @@ class PluginRuntime(QObject):
                 self._identity_misses += 1
                 # 每秒一次，只在前几次和之后每 20 次记一条，避免刷屏
                 if self._identity_misses <= 3 or self._identity_misses % 20 == 0:
-                    LOG.warning('未读到绑定ID（第%d次），identity 返回：%s', self._identity_misses, identity)
+                    LOG.warning('未读到账号ID（第%d次），identity 返回：%s', self._identity_misses, identity)
                 self.window.set_connection(connected=True, target_appid=self.target_appid, runtime_ready=False)
-                self.window.action_label.setText('正在读取账号ID，用于 license 绑定校验')
+                self.window.action_label.setText('正在读取账号ID，用于白名单校验')
                 self.window.set_gate(PHASE_MOUNTING, '脚本已挂载，正在读取账号信息用于授权校验')
                 return False
             self._bound_id = player_id
-            self._legion_name = str(identity.get('legion_name') or '')
-            self._player_name = str(identity.get('name') or '')
             self.window.set_bound_player_id(player_id)
-            LOG.info('读取到绑定ID：%s（阴司：%s）', player_id, self._legion_name or '无')
+            LOG.info('读取到账号ID：%s（阴司：%s）', player_id, identity.get('legion_name') or '无')
 
-        # 读到账号即尝试异步上报；本地拒绝也必须让服务端留下访问记录。
-        self._start_handshake_report()
-
-        # 本地先过一遍：公钥验签 + 绑定ID比对。验签不能省——省了别人把 license.bin
-        # 里的 player_id 改成自己的号就能白用。
-        bound, reason = license_module.bound_player_id(login_player_id=self._bound_id)
-        if bound is None:
-            self._reject_gate(reason)
+        if not whitelist.is_allowed(self._bound_id):
+            self._reject_gate('账号不在白名单内')
             return False
-        if bound != self._bound_id:
-            self._reject_gate(f'license 绑定账号 {bound}，当前登录账号 {self._bound_id}')
-            return False
-        LOG.info('license 本地校验通过：%s', self._bound_id)
+        LOG.info('白名单校验通过：%s', self._bound_id)
         self._authorized = True
         self.window.show_main_ui()
         return True
 
-    def _start_handshake_report(self) -> None:
-        """把登录信息报给后台；纯上报，丢后台跑，失败不影响已经放行的主 UI。"""
-        if self._handshake_job is not None:
-            return
-        try:
-            loop = asyncio.get_running_loop()
-        except RuntimeError:
-            return
-        self._handshake_job = loop.create_task(self._report_handshake())
-
-    async def _report_handshake(self) -> None:
-        """上报结果只记日志和提示，不写 state.blocked、不拦自动化。"""
-        try:
-            result = await asyncio.to_thread(
-                server_client.handshake,
-                player_id=self._bound_id or '',
-                legion_name=self._legion_name,
-                player_name=self._player_name,
-            )
-        except Exception as exc:
-            LOG.warning('后台上报失败（不影响使用）：%s', exc)
-            return
-        self._auth = result
-        LOG.info('登录上报：allowed=%s reason=%s offline=%s', result.allowed, result.reason, result.offline)
-        if not result.allowed:
-            LOG.warning('后台未放行：%s', result.message)
-        if result.update_required:
-            self.window.action_label.setText('后台提示需要更新到新版本')
-
     def _reject_gate(self, reason: str) -> None:
-        """账号ID与 license 对不上：门禁面板上明示原因和读到的ID，不进主 UI。
+        """账号不在白名单：门禁面板上明示原因和读到的ID，不进主 UI。
 
         这里刻意不做"看起来还在等连接"的处理——没授权就说没授权。
         """
@@ -1129,49 +1115,6 @@ class PluginRuntime(QObject):
         self.state.blocked = message
         self.window.set_gate(PHASE_DENIED, f'{reason}\n当前登录账号ID：{self._bound_id or "未读取"}')
         self.window.action_label.setText(message)
-
-    async def _check_update_once(self) -> None:
-        if self.state.closing or self._update_checked or time.monotonic() < self._next_update_check:
-            return
-        if self._update_job is not None and not self._update_job.done():
-            return
-        self._update_job = asyncio.create_task(self._download_update())
-
-    async def _download_update(self):
-        self._update_attempts += 1
-        try:
-            if updater.pending_update() is not None:
-                self._update_checked = True
-                self.window.action_label.setText('更新已下载，正常退出插件后自动安装并重新启动')
-                return
-            plan = await asyncio.to_thread(updater.check, player_id=self._bound_id or '')
-            if self.state.closing:
-                return
-            if not plan or not (plan.get('changed') or plan.get('removed')):
-                self._update_checked = True
-                return
-            loop = asyncio.get_running_loop()
-            last_notice = [0.0]
-            def show(done, total, path):
-                if not self.state.closing:
-                    pct = int(done * 100 / total) if total else 100
-                    self.window.action_label.setText(f'正在下载更新 {plan["version"]}：{pct}% · {path}')
-            def progress(done, total, path):
-                now = time.monotonic()
-                if now-last_notice[0] >= .2 or done == total:
-                    last_notice[0] = now
-                    loop.call_soon_threadsafe(show, done, total, path)
-            await asyncio.to_thread(updater.prepare, plan, progress=progress, cancel_event=self._update_cancel)
-            self._update_checked = True
-            if not self.state.closing:
-                self.window.action_label.setText(f'新版本 {plan["version"]} 已就绪，正常退出后自动安装并重新启动')
-        except Exception as exc:
-            if self.state.closing:
-                return
-            LOG.warning('更新检查或下载失败（第%d次）：%s', self._update_attempts, exc)
-            self._next_update_check = time.monotonic() + 60
-            self._update_checked = self._update_attempts >= 3
-            self.window.action_label.setText('更新失败，60秒后重试' if not self._update_checked else '更新失败，重启插件后可重试')
 
     def _schedule_startup_cleanup(self, epoch):
         cleanup = getattr(self.transport, 'dismiss_startup', None)
@@ -1227,14 +1170,15 @@ class PluginRuntime(QObject):
             self._shutdown_job = asyncio.create_task(self.shutdown())
 
     async def shutdown(self):
-        LOG.info('开始退出收尾：平台=%s；实例=%s；轮询在途=%s；更新在途=%s',self.platform_name,self.state.installed,
-                 bool(self._poll_job and not self._poll_job.done()),bool(self._update_job and not self._update_job.done()))
-        self._update_cancel.set()
+        LOG.info('开始退出收尾：平台=%s；实例=%s；轮询在途=%s',self.platform_name,self.state.installed,
+                 bool(self._poll_job and not self._poll_job.done()))
         if self._closed.is_set():
             return
         self.state.closing = True
         self.state.stop_operation = True
         self.timer.stop()
+        if self._debug_export is not None:
+            await self._debug_export.close()
         if self._startup_cleanup_job is not None and not self._startup_cleanup_job.done():
             self._startup_cleanup_job.cancel()
             try:await self._startup_cleanup_job
@@ -1256,9 +1200,6 @@ class PluginRuntime(QObject):
             await self._shutdown_douyin()
             return
         try:
-            # 登录上报只是上报，退出时直接取消，别让它拖着 15 秒超时。
-            if self._handshake_job is not None and not self._handshake_job.done():
-                self._handshake_job.cancel()
             await self.desire.wait_operation()
             await self.season.wait_operation()
             await self.legion.wait_operation()
@@ -1303,8 +1244,6 @@ class PluginRuntime(QObject):
         """抖音游戏失联时也能退出桌面；不据此认定在途请求已取消。"""
         drain = None
         try:
-            if self._handshake_job is not None and not self._handshake_job.done():
-                self._handshake_job.cancel()
             try:
                 self.transport.begin_shutdown()
             except Exception as exc:

@@ -134,9 +134,8 @@ class LegionBossPanel(QWidget):
         self.rows = []
         layout = QVBoxLayout(self)
         top = QHBoxLayout()
-        self.refresh = QPushButton('读取游戏里已打开的跨服战场数据')
-        self.refresh.setToolTip('插件不再主动请求：先在游戏里打开跨服战场的 Boss 伤害排名、贡献排名、战场日志（翻到想看的页），'
-                                '插件会截获游戏收到的数据并自动刷新；这个按钮只重新整理已截获的数据。')
+        self.refresh = QPushButton('打开 Boss 排名并读取')
+        self.refresh.setToolTip('打开跨服 Boss 排名，汇总已加载的排名、贡献和日志。其余页请在游戏内查看。')
         self.refresh.clicked.connect(self.requested.emit)
         top.addWidget(self.refresh)
         self.filter = QComboBox()

@@ -38,6 +38,7 @@ class DailyProgress:
         self.role_id = int(role_id or 0)
         self.game_day = game_day or ""
         self.nodes: dict[str, dict[str, str]] = {}
+        self.salary_check_at = 0.0
         self._load()
 
     def _load(self) -> None:
@@ -53,6 +54,9 @@ class DailyProgress:
         if raw.get("role_id") != self.role_id or raw.get("game_day") != self.game_day:
             LOG.info("每日完成缓存已跨天或换角色，重新开始：%s → %s", raw.get("game_day"), self.game_day)
             return
+        due = raw.get("salary_check_at")
+        if type(due) in (int, float):
+            self.salary_check_at = due
         nodes = raw.get("nodes")
         if isinstance(nodes, dict):
             self.nodes = {str(k): {str(i): v for i, v in items.items() if v in VALID}
@@ -70,11 +74,19 @@ class DailyProgress:
         self._save()
 
     def clear(self, node: str) -> None:
-        if self.nodes.pop(node, None) is not None:
+        changed = self.nodes.pop(node, None) is not None
+        if node == "legion" and self.salary_check_at:
+            self.salary_check_at = 0.0
+            changed = True
+        if changed:
             self._save()
 
+    def defer_salary(self, until: float) -> None:
+        self.salary_check_at = until
+        self._save()
+
     def _save(self) -> None:
-        payload = {"role_id": self.role_id, "game_day": self.game_day, "nodes": self.nodes}
+        payload = {"role_id": self.role_id, "game_day": self.game_day, "nodes": self.nodes, "salary_check_at": self.salary_check_at}
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             fd, temporary = tempfile.mkstemp(prefix=self.path.name + ".", suffix=".tmp", dir=self.path.parent)

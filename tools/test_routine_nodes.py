@@ -30,7 +30,7 @@ def day_noon():
 
 class FakeGame:
     def __init__(self, responses=None, now=None):
-        self.responses = responses or {}
+        self.responses = {"legion_salary": {"done": True}, "legion_shipping": {"done": True}, **(responses or {})}
         self.now = now if now is not None else day_noon()
         self.calls = []
 
@@ -71,19 +71,19 @@ def test_market_node_skips_finished_items_within_one_run(tmp_path):
         game = FakeGame({
             "market_state": {"refresh_used": 0, "refresh_total": 0, "stock": [], "pool": []},
             "market_buy": {"bought": [{"id": 13}], "skipped": [], "failed": [], "gold": 19000},
-            "market_lucky": {"bought": True},
+            "market_lucky": {"bought": True}, "market_week_free": {"claimed": ["每日赠礼"]},
             "privilege_claim": {"claimed": ["month"], "skipped": [], "failed": []},
         })
         task = R.RoutineTask(game, "market", tmp_path / "p.json", {"market_items": [13], "market_refresh": False})
         result = await task.run(context("routine_market", {"market_items": [13], "market_refresh": False}))
         assert result.status == "success", result.message
-        assert "完成3项" in result.message
+        assert "完成4项" in result.message
         ops = [op for op, _ in game.calls]
-        assert ops == ["market_buy", "market_lucky", "privilege_claim"]
+        assert ops == ["market_buy", "market_lucky", "market_week_free", "privilege_claim"]
         # 第二次执行：全部命中缓存，不再调用游戏。
         again = await task.run(context("routine_market", {"market_items": [13], "market_refresh": False}))
         assert again.status == "success"
-        assert len([op for op, _ in game.calls]) == 3
+        assert len([op for op, _ in game.calls]) == 4
     asyncio.run(run())
 
 
@@ -234,18 +234,18 @@ def test_one_failed_item_does_not_stop_the_node(tmp_path):
         raise RetryableTaskError("页面未打开")
 
     async def run():
-        game = FakeGame({"market_buy": refuse, "market_lucky": {"bought": True},
+        game = FakeGame({"market_buy": refuse, "market_lucky": {"bought": True}, "market_week_free": {"claimed": ["每日赠礼"]},
                          "privilege_claim": {"claimed": [], "failed": []}})
         result = await R.RoutineTask(game, "market", tmp_path / "p.json").run(context("routine_market"))
         assert result.status == "waiting" and "market_station" in result.message
-        assert [op for op, _ in game.calls] == ["market_buy", "market_lucky", "privilege_claim"]
+        assert [op for op, _ in game.calls] == ["market_buy", "market_lucky", "market_week_free", "privilege_claim"]
     asyncio.run(run())
 
 
 def test_manual_test_ignores_daily_cache(tmp_path):
     async def run():
         game = FakeGame({"market_buy": {"bought": []}, "market_refresh": {"refreshed": False},
-                         "market_lucky": {"bought": True}, "privilege_claim": {"claimed": []}})
+                         "market_lucky": {"bought": True}, "market_week_free": {"claimed": ["每日赠礼"]}, "privilege_claim": {"claimed": []}})
         task = R.RoutineTask(game, "market", tmp_path / "p.json")
         await task.run(context("routine_market"))
         count = len(game.calls)
@@ -306,4 +306,28 @@ def test_tomb_quick_paid_times_are_per_tomb_type(tmp_path):
         await R.RoutineTask(game, "fixed", tmp_path / "q.json").run(legacy)
         payload = next(p for op, p in game.calls if op == "tomb_quick_run")
         assert payload["paid"] == {"sanshi": 1, "artifact": 1}
+    asyncio.run(run())
+
+
+def test_salary_hourly_across_runs_and_shipping_once(tmp_path):
+    async def run():
+        game = FakeGame({"legion_salary": {"pending": True}})
+        path = tmp_path / "daily.json"
+        async def check():
+            task = R.RoutineTask(game, "legion", path)
+            items = task._items
+            task._items = lambda p, c: [(k, fn) for k, fn in items(p, c) if k in ("salary", "shipping")]
+            return await task.run(context("routine_legion"))
+        assert (await check()).next_delay_seconds == 3600
+        game.now += 3599
+        assert (await check()).next_delay_seconds == 1
+        game.now += 1
+        game.responses["legion_salary"] = {"done": True}
+        assert (await check()).status == "success"
+        game.now += 3600
+        assert (await check()).status == "success"
+        assert [op for op, _ in game.calls] == ["legion_salary", "legion_shipping", "legion_salary"]
+        game.now += 86400
+        await check()
+        assert len(game.calls) == 5
     asyncio.run(run())

@@ -124,6 +124,9 @@ class BridgeGame:
     async def set_eye(self, eye: int):
         return await self._request("eye", {"eye": eye})
 
+    async def optimize(self):
+        return await self._request("optimize")
+
     async def select(self, choice: dict):
         return await self._request("select", choice)
 

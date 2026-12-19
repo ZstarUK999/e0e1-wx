@@ -400,6 +400,7 @@ class PluginConfigStore(QObject):
 
     def __init__(self, path: Path | None = None, parent=None):
         super().__init__(parent)
+        self.revision = 0
         self.path = Path(path) if path is not None else default_config_path()
         if self.path.exists():
             with self.path.open(encoding="utf-8-sig") as file:
@@ -407,7 +408,10 @@ class PluginConfigStore(QObject):
         else:
             self._config = validate_config(default_config())
 
-    def snapshot(self) -> dict:
+    def snapshot(self, *sections: str) -> dict:
+        """Copy only requested branches for UI polling. No arguments returns all."""
+        if sections:
+            return copy.deepcopy({key: self._config[key] for key in sections})
         return copy.deepcopy(self._config)
 
     def set_auction(self, kind, *, selected=None, catalog=None):
@@ -435,6 +439,7 @@ class PluginConfigStore(QObject):
             if os.path.exists(temporary):
                 os.unlink(temporary)
         self._config = validated
+        self.revision += 1
         self.changed.emit(self.snapshot())
 
     def set_daily_enabled(self, enabled: bool) -> None:

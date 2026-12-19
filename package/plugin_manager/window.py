@@ -146,7 +146,7 @@ class PluginWindow(QMainWindow):
         self._add_page("bloodmoon", BloodmoonPanel(self.store))
         self._add_page("voice", VoicePanel(self.store))
         self._add_page("season_insight", SeasonInsightPanel(self.store))
-        self._add_page("season_activity", SeasonActivityPanel(self.pages['season_insight']))
+        self._add_page("season_activity", SeasonActivityPanel(self.pages['season_insight'], defer_hidden=True))
         self._add_page("flag_upgrade", FlagUpgradePanel(self.store))
         self._add_page("player", PlayerPanel(self.store))
         self._add_page("treasure", TreasurePanel(self.store))
@@ -310,7 +310,8 @@ class PluginWindow(QMainWindow):
             self.task_panels[task_id] = panel
             if key == "mines":
                 # 左列三尸，右列法器；每类收取重开、盗掠、填土各自独立。
-                grid.addWidget(panel, index // 2, index % 2)
+                # Expanding one card should not resize every control in its neighbour.
+                grid.addWidget(panel, index // 2, index % 2, Qt.AlignmentFlag.AlignTop)
             else:
                 grid.addWidget(panel, index, 0)
             action = QAction("测试执行", self)
@@ -531,7 +532,7 @@ class PluginWindow(QMainWindow):
             debug.message.setText(f"Chrome启动失败：{exc}")
 
     def set_bound_player_id(self, value: str) -> None:
-        """显示用于绑定的主角ID；玩家把这个号报给管理员签发 license。
+        """显示读到的主角ID；玩家把这个号报给管理员加进白名单。
 
         状态栏也放一份，这样在任何页面都看得到，不用切到"玩家信息透视"。
         """

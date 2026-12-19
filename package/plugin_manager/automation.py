@@ -121,6 +121,9 @@ class AutomationScheduler:
             self.run_id = uuid.uuid4().hex
             self.running = True
             self.state.stop_operation = False
+            # 重新启动视为新一轮：清掉上次留下的等待/重试时间，按优先级从头排（黄泉集市最先）。
+            # 当天已完成的小项由 daily-progress 缓存跳过，不会重复执行。
+            self._task_due = {key: 0.0 for key in self._task_due}
             LOG.info('日常自动化已启动')
         else:
             self.running = False

@@ -18,10 +18,11 @@ const hides=new Set(),shows=new Set(),screen=[];
 let pausedGame=true,pausedDirector=true,resumeCount=0;
 const cocos={game:{isPaused:()=>pausedGame,resume(){pausedGame=false;resumeCount++;},pause(){pausedGame=true;}},
  director:{isPaused:()=>pausedDirector,resume(){pausedDirector=false;resumeCount++;},pause(){pausedDirector=true;}}};
-const context=vm.createContext({eval:undefined,Function:undefined,
+const context=vm.createContext({eval:undefined,Function:undefined,setTimeout,clearTimeout,
   tt:{env:{USER_DATA_PATH:'ttfile://user'},
  onHide(fn){hides.add(fn);},onShow(fn){shows.add(fn);},offHide(fn){hides.delete(fn);},offShow(fn){shows.delete(fn);},
  setKeepScreenOn(args){screen.push(args.keepScreenOn);if(args.success)args.success();},getFileSystemManager(){return{
+    readFile({filePath,success,fail}){queueMicrotask(()=>files.has(filePath)?success({data:files.get(filePath)}):fail());},
     readFileSync(p){if(!files.has(p))throw Error('missing');return files.get(p);},unlinkSync(p){files.delete(p);},writeFileSync(p,v){if(p===base+'response.json' && Buffer.byteLength(v)>responseLimit)throw Error('user dir saved file size limit exceeded');files.set(p,v);}
   };}},UIManager:{ins:{findOpen(){return true;}}},ROLE:{},System:{async import(){return cocos;}},CommonUICfgId:{MainUI:1},
   setInterval(fn,ms){const id=++next;timers.set(id,{fn,ms});return id;},clearInterval(id){timers.delete(id);}
@@ -47,10 +48,10 @@ function command(id,action,args={},extra={}){files.set(base+'command.json',JSON.
   assert.equal(response().value.enabled,true);
   command('season-events','season-call',{name:'automationEvents'});await tick();
   assert.deepEqual(JSON.parse(JSON.stringify(response().value.events)),[]);
-  for(const name of ['voiceSnapshot','voiceRoster','playerPower']){
+  for(const name of ['voiceSnapshot','voiceRoster']){
     context.e0e1Season[name]=()=>({ok:true,method:name});
     command('voice-'+name,'season-call',{name});await tick();
-    assert.equal(response().value.method,name,'read-only voice/power commands must cross the static bridge');
+    assert.equal(response().value.method,name,'read-only voice commands must cross the static bridge');
   }
   command('one','call',{id:'resident',op:'count'});await tick();
   assert.equal(response().value.value,42);assert.equal(context.executed,1);

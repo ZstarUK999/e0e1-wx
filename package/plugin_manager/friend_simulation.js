@@ -755,10 +755,23 @@ function createFriendSimulation(g) {
       overrides.clear();
     }
     const mount = battle.mountBattles;
+    const battleManager = manager || (await load('battle-manager')).BattleManager.ins;
     battle.mountBattles = function(...params) {
-      const result = mount.apply(this, params);
-      [this.selfBattleWorld, this.otherBattleWorld].forEach(useManualBans);
-      return result;
+      // World creation is synchronous. Tag only this pair, including the reversed world.
+      const marker = {id:run.id, skip:!!manager};
+      const previous = battleManager.__e0e1Duel;
+      battleManager.__e0e1Duel = marker;
+      try {
+        const result = mount.apply(this, params);
+        [this.selfBattleWorld, this.otherBattleWorld].forEach((world,index)=>{
+          if (world) world.__e0e1Duel = marker;
+          useManualBans(world,index);
+        });
+        return result;
+      } finally {
+        if (previous === undefined) delete battleManager.__e0e1Duel;
+        else battleManager.__e0e1Duel = previous;
+      }
     };
     const trigger = battle.tryTriggerPvpBattleStart;
     battle.tryTriggerPvpBattleStart = function() {

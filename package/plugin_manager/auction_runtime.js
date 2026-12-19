@@ -1,7 +1,7 @@
 // Auction deadlines use the game server clock; request spacing uses the local clock.
 async function createAuctionAssistant(g,kind='war') {
   if(!['war','theater'].includes(kind))throw Error('未知拍卖类型');
-  const theater=kind==='theater',lead=theater?0:500;
+  const theater=kind==='theater',lead=100;
   const load=n=>g.System.import('chunks:///_virtual/'+n);
   const [base,mods,defs,configs,dates,services,ui,cfg,data]=await Promise.all(['base-module.ts','module-manager.ts','define-index.ts','configs.ts','date-util.ts','service-manager.ts','ui-manager.ts','ui-common-cfg.ts','server-data.ts'].map(load));
   const legion=()=>mods.GET_MODULE(base.ModuleLocalType.LEGION);
@@ -11,6 +11,7 @@ async function createAuctionAssistant(g,kind='war') {
   const isOpen=p=>p?.node && p.node.isValid!==false && p.node.activeInHierarchy!==false;
   const visible=()=>{const p=page();return !!(isOpen(p) && (theater?p._curSelect===1:p._curSelect==null || p._curSelect===0));};
   let jobs=new Map(),timer=null,lease=0,generation=0,event=null,lastList=-Infinity,fixed=null,refreshSeq=0,acceptedSeq=0;
+  let waiting=false,opening=false;
   const starts=new Map(),audit=[];
   const traceId=Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,8);let auditSeq=0;
   function record(kind,fields={}){
@@ -68,12 +69,13 @@ async function createAuctionAssistant(g,kind='war') {
     }
     return rows(list,false);
   }
-  async function prepare(){
+  async function prepare(expectedGeneration=generation){
     if(!legion()?.hasLegion)throw Error('加入阴司后才能打开拍卖行');
     if(!isOpen(page())){
       const opened=await ui.OPEN_UI(cfg.CommonUICfgId.LegionAuctionUI);
       await opened?.waitAfterOpen;
     }
+    if(expectedGeneration!==generation)return status();
     const p=page();
     if(!isOpen(p))throw Error('拍卖界面尚未打开');
     if(!visible())p.setCurSelect(theater?1:0,true);
@@ -84,20 +86,25 @@ async function createAuctionAssistant(g,kind='war') {
   }
   function stop(reason='已停止'){
     record('stop',{reason,heartbeatExpired:Date.now()>lease,visible:visible(),jobs:[...jobs.values()].map(j=>({key:j.key,id:j.id,sent:j.sent,status:j.status}))});
-    generation++;if(timer!==null)g.clearInterval(timer);timer=null;
+    waiting=false;opening=false;generation++;if(timer!==null)g.clearInterval(timer);timer=null;
     for(const j of jobs.values())if(!j.done){j.done=true;j.status=reason;}
   }
-  function valid(){return Date.now()<=lease && visible() && Number(data.ROLE.id)===event.role && Number(data.ROLE.legion.legionId)===event.legion;}
+  function connected(){return Date.now()<=lease && Number(data.ROLE.id)===event.role && Number(data.ROLE.legion.legionId)===event.legion;}
+  function valid(){return connected() && visible();}
   function finish(){if([...jobs.values()].every(j=>j.done)){if(timer!==null){record('complete',{jobs:[...jobs.values()].map(j=>({key:j.key,id:j.id,sent:j.sent,status:j.status}))});g.clearInterval(timer);}timer=null;}}
   function status(){
     const now=clock(),openTime=nextOpen(now),current=rows();
-    return {visible:visible(),now,nextOpen:openTime,catalog:catalog(current,openTime),rows:visible()?(fixed || current):[],jobs:[...jobs.values()].map(j=>({key:j.key,status:j.status,attempts:j.attempts,done:j.done,id:j.id || null,sent:j.sent || 0,lastError:j.lastError || null})),audit:audit.slice(),running:timer!==null};
+    return {visible:visible(),now,nextOpen:openTime,catalog:catalog(current,openTime),rows:visible()?(fixed || current):[],jobs:[...jobs.values()].map(j=>({key:j.key,status:j.status,attempts:j.attempts,done:j.done,id:j.id || null,sent:j.sent || 0,lastError:j.lastError || null})),audit:audit.slice(),waiting,running:timer!==null && !waiting};
   }
   function bindReal(real){
     fixed=real;
     for(const j of jobs.values()){
       const a=real.find(a=>a.key===j.key && a.cfgId===j.cfgId);
       if(!a){j.done=true;j.status='真实列表无此拍品';record('unmatched',{key:j.key,cfgId:j.cfgId});continue;}
+      if(j.expected && (!Number.isSafeInteger(a.id) || a.id<=0 || a.name!==j.expected.name ||
+          Number(a.price)!==j.expected.price || !(a.end>clock()))){
+        j.done=true;j.status='拍品、价格或有效期不符，已跳过';continue;
+      }
       if(a.result>0){j.done=true;j.status=Number(a.ownerId)===Number(data.ROLE.id)?'已成交给我':'竞拍已结束';record('skip',{key:j.key,id:a.id,result:a.result,reason:j.status});continue;}
       if(a.limited){j.done=true;j.status='已达限购';record('skip',{key:j.key,id:a.id,reason:j.status});continue;}
       // activeTime is not the locally computed preview countdown. Preserve the
@@ -123,7 +130,7 @@ async function createAuctionAssistant(g,kind='war') {
     }catch(e){record('list-exception',{request:seq,elapsedMs:Date.now()-sentAt,error:String(e.message||e)});if(gen===generation)for(const j of jobs.values())if(!j.done && !j.id)j.status='列表查询失败，继续等待';}
   }
   function send(j,gen){
-    j.attempts++;j.pending++;j.next=Date.now()+50;j.status='请求中（'+j.attempts+'/3）';
+    j.attempts++;j.pending++;j.next=Date.now()+100;j.status='请求中（'+j.attempts+'/2）';
     const attempt=j.attempts,sentAt=Date.now();
     Promise.resolve().then(()=>{
       if(gen!==generation || j.done || !valid())return null;
@@ -140,7 +147,7 @@ async function createAuctionAssistant(g,kind='war') {
         const message=String(r.err.error || r.err.message || r.err);
         j.lastError=message;
         if(/竞拍已结束|拍卖已结束/.test(message)){j.done=true;j.status='竞拍已结束，停止';}
-        else if(j.attempts>=3 && !j.pending){j.done=true;j.status='已请求3次：'+message;}
+        else if(j.attempts>=2 && !j.pending){j.done=true;j.status='已请求2次：'+message;}
         else j.status='返回：'+message;
       }
       finish();
@@ -148,26 +155,105 @@ async function createAuctionAssistant(g,kind='war') {
       record('buy-exception',{attempt,elapsedMs:Date.now()-sentAt,key:j.key,id:j.id,error:String(e.message||e)});
       if(gen!==generation || j.done)return;
       j.pending--;j.lastError=String(e.message||e);
-      if(j.attempts>=3 && !j.pending){j.done=true;j.status='3次请求结束：'+j.lastError;finish();}
+      if(j.attempts>=2 && !j.pending){j.done=true;j.status='2次请求结束：'+j.lastError;finish();}
     });
+  }
+  // 目录预订只在本次连接、当前角色和阴司内有效。等游戏公布时间后再进场。
+  async function enterSale(gen,start){
+    opening=true;
+    try{
+      if(!visible())await prepare(gen);
+      if(gen!==generation || !waiting)return;
+      if(!valid())return stop('进场期间连接或角色已变化');
+      if(clock()>=start+60000)return stop('已错过本场开拍');
+      const preview=rows().filter(a=>a.preview && a.start===start);
+      for(const j of jobs.values()){
+        j.start=start;
+        j.status=preview.some(a=>a.key===j.key)?'已匹配预览，等待真实ID':'等待本场真实列表';
+      }
+      waiting=false;opening=false;
+      record('entered',{start});
+      g.clearInterval(timer);
+      timer=g.setInterval(safeTick,10);
+      safeTick();
+    }catch(e){
+      if(gen!==generation)return;
+      opening=false;
+      if(++event.failures<3 && clock()+1000<start){
+        event.retryAt=clock()+1000;
+        for(const j of jobs.values())j.status='进场未成功，等待重试';
+        return;
+      }
+      stop('自动进入拍卖行失败：'+String(e.message||e));
+    }
+  }
+  function safeTick(){
+    try{tick();}catch(e){record('timer-exception',{error:String(e.stack||e)});stop('定时器异常，已停止');}
   }
   function tick(){
     if(timer===null)return;
+    if(waiting){
+      if(!connected())return stop('连接中断或角色已切换');
+      if(opening)return;
+      const now=clock();
+      if(now<event.retryAt)return;
+      if(!event.start){
+        const scheduled=nextOpen(now), l=legion();
+        if(scheduled>now)event.start=scheduled;
+        else if(l?._isRealAuctionData===false){
+          const preview=(l.warAuctionList || l.auctionList || []).find(a=>Number(a.finalTime)>now);
+          if(preview)event.start=Number(preview.finalTime);
+        }
+      }
+      if(event.start)void enterSale(generation,event.start);
+      return;
+    }
     if(!valid()){stop('界面关闭或连接中断，已停止');return;}
     const now=clock(),gen=generation;
     if(!fixed){
+      if(event.reserved && now>event.start+60000)return stop('本场未取得真实拍品，已停止');
       const due=[...jobs.values()].some(j=>!j.done && now>=j.start-lead);
-      if(due && now-lastList>=100){lastList=now;void refresh(gen);}
-      return;
+      if(!due)return;
+      const real=legion()?._isRealAuctionData===true ? rows().filter(a=>!a.preview && a.id>0) : [];
+      if(real.length)bindReal(real);
+      else {
+        // 只在未收到真实拍品时补查，最多每秒两次，上一轮未返回时不叠发。
+        if(now-lastList>=500 && !event.refreshing){
+          lastList=now;
+          const sale=event;
+          sale.refreshing=true;
+          void refresh(gen).finally(()=>{sale.refreshing=false;});
+        }
+        return;
+      }
     }
-    for(const j of jobs.values())if(!j.done && j.id && now>=j.start-lead && j.attempts<3 && Date.now()>=j.next)send(j,gen);
+    for(const j of jobs.values())if(!j.done && j.id && now>=j.start-lead && j.attempts<2 && Date.now()>=j.next)send(j,gen);
     finish();
   }
   return {
-    revision:5,
-    prepare,
-    status(){lease=Date.now()+5000;if(!visible()){if(timer!==null)stop('已离开拍卖行');fixed=null;starts.clear();}return status();},
+    revision:7,
+    prepare:()=>prepare(),
+    status(){if(timer!==null && !connected())stop('连接中断或角色已切换');
+      lease=Date.now()+5000;if(!waiting && !visible()){if(timer!==null)stop('已离开拍卖行');fixed=null;starts.clear();}return status();},
     arm(keys){
+      if(!theater && keys.length && typeof keys[0]==='object'){
+        if(timer!==null)throw Error('已有拍卖任务，请先停止');
+        const role=Number(data.ROLE.id),legionId=Number(data.ROLE.legion.legionId);
+        if(!(role>0 && legionId>0))throw Error('请先连接角色并加入阴司');
+        const pending=new Map();
+        for(const {key,name,price} of keys){
+          if(!/^[1-9]\d*:\d+$/.test(key) || !name || !Number.isSafeInteger(Number(price)) || Number(price)<=0)
+            throw Error('目录拍品或价格无效，请重新读取');
+          pending.set(key,{key,cfgId:Number(key.split(':')[0]),expected:{name,price:Number(price)},
+            next:0,attempts:0,sent:0,pending:0,done:false,status:'已预约，等待上架'});
+        }
+        generation++;fixed=null;jobs=pending;event={role,legion:legionId,reserved:true,failures:0,retryAt:0,start:0};
+        lease=Date.now()+5000;lastList=-Infinity;acceptedSeq=0;waiting=true;
+        record('reserve',{keys:[...jobs.keys()]});
+        timer=g.setInterval(safeTick,100);
+        safeTick();
+        return status();
+      }
       if(!visible())throw Error(theater?'请先在游戏中进入阴司→拍卖行→酆都战场':'请先在游戏中进入阴司→拍卖行');
       if(timer!==null)throw Error('已有拍卖任务，请先停止');
       const current=rows(),now=clock(),selected=[...new Set(keys)];
@@ -176,13 +262,13 @@ async function createAuctionAssistant(g,kind='war') {
       for(const key of selected){
         const a=current.find(a=>a.key===key);
         if(!a || !Number.isFinite(a.start) || a.start<=0 || (!theater && now>=a.start) || (theater && (!(a.id>0) || !(a.end>now))) || a.result>0 || a.limited)throw Error('所选拍品不可购买或倒计时无效，请刷新选择');
-        pending.push({key,cfgId:a.cfgId,start:a.start,end:a.end,next:0,attempts:0,sent:0,pending:0,done:false,status:theater?'等待服务器开拍时间':'等待开拍前500ms'});
+        pending.push({key,cfgId:a.cfgId,start:a.start,end:a.end,next:0,attempts:0,sent:0,pending:0,done:false,status:'等待开拍前100ms'});
       }
       record('arm',{keys:selected,items:pending.map(j=>({key:j.key,cfgId:j.cfgId,openTime:j.start,triggerTime:j.start-lead}))});
       generation++;fixed=null;jobs=new Map(pending.map(j=>[j.key,j]));event={role:Number(data.ROLE.id),legion:Number(data.ROLE.legion.legionId)};
       lease=Date.now()+5000;lastList=-Infinity;acceptedSeq=0;
       if(theater || legion()._isRealAuctionData===true)bindReal(current);
-      timer=g.setInterval(()=>{try{tick();}catch(e){record('timer-exception',{error:String(e.stack||e)});stop('定时器异常，已停止');}},10);return status();
+      timer=g.setInterval(safeTick,10);return status();
     },
     stop(){stop('手动停止');return status();},destroy(){stop('助手已卸载');},tick
   };
@@ -191,7 +277,7 @@ async function createAuctionAssistant(g,kind='war') {
 async function auctionCommand(g,op,keys=[],kind='war'){
   if(!['war','theater'].includes(kind) || !['status','prepare','arm','stop'].includes(op))throw Error('未知拍卖操作');
   const key=kind==='theater'?'__e0e1FengduAuctionAssistant':'__e0e1AuctionAssistant';
-  if(g[key] && g[key].revision!==5){g[key].destroy();g[key]=null;}
+  if(g[key] && g[key].revision!==7){g[key].destroy();g[key]=null;}
   if(!g[key])g[key]=await createAuctionAssistant(g,kind);
   return g[key][op](keys);
 }

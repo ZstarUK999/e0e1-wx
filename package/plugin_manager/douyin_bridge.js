@@ -11,6 +11,25 @@
   let lastSequence = 0;
   let busy = false, stopped = false, lastError = '';
   let lastAutomationAt = 0;
+  let readingCommand=false,disposed=false;
+  function readCommand(){
+    if(typeof fs.readFile!=='function' || typeof setTimeout!=='function')return read('command');
+    return new Promise(resolve=>{
+      let done=false;
+      const finish=value=>{
+        if(done)return;
+        done=true;clearTimeout(timeout);resolve(value);
+      };
+      const timeout=setTimeout(()=>finish(null),1000);
+      try{
+        fs.readFile({filePath:prefix+'command.json',encoding:'utf8',
+          success(result){
+            if(done)return;
+            try{finish(JSON.parse(result.data));}catch(_){finish(null);}
+          },fail(){finish(null);}});
+      }catch(_){finish(read('command'));}
+    });
+  }
   function read(name) {
     try { return JSON.parse(fs.readFileSync(prefix + name + '.json', 'utf8')); }
     catch (_) { return null; }
@@ -364,8 +383,13 @@
         if(typeof staticScripts.auctionCall!=='function')throw Error('发行版不开放拍卖助手');
         return staticScripts.auctionCall(args.op,args.keys || [],args.kind || 'war');
       }
+      case 'season-capture': {
+        const status = await staticScripts.seasonInsight('passive', {});
+        try { return {status, roster:await staticScripts.seasonInsight('live_roster', {})}; }
+        catch (error) { return {status, error:String(error)}; }
+      }
       case 'season-insight': {
-        if(!['history','ranks','reports','replay','replay_status','statistics','legion_roster','guard_count','passive'].includes(args.op))throw Error('未知血月数据操作');
+        if(!['open_view','history','ranks','reports','replay','replay_status','statistics','legion_roster','guard_count','passive'].includes(args.op))throw Error('未知血月数据操作');
         return staticScripts.seasonInsight(args.op,args.args || {});
       }
       case 'friend-simulation':
@@ -374,7 +398,7 @@
       case 'legion-read': return staticScripts.legionRead(args.id);
       case 'legion-boss-read': return staticScripts.legionBossRead();
       case 'flag-upgrade-read': return staticScripts.flagUpgradeRead();
-      case 'legion-scan': return staticScripts.legionScan(args.op,args.value);
+      case 'legion-scan': throw Error('已停用阴司扫描');
       case 'damage-status': return typeof g.damageCurveStatus === 'function' ? g.damageCurveStatus() : null;
       case 'damage-snapshot': return typeof g.damageCurveJson === 'function' ? g.damageCurveJson(args.cursor) : null;
       case 'damage-debug': return typeof g.damageCurveDebug === 'function' ? g.damageCurveDebug() : null;
@@ -395,7 +419,7 @@
         return recorder ? await recorder[args.op](args.payload || {}) : {ok:false,status:'unavailable',message:'录制脚本尚未注入'};
       }
       case 'season-call': {
-        const allowed = ['reset','diagnose','stop','marks','flags','playerPower','voiceSnapshot','voiceRoster','march','speedUp','candidates','attack','automationConfigure','automationEvents'];
+        const allowed = ['reset','diagnose','stop','marks','flags','voiceSnapshot','voiceRoster','march','speedUp','candidates','attack','automationConfigure','automationEvents'];
         if (!allowed.includes(args.name)) throw new Error('不支持的血月命令');
         const api = g.e0e1Season;
         return api && typeof api[args.name] === 'function' ? api[args.name](args.payload || {})
@@ -416,8 +440,11 @@
       lastError = errorText(e);
       try { write('response',{token,runtime,id,ok:false,error:'回执传输失败（用户目录空间不足或文件写入异常），操作不会重发: '+lastError}); } catch(_) {}
     }
-    if (busy || transfer) return;
-    const command = read('command');
+    if (busy || transfer || readingCommand || disposed) return;
+    readingCommand=true;
+    let command;
+    try{command=await readCommand();}finally{readingCommand=false;}
+    if(disposed || busy || transfer)return;
     if (!command || command.token !== token || command.runtime !== runtime
         || typeof command.id !== 'string' || !Number.isSafeInteger(command.sequence)
         || command.sequence <= lastSequence) {
@@ -449,7 +476,7 @@
     try {if(typeof g.tt.offHide==='function')g.tt.offHide(onHide);if(typeof g.tt.offShow==='function')g.tt.offShow(onShow);
       if(screenWrapper && g.tt.setKeepScreenOn===screenWrapper)g.tt.setKeepScreenOn=screenOriginal;} catch (_) {}
     g.__e0e1PluginRuntime?.features?.friend_simulation?.stop();
-    clearInterval(tick);clearInterval(transferPump);clearInterval(pulse);clearInterval(replay); }};
+    disposed=true;clearInterval(tick);clearInterval(transferPump);clearInterval(pulse);clearInterval(replay); }};
   const pulse = setInterval(heartbeat, 500);
   const tick = setInterval(function () {
     if (!busy) poll().catch(e => {lastError = errorText(e); heartbeat();});

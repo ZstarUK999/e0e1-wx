@@ -53,6 +53,9 @@ def test_own_legion_history_aggregation_drilldown_and_saved_ratings(app, tmp_pat
 
         async def fetch(op, args):
             nonlocal first_combo
+            if op == 'open_view':
+                assert args=={'view':'activity'}
+                return {'opened':True}
             calls.append((op, args))
             if op == 'history':
                 return dict(account=account, legionId=42, rows=wars)
@@ -275,4 +278,40 @@ def test_passive_reports_skip_unopened_and_keep_real_failures(app, tmp_path, cap
         assert '2 人次的战报尚未收齐' in panel.message.text()
         assert '1 项读取失败' in panel.message.text()
         assert '战报数据损坏' in caplog.text and '还没打开过' not in caplog.text
+    asyncio.run(run())
+
+
+def test_activity_missing_passive_settlement_is_not_a_failure(app, tmp_path, caplog):
+    async def run():
+        insight = SeasonInsightPanel(PluginConfigStore(tmp_path / 'plugins.json'))
+        panel = SeasonActivityPanel(insight)
+        account = '100001:42'
+        wars = [dict(warId=w, name='段位赛', bTimeId=i, seasonId=2, legionId=42)
+                for i, w in enumerate(('cached', 'missing', 'broken'), 1)]
+        insight.cache['微信:' + account] = dict(wars={}, ranks={}, reports={},
+            activity_wars={'cached': dict(name='段位赛', rows=[dict(id='100001', score=80)])})
+
+        async def fetch(op, args):
+            if op == 'history':
+                return dict(account=account, legionId=42, rows=wars)
+            if op == 'legion_roster':
+                return dict(account=account, legionId=42, memberIds=[])
+            if op == 'statistics':
+                if args['warId'] == 'broken':
+                    raise RuntimeError('血月战绩返回结构异常')
+                raise RuntimeError('Uncaught (in promise) Error: 游戏里还没打开过该场血月的本阴司战绩，请先在游戏里打开后再读取（插件不再主动请求）')
+            return dict(rows=[], total=0)
+
+        feature = SeasonInsightFeature(SimpleNamespace(season_insight=fetch, platform_name='微信'),
+                                       SimpleNamespace(installed='one', closing=False), insight, None, activity=panel)
+        panel.set_ready(True)
+        panel.refresh.click()
+        await feature.job
+        assert '2 场未收到最新结算' in panel.message.text()
+        assert 'cached）：沿用缓存' in panel.message.toolTip()
+        assert 'missing）：暂未收录' in panel.message.toolTip()
+        assert '血月战绩返回结构异常' in caplog.text
+        assert '游戏里还没打开过' not in caplog.text
+        results = insight.cache['微信:' + account]['activity_wars']
+        assert set(results) == {'cached'} and results['cached']['rows'][0]['score'] == 80
     asyncio.run(run())

@@ -38,6 +38,11 @@
       </form>
       <p class="hint">添加玩家后勾选账号，点击下载分包。多个账号共用同一份包，仅名单内玩家可以使用；已停用账号不能选入新包。</p>
       <button id="download-selected" disabled>下载分包（已选0人）</button>
+      <button id="clear-players">清空跨页选择</button>
+      <button id="players-prev" disabled>上一页</button>
+      <span id="players-page" aria-live="polite"></span>
+      <button id="players-next" disabled>下一页</button>
+      <span class="hint">表头勾选仅作用于当前页，最多打包 500 人。</span>
       <table class="grid">
         <thead><tr><th><input type="checkbox" id="select-all-players" aria-label="全选启用的玩家"></th><th>玩家ID</th><th>角色名</th><th>备注</th><th>最近公会</th><th>说明</th><th>状态</th><th>操作</th></tr></thead>
         <tbody id="players-body"></tbody>

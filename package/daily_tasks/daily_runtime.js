@@ -129,21 +129,12 @@ function createDailyRuntime(g,h) {
     await closeScreen(cfg.ChatUI);
     return {confirmed:true};
   }
-  const REFRESH_MIN=5, REFRESH_MAX=10;
+
   function rowsOf(list,mode) {
     return list.map(t=>({id:t.id,site_num:Number(t.siteNum)||0,can_fill:mode==='fill',
       name:t.name||'',server:t.sName||'',legion:t.legionName||'',fight_power:t.fightPower||0}));
   }
-  function bestOf(list) {
-    return list.reduce((best,item)=>!best||item.site_num>best.site_num?item:best,null);
-  }
-  function report(kind,mode,count,discovered,best,fresh,total) {
-    if (!h.log) return;
-    h.log(`${kind==='sanshi'?'三尸':'法器'}墓${mode==='fill'?'填土':'盗掠'}刷新第${count}次：`+
-      `本次${total}名，新增${fresh}名，累计新增${discovered.size}名，见过的最好目标 `+
-      (best?`${best.server}·${best.name}(${best.id}) ${best.site_num}棺`:'无'));
-  }
-  // 刷新结果要等列表渲染稳定再点下一次，否则会连着发刷新、漏掉中间出现的好目标。
+  // 等游戏完成列表渲染再读取。
   async function settleList(screen) {
     let previous=null;
     const end=Date.now()+3000;
@@ -190,41 +181,12 @@ function createDailyRuntime(g,h) {
         ()=>screen._curSelect===tab && screen._dataList!==before);
       await settleList(screen);
     }
-    // 刷新会整批换掉列表：只有当前列表里的目标才点得进去，所以刷到达标目标就立刻停。
-    const discovered=new Set(), everSeen=new Set();
-    let count=0, list=screen._dataList||[];
-    const current=()=>rowsOf(list,mode);
+    // 仅使用进入列表或切换页签时由游戏加载的候选，不循环点击刷新。
+    const list=screen._dataList||[], targets=rowsOf(list,mode);
     const excluded=new Set(excludeIds||[]);
-    const reached=()=>current().some(item=>!excluded.has(item.id) && (!preferredId || item.id===preferredId) && minimum>0 && item.site_num>=minimum);
-    const note=(label)=>{ if (h.log) h.log(label); };
-    if (reached()) note(`${kind==='sanshi'?'三尸':'法器'}墓当前列表已有≥${minimum}棺的目标，无需刷新`);
-    // 多轮刷新只用于盗掠扫描；填土仍只取一次列表，避免超出任务超时。
-    if (refresh && mode==='raid') {
-      while (count<REFRESH_MAX && !reached()) {
-        const before=screen._dataList;
-        await h.observe([mineService(kind).getNeighbors],()=>h.click(screen.view.btn_refresh),
-          ()=>screen._dataList!==before,20000);
-        count++;
-        await settleList(screen);
-        list=screen._dataList||[];
-        const fresh=list.filter(item=>!everSeen.has(item.id));
-        list.forEach(item=>everSeen.add(item.id));
-        fresh.forEach(item=>discovered.add(item.id));
-        report(kind,mode,count,discovered,bestOf(current()),fresh.length,list.length);
-        if (reached()) note(`第${count}次刷新后出现≥${minimum}棺的目标，停止刷新`);
-        // 至少刷新五次；之后只要还能刷出新玩家就继续，刷不出新人即结束本轮。
-        else if (count>=REFRESH_MIN && fresh.length===0) break;
-      }
-    } else if (refresh) {
-      const before=screen._dataList;
-      await h.observe([mineService(kind).getNeighbors],()=>h.click(screen.view.btn_refresh),
-        ()=>screen._dataList!==before,20000);
-      count=1;
-      await settleList(screen);
-      list=screen._dataList||[];
-      report(kind,mode,count,new Set(list.map(item=>item.id)),bestOf(current()),list.length,list.length);
-    }
-    return {targets:current(),refresh_count:count,new_players:discovered.size,reached_minimum:reached()};
+    const reached=targets.some(item=>!excluded.has(item.id) && (!preferredId || item.id===preferredId) &&
+      minimum>0 && item.site_num>=minimum);
+    return {targets,refresh_count:0,new_players:new Set(list.map(item=>item.id)).size,reached_minimum:reached};
   }
   function otherPage(root,kind) {
     return root && root.view && (kind==='sanshi'?root.view.mine_other_sanshi:root.view.mine_other_magic_artifact);

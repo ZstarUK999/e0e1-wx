@@ -15,9 +15,8 @@ def test_history_and_selector(tmp_path):
     assert panel.table.item(0,0).text()=='98'
     assert LegionHistory(tmp_path/'legion_history.json').rows['123']['name']=='测试阴司'
     selected=[];panel.requested.connect(selected.append)
-    panel._request();assert selected==['123']
-    panel.selector.setEditText('456');panel._request();assert selected[-1]=='456'
-    panel.selector.setEditText('-1');panel._request();assert len(selected)==2
+    assert not panel.selector.isEditable()
+    panel._request();assert selected==['own']
     again=LegionPanel(SimpleNamespace(path=tmp_path/'plugins.json'))
     assert again.selected=='123' and again.table.rowCount()==2
     panel.close();again.close()

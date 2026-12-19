@@ -27,3 +27,40 @@ buttons[2].getComponentsInChildren=()=>[];buttons[2].addChild=n=>{buttons[2].cap
 const before=world.battleTime.timeScale;sync();assert.ok(buttons[2].caption);assert.equal(world.battleTime.timeScale,before);
 config.auto_speed=false;sync();assert.equal(buttons[2].caption.destroyed,true);
 console.log('PASS registry discovery, sprite-only caption and caption cleanup');
+
+let wall=0,scans=0,refreshes=0;
+context.Date={now:()=>wall};
+const ui=context.g.UIManager.ins;
+ui.root.getComponentsInChildren=()=>{scans++;return [view];};
+view.refreshSpeedNode=()=>{refreshes++;};
+config.auto_speed=true;
+for(let i=0;i<40;i++){sync();wall+=250;}
+assert.deepEqual([scans,refreshes],[0,1]);
+view.refreshSpeedNode();
+assert.equal(refreshes,2);
+context.sync([]);
+assert.equal(speedViews.size,0);
+ui.viewParams={};
+sync();wall+=250;sync();
+assert.equal(scans,0);
+wall+=250;sync();
+assert.equal(scans,1);
+assert.equal(speedViews.size,1);
+for(let i=0;i<40;i++){wall+=250;sync();}
+assert.equal(scans,1);
+const oldNode=view.view.node_gameScale;
+view.view.node_gameScale={active:false,children:buttons};
+sync();
+assert.equal(oldNode.active,false);
+assert.equal(view.view.node_gameScale.active,true);
+context.sync([]);
+assert.equal(view.setSpeed,original);
+ui.root.getComponentsInChildren=()=>{scans++;return [];};
+scans=0;
+for(let i=0;i<40;i++){wall+=250;sync();}
+assert.equal(scans,5);
+ui.viewParams={battle:{ui:view}};
+sync();
+assert.equal(speedViews.size,1);
+context.sync([]);
+console.log('PASS no repeated scans or refreshes, delayed fallback and battle cleanup');

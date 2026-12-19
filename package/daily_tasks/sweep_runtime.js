@@ -65,12 +65,12 @@ function createEnergyRuntime(g, timing) {
     return ['Debug','MoveDebug','TipsUI','PowerUp','FightPowerUp','TreasureActionSideTipUI'].some(key=>cfg[key] && view.cfg === cfg[key]);
   }
   function normalPages() {
-    return ['AttrUp','GameMethod','Hangup','DesireUI','MagicArtifactUI','PetUI','Draw','Setting','MineUI','MineOtherUI','MineOtherMagicArtifactUI','MineListUI','ArenaUI','CrossArenaEntryUI','ChatUI','ChatRecruitUI','MainMoreUI']
+    return ['AttrUp','GameMethod','Hangup','DesireUI','MagicArtifactUI','PetUI','Draw','Setting','MineUI','MineOtherUI','MineOtherMagicArtifactUI','MineListUI','ArenaUI','CommonRankUI','CrossArenaEntryUI','ChatUI','ChatRecruitUI','MainMoreUI']
       .map(key=>cfg[key]).filter(Boolean);
   }
   // 扩展节点会打开的功能页：和 normalPages 一样能正常关闭，任何任务回大厅时都顺手关掉，不判为阻挡。
   const ROUTINE_PAGES=['Shop','PrivilegeListUI','DungeonStageUI','DungeonComfireUI','SkipAtkUI','DungeonUpUI','ChallengeStageUI',
-    'LegionUI','LegionMainUI','LegionCanteenUI','LegionBattleUI','LegionBattleEditUI','LegionConditionTipUI'];
+    'LegionUI','LegionMainUI','LegionPaidUI','LegionShippingUI','LegionCanteenUI','LegionBattleUI','LegionBattleEditUI','LegionConditionTipUI'];
   // 确认类弹窗与巅峰斗法页只在扩展节点操作期间当普通页；其他任务遇到仍按阻挡处理（不打断巅峰会话）。
   const ROUTINE_DIALOGS=['CommonConfirmTwiceUI','CommonConfirm','PrivilegeRenewConfirm','CrossArenaUI','CrossArenaChallengeUI'];
   let extraPagesActive=false;
@@ -714,55 +714,45 @@ function createEnergyRuntime(g, timing) {
     const goldKey=Number(data.BattleAttributeKey.GOLD_UP);
     const scores=new Map(), names=new Map();
     const rows=typeof module.getTemperPlans==='function' ? module.getTemperPlans() : null;
-    if (!rows) return {scores,names,available:false};
-    rows.forEach(plan=>{
+    const display=new Map();
+    if (rows) rows.forEach(plan=>display.set(Number(plan.planId),plan));
+    g.ROLE.magic.plan.forEach((saved,id)=>{
+      const plan=display.get(Number(id));
+      // 界面只加载了部分方案时，从角色已保存的词条补齐，每套只算一次。
+      const entries=plan && plan.entries && (plan.entries.length || plan.entries.size)
+        ? plan.entries : saved && saved.entry;
+      if (!entries || typeof entries.forEach!=='function') return;
       let sum=0;
-      (plan.entries||[]).forEach(entry=>{
-        const row=data.MagicArtifactEntryCfg && data.MagicArtifactEntryCfg.getById(entry.entryId);
+      entries.forEach(entry=>{
+        if (!entry) return;
+        const row=rowOf('MagicArtifactEntryCfg',entry.entryId ?? entry.cfgId);
         if (row && Number(row.attrType)===goldKey) sum+=Number(entry.value)||0;
       });
-      scores.set(plan.planId,sum);
-      names.set(plan.planId,plan.customName || '');
+      scores.set(id,sum);
+      names.set(id,plan?.customName || saved?.name || '');
     });
     return {scores,names,available:scores.size>0};
   }
-  // 属性由服务器下发，切换后要等读数连续一段时间不变才算这次方案的真实值。
-  // 一直没稳定返回null：宁可不切，也不能把上一次的读数当成这次的结果。
-  async function stableGold(limit) {
-    const end=Date.now()+(limit || 4000);
-    let previous=Number(gold()), since=Date.now();
-    while (Date.now()<=end) {
-      await new Promise(resolve=>setTimeout(resolve,Math.min(stepDelay(),150)));
-      const value=Number(gold());
-      if (value!==previous) { previous=value; since=Date.now(); }
-      else if (Date.now()-since>=400) return value;
-    }
-    return null;
-  }
-  // 只有“贪财+X%”才是贪财加成；“每拥有8%贪财，获得2.25%增伤”是把已有贪财转成增伤，不算加成。
+  // 只认独立的“贪财+X%”描述，转换效果和面板属性不参与三尸选套。
   function goldBonus(desc) {
-    if (!desc) return 0;
-    const text=String(desc).replace(/\s+/g,'');
-    const re=/贪财[+＋]?([0-9]+(?:\.[0-9]+)?)%/g;
-    let match, total=0, found=false;
-    while ((match=re.exec(text))!==null) { total+=parseFloat(match[1]); found=true; }
-    return found ? Math.round(total*100)/100 : 0;
+    const text=String(desc || '').replace(/<[^>]+>|\s+/g,'');
+    const match=/^贪财[+＋](\d+(?:\.\d+)?)[%％]$/.exec(text);
+    return match ? Number(match[1]) : 0;
   }
-  // 三尸没有结构化属性，只有描述文本（如“贪财+3%”），按文本抠数值求和给每套方案打分。
   function desireScores() {
     const scores=new Map(), bag=new Map();
     const source=g.ROLE.desire && g.ROLE.desire.bag;
-    if (source && typeof source.forEach==='function') source.forEach((item)=>{ if (item) bag.set(item.id,item); });
+    if (source && typeof source.forEach==='function') source.forEach((item,id)=>{ if (item) bag.set(String(item.id ?? id),item); });
     const plans=g.ROLE.desire && g.ROLE.desire.plan;
     if (!plans || typeof plans.forEach!=='function') return scores;
     plans.forEach((slots, planId)=>{
       let sum=0;
       if (slots && typeof slots.forEach==='function') slots.forEach(instanceId=>{
-        const item=bag.get(instanceId);
+        const item=bag.get(String(instanceId));
         if (!item) return;
-        const row=rowOf('DesireCfg', item.cfgId);
-        const desc=row && row.itemId ? row.itemId.desc : (row && row.desc);
-        sum+=goldBonus(desc);
+        const row=rowOf('DesireCfg',item.cfgId);
+        const itemCfg=typeof row?.itemId==='object' ? row.itemId : rowOf('ItemCfg',row?.itemId);
+        sum+=goldBonus(itemCfg?.desc || itemCfg?.des || descOf('DesireCfg',item.cfgId));
       });
       scores.set(planId,sum);
     });
@@ -774,36 +764,16 @@ function createEnergyRuntime(g, timing) {
     return slots && typeof slots.size==='number' ? slots.size : 0;
   }
   async function optimize() {
-    // 优先按数据分选三尸（只切换一次，避免属性同步时序问题）；数据分不可用才逐个实测。
     const d=await desireScreen();
     const candidates=d.buttons.map((b,i)=>i).filter(i=>!d.buttons[i].isLock && g.ROLE.desire.plan.has(i));
     if (!candidates.length) throw error('三尸页面没有可切换的已有方案');
     const dScores=desireScores();
     const dValues=candidates.map(index=>dScores.get(index) || 0);
-    const dataUsable=new Set(dValues).size>1;
-    let sanshi=g.ROLE.desire.planOnUsed, measured=new Map();
-    if (dataUsable) {
-      const best=Math.max(...dValues);
-      const top=candidates.filter(index=>(dScores.get(index)||0)===best);
-      // 当前方案已经是最高就不动；否则在并列最高里选配置更完整的一套。
-      sanshi=top.includes(g.ROLE.desire.planOnUsed)
-        ? g.ROLE.desire.planOnUsed
-        : top.reduce((a,b)=>desireSize(b)>desireSize(a)?b:a, top[0]);
-      log('三尸按词条数据选方案'+sanshi+'（各方案贪财加成 '+dValues.join('/')+'，当前'+g.ROLE.desire.planOnUsed+'）');
-    } else {
-      for (const index of candidates) {
-        if (g.ROLE.desire.planOnUsed!==index) {
-          await observe([defs.DesireService.switchPlan], ()=>click(d.buttons[index]), ()=>g.ROLE.desire.planOnUsed===index);
-        }
-        measured.set(index, await stableGold());
-      }
-      const trusted=new Map(Array.from(measured.entries()).filter(([,value])=>value!==null));
-      const values=Array.from(trusted.values());
-      const trustworthy=trusted.size===candidates.length && new Set(values).size>1;
-      if (trustworthy) sanshi=candidates.reduce((best,index)=>trusted.get(index)>trusted.get(best)?index:best,candidates[0]);
-      log(trustworthy ? '三尸按实测选方案'+sanshi+'（各方案贪财 '+values.join('/')+'）'
-        : '三尸各方案贪财读数不可信（'+Array.from(measured.entries()).map(([k,v])=>k+':'+(v===null?'未同步':v)).join('/')+'），保持当前方案'+sanshi);
-    }
+    const best=Math.max(...dValues);
+    const top=candidates.filter(index=>(dScores.get(index)||0)===best);
+    const current=g.ROLE.desire.planOnUsed;
+    const sanshi=top.includes(current) ? current
+      : top.reduce((a,b)=>desireSize(b)>desireSize(a)?b:a,top[0]);
     if (g.ROLE.desire.planOnUsed!==sanshi) {
       await observe([defs.DesireService.switchPlan], ()=>click(d.buttons[sanshi]), ()=>g.ROLE.desire.planOnUsed===sanshi);
     }
@@ -820,11 +790,10 @@ function createEnergyRuntime(g, timing) {
     await home();
     const choice={sanshi,plan,artifact:g.ROLE.magic.onUseMagic};
     log('方案选择：三尸'+sanshi+'（各方案贪财数据分 '+dValues.join('/')+
-      (measured.size ? '；实测 '+Array.from(measured.entries()).map(([k,v])=>k+':'+(v===null?'未同步':v)).join('/') : '')+
       '），法器方案'+plan+'「'+(names.get(plan)||'')+'」（贪财词条和'+(scores.get(plan)||0)+'）'+
       (available?'':'；词条表不可用，沿用当前方案'));
     return {choice,scores:Array.from(scores.entries()).map(([id,value])=>[id,value,names.get(id)||'']),
-      measured:Array.from(measured.entries()),desire_scores:Array.from(dScores.entries()),gold:gold()};
+      desire_scores:Array.from(dScores.entries()),gold:gold()};
   }
   function multiplierOptions() {
     const options=data.ConstantCfg.config.HangUpTimes;
@@ -1413,8 +1382,8 @@ function createEnergyRuntime(g, timing) {
       const names={home:'返回主界面',pet_fodder_merge:'鬼仆狗粮合成',free_summon:'免费召唤',pet_hatch_start:'解封阴契',pet_hatch_claim:'领取解封结果',tomb_state:'读取墓藏状态',tomb_targets:'扫描墓藏目标',tomb_fill:'为目标填土',tomb_raid:'盗掠并等待战斗结算',tomb_collect:'收取墓藏',tomb_start:'重新开启墓藏',tomb_recruit:'发布墓藏招募',sweep:'体力扫荡',reward_claim:'领取挂机收益',arena_challenge:'斗法并等待战斗结算',restore:'恢复原方案'};
       if(names[op])overlay.setOperation(names[op]);
     }
-    const readOnly=['inspect','capture','player_information','reward_info','desire_bag_stats','desire_compose_probe','identity','pet_fodder_state',
-      'routine_clock','market_state','market_pool','privilege_state','legion_bargain_state','cross_arena_members','arena_rank_list','black_fog_state'].includes(op);
+    const readOnly=(op==='player_information' && !args.target_id) || ['inspect','capture','reward_info','desire_bag_stats','desire_compose_probe','identity','pet_fodder_state',
+      'routine_clock','market_state','market_pool','privilege_state','black_fog_state'].includes(op);
     if (guard.busy && !readOnly) return {status:'uncertain',message:'已有正常UI操作未完成'};
     if (guard.uncertain && !readOnly) return {status:'uncertain',message:'前次操作结果未知，需核对恢复记录'};
     const diagnostics=[];
@@ -1425,7 +1394,9 @@ function createEnergyRuntime(g, timing) {
       guard.tomb_target=Number(args.id) || 0;guard.tomb_kind=args.kind;
     }
     try {
-      extraPagesActive=ROUTINE_OPS.some(prefix=>op.startsWith(prefix));
+      // home 也要能关掉日常扩展留下的页面（如巅峰斗法中途失败留下的 CrossArenaUI），
+      // 否则它们在 home 里被算作阻挡页，所有任务都会卡在「无法返回主界面」。
+      extraPagesActive=op==='home' || ROUTINE_OPS.some(prefix=>op.startsWith(prefix));
       await initialize();
       if (guard.tomb_navigation && !g.__e0e1TombTransitions) {
         try {await trackTombTransitions();}
@@ -1439,10 +1410,23 @@ function createEnergyRuntime(g, timing) {
         if(args.target_id){
           const id=Number(args.target_id);
           if(!Number.isSafeInteger(id)||id<=0)throw Error('玩家ID无效');
-          const {GameService}=await g.System.import('chunks:///_virtual/define-index.ts');
-          const reply=await GameService.getRolePreviewInfo({targetId:id});
-          if(!reply || reply.code!==0)throw Error(String(reply && reply.error || '玩家公开资料查询失败')+' ('+String(reply && reply.code)+')');
-          const response=reply.getData();
+          const manager=ui();
+          let page=manager.findOpen(cfg.Setting);
+          const profile=()=>page?.content?.info || page?.info;
+          if(page && Number(profile()?.id)!==id)throw error('请先关闭当前玩家资料页');
+          if(!page){
+            if(!safe())throw error('当前界面被阻挡，请先返回主界面');
+            await bounded(manager.openAwaitLoad(cfg.Setting,false,id),'玩家资料页未打开');
+            page=manager.findOpen(cfg.Setting);
+          }
+          const account=String(g.ROLE.id)+':'+String(Number(g.ROLE.legion?.legionId)||0);
+          const entries=g.__e0e1Passive?.replies;
+          const response={preview:await wait(()=>Number(profile()?.id)===id && profile(),'玩家资料页尚未同步')};
+          if(entries){
+            const hit=Array.from(entries.values()).reverse().find(e=>e.account===account &&
+              e.cmd==='game_getrolepreviewinfo' && Number(e.params.targetId)===id);
+            if(Number(hit?.data?.preview?.id)===id)response.ascension=hit.data.ascension;
+          }
           const snapshot=response?.preview;
           if(!snapshot || Number(snapshot.id)!==id)throw Error('玩家公开资料ID不匹配');
           const hidden=hideNames(Number(snapshot.previewHide)||0);

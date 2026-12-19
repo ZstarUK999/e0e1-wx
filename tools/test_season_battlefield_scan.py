@@ -185,6 +185,9 @@ def test_refresh_button_reads_ranks_without_battlefield_scan_and_syncs(tmp_path)
         ops=[];payloads=[];panel.sync_requested.connect(payloads.append)
         async def fetch(op,args):
             ops.append(op)
+            if op=='open_view':
+                assert args['view'] in ('ranks','history')
+                return {'opened':True}
             if op=='history':return dict(account=panel.account,rows=[dict(warId='war',bTimeId=1,name='血月')])
             if op=='ranks':return ranks
             return await original(op,args)
@@ -194,7 +197,7 @@ def test_refresh_button_reads_ranks_without_battlefield_scan_and_syncs(tmp_path)
         await feature.job
         await asyncio.sleep(0)  # pending ranks read is dispatched after history releases the read slot
         await feature.job
-        assert ops==['history','ranks']
+        assert ops==['open_view','history','ranks']
         assert 'war' not in panel.cache[panel.account].get('battlefield_scans',{})
         assert len(payloads)==1 and payloads[0]['auto']
         assert panel.stop_scan.isHidden()

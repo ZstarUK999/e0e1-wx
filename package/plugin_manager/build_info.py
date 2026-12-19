@@ -1,6 +1,6 @@
-"""构建信息：模式、版本、后台地址，来自打包时写进产物的 build.json。
+"""构建信息：模式、版本，来自打包时写进产物的 build.json。
 
-源码运行和调试版都没有这个文件，一律按"调试版"处理——不连后台。
+源码运行没有这个文件，一律按"调试版"处理——不做白名单校验。
 """
 
 from __future__ import annotations
@@ -18,7 +18,6 @@ MODE_RELEASE = "release"
 class BuildInfo:
     mode: str
     version: str
-    target: str  # 后台 gRPC 地址 host:port
 
     @property
     def is_release(self) -> bool:
@@ -34,18 +33,17 @@ def load() -> BuildInfo:
     """读构建信息；缺失或坏文件都按调试版处理。"""
     path = build_file_path()
     if not path.is_file():
-        return BuildInfo(MODE_DEBUG, "0.0.0-dev", "")
+        return BuildInfo(MODE_DEBUG, "0.0.0-dev")
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return BuildInfo(MODE_DEBUG, "0.0.0-dev", "")
+        return BuildInfo(MODE_DEBUG, "0.0.0-dev")
     if not isinstance(raw, dict):
-        return BuildInfo(MODE_DEBUG, "0.0.0-dev", "")
+        return BuildInfo(MODE_DEBUG, "0.0.0-dev")
     mode = raw.get("mode")
     return BuildInfo(
         mode=mode if mode in (MODE_DEBUG, MODE_RELEASE) else MODE_DEBUG,
         version=str(raw.get("version") or "0.0.0"),
-        target=str(raw.get("target") or ""),
     )
 
 

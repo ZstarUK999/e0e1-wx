@@ -133,6 +133,23 @@ class FakePanel:
         self.refreshed += 1
 
 
+def test_disable_drains_trailing_events_and_acknowledges_before_idle(tmp_path):
+    transport = FakeTransport([[], [{'seq':1,'sid':'S1','kind':'session','wall':1000,
+                                     'data':json.dumps({'warId':'W9'})}]])
+    feature = SeasonRecordingFeature(transport, FakeState(), FakePanel(), root=tmp_path)
+
+    async def run():
+        await feature.poll({'bloodmoon':{'recording':{'enabled':True}}})
+        await feature.poll({})
+        await feature.poll({})
+        assert transport.calls[-1] == ('pull', {'ack':1,'instance':'I1'})
+        count = len(transport.calls)
+        await feature.poll({})
+        assert len(transport.calls) == count
+
+    asyncio.run(run())
+
+
 def test_feature_pulls_acks_writes_and_builds_replay(tmp_path):
     def ev(seq, kind, **extra):
         return {'seq': seq, 'sid': 'S1', 'kind': kind, 'wall': 1_000 + seq * 1000, 'st': 0, 'size': 10, **extra}

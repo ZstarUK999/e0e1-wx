@@ -98,6 +98,10 @@ class DelegateBase extends Emitter {
   // 确认游标：只有同实例的 ack 生效
   rec.pull({ ack: pulled.seq, instance: 'other' });
   assert.equal(rec.status().buffered, all.length, 'foreign ack ignored');
+  const partial=rec.pull({ack:all[1].seq,instance:pulled.instance});
+  assert.equal(partial.events[0].seq,all[2].seq);
+  assert.equal(partial.bufferedBytes,all.slice(2).reduce((n,e)=>n+e.size,0));
+  assert.equal(rec.pull({ack:all[1].seq,instance:pulled.instance}).buffered,all.length-2);
   pulled = rec.pull({ ack: pulled.seq, instance: pulled.instance });
   assert.equal(pulled.events.length, 0); assert.equal(rec.status().buffered, 0);
 
