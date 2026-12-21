@@ -25,6 +25,9 @@ async function run(kind,type,source,stage,monster){
     playerAutoUseCard:{dispatch(hi,id){actions.push('refresh'+id)}}
   };
   Object.assign(world.battleSignal,signals);
+  const system={onTick(){}}, originalTick=system.onTick;
+  world.systemManager.getSystem=k=>k==='logic'?system:{cardCombData:[]};
+  world.battleSignal.cardAddSync={on(fn){this.fn=fn},off(){this.fn=null}};
   const comp={inNormalCard:false,cardList:[],cardLogic:{cardCountForLimit:0,cardMaxCount:8,curCardCountDown:4,
     specialCardList:[{cardId:111100,cardLevel:8}],cardScore:new Map(),getModifiedSpecialCardCost:()=>new Map(),canUseSpecialCard:()=>true},
     specialCardList:[{cardId:111100,node,cd:0,blockTime:0,isEnough:true}]};
@@ -45,7 +48,7 @@ async function run(kind,type,source,stage,monster){
   const data={SkillCfg:{getById:()=>({skillFunctionType:3})},
     SkillBookCfg:{getById:id=>({type:id===21000?1:2,elementalType:1,quality:4})}};
   const g={ROLE:{id:42,activity:{worldBoss:new Set([1003]),activityBoss:new Set([6005])},legionShipping:{times:0}},
-    System:{import:async()=>({Vector2:cc.Vec2,BattleConst:{HERO_INIT_POS:{clone:()=>({})}},activityHelper,viewHelper:{battlePosToGlobal:(_,p)=>p},BattleState:{Running:1},CardItemState:{Common:1},
+    System:{import:async()=>({SystemCardLogic:'logic',Vector2:cc.Vec2,BattleConst:{HERO_INIT_POS:{clone:()=>({})}},activityHelper,viewHelper:{battlePosToGlobal:(_,p)=>p},BattleState:{Running:1},CardItemState:{Common:1},
       battleHelper:{getLocalHeroIndex:()=>0,getEvolutionSkillId:()=>111145,battleSkillViewIndicatorFixBattlePos:p=>p}})}};
   const h={ui:()=>ui,configuration:()=>({cfg,cc,data}),battleCfg:async()=>b,home:async()=>{},bounded:x=>x,
     waitPage:async k=>pages[k],wait:async fn=>assert.ok(fn()),click:async btn=>{
@@ -118,9 +121,41 @@ async function run(kind,type,source,stage,monster){
   tick();
   assert.deepEqual(actions,['fight',111100,'refresh111100'],source);
   assert.equal((await call('poll')).books,1);
+  assert.notEqual(system.onTick,originalTick);
+  const logic=comp.cardLogic;
+  logic.cardList=comp.cardList.map(item=>item.cardData);
+  logic.specialCardList[0].cd=25;
+  logic.specialCardList.push({cardId:111500,cardLevel:8});
+  logic.cardDrawRuntime={forceCardId:[21200]};
+  world.battleTime.battleTime=4;
+  tick();
+  world.battleSignal.cardAddSync.fn(0,{cardId:21200,uid:90},2);
+  assert.equal(actions.filter(id=>id===111500).length,1);
+  world.battleTime.battleTime=13.96875;
+  system.onTick(1/32);
+  assert.equal(actions.filter(id=>id===111500).length,1);
+  if(kind==='ship')logic.specialCardList[1].cd=0.2;
+  world.battleTime.battleTime=14;
+  system.onTick(1/32);
+  if(kind==='ship'){
+    logic.specialCardList[1].cd=0;
+    world.battleTime.battleTime=14.3;tick();
+    assert.equal(actions.filter(id=>id===111500).length,1,'错过十秒不追放');
+    world.battleTime.battleTime=34;system.onTick(1/32);
+  }
+  assert.equal(actions.filter(id=>id===111500).length,2);
+  logic.specialCardList.pop();logic.specialCardList[0].cd=0;
   pages.result=result;
   tick();
-  assert.equal((await call('poll')).state,'done');
+  const done=await call('poll');
+  assert.equal(done.state,'done');
+  assert.equal(done.pools[1]-done.pools[0],kind==='ship'?30:10);
+  assert.equal(done.trace.find(x=>x.kind==='second_pool').error,0);
+  assert.equal(done.accuracy[0].hits,1);
+  assert.equal(done.accuracy.length,4);
+  assert.equal(done.accuracy[3].n,0,'未抽到第四张不能计为失误');
+  assert.equal(system.onTick,originalTick);
+  assert.equal(world.battleSignal.cardAddSync.fn,null);
   assert.equal(actions.at(-1),'back');
   state.dayBattleNum=1;g.ROLE.legionShipping.times=1;
   entry.view.node_red.active=false;

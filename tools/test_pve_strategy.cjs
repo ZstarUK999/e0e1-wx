@@ -27,7 +27,8 @@ assert.equal(step({...gate,type:27,books:[ten,{...pool,used:1}]}).id,ten.id);
 assert.equal(step({...gate,books:[{...pool,point:null}]}).action,'wait');
 assert.equal(step({cards,occupied:8,preview:21000,drawIn:0.5}).uid,3);
 const geng={ready:true,used:0,drawReduction:4,fastInterval:3};
-assert.equal(step({cards,occupied:7,drawIn:3,geng}).action,'card');
+assert.equal(step({cards,occupied:7,drawIn:3,geng}).action,'pet','第二抽还有3秒，不提前拆牌');
+assert.equal(step({cards,occupied:7,drawIn:3,geng:{...geng,fastInterval:1}}).action,'card');
 assert.equal(step({geng}).action,'pet');
 assert.equal(step({remaining:0}).action,'wait');
 assert.equal(step({...dragon,stage:2}).reason,'范围外');
@@ -48,6 +49,14 @@ assert.equal(step({...end,surge:{layers:8,left:4}}).action,'wait');
 assert.equal(step({...end,surge:{layers:8,left:0.6}}).reason,'续符咒涌动');
 assert.equal(step({...end,remaining:0.3,surge:{layers:8,left:0.6}}).action,'wait');
 const timing = require('../package/plugin_manager/boss_timing.js');
+const hand=[21000,21000], queue=[21000], history=new Map();
+const forecast=timing.forecastBossCards({queue,hand,history,capacity:3,
+  deck:[card,{...card,id:22000,quality:2}],rates:[1],qualities:[1],bonus:[3250],
+  pity:20,reset:20,orange:0,random:{randomIndexByWeight:()=>0},crit:0});
+assert.deepEqual(forecast,Array(4).fill(21000));
+assert.deepEqual(hand,[21000,21000]);
+assert.deepEqual(queue,[21000]);
+assert.equal(history.size,0);
 const beam = start => ({start,length:10,period:20});
 const opts = {beams:[beam(1.8)],poisonDelay:1,maxGap:2,horizon:60};
 assert.equal(timing(opts).gap,0.8125);
@@ -60,7 +69,8 @@ assert.equal(timing({...opts,beams:[]}),null);
 assert.equal(timing({...opts,hits:[{at:1.2,damage:50}]}).gap,0.1875);
 assert.equal(step({books:[cooling,pool],poolDueIn:0.8}).action,'wait');
 const lead={id:410,ready:true,used:0};
-assert.equal(step({lead}).id,410);
+assert.equal(step({lead}).id,ten.id);
+assert.equal(step({lead,books:[cooling],tenActive:true}).id,410);
 const mark={...end,lead:{...lead,ready:false},monsterUid:42,
   weave:{equipped:true,target:42,layers:2,left:4},
   cards:[{...card,target:42,hits:1,hitDelay:0.1},{...card,uid:2,target:42,hits:4,hitDelay:0.5}]};
@@ -93,7 +103,7 @@ assert.equal(step({...gate,geng}).action,'book');
 const xuan={id:412,ready:true,used:0,links:[{id:407,order:1,drawReduction:4,fastInterval:3}]};
 assert.equal(step({lead:xuan,tenIn:0.25}).id,412);
 assert.equal(step({lead:{...xuan,coldFeatherLeft:6},tenIn:0.25}).id,ten.id);
-assert.equal(step({lead:xuan,tenIn:0.25,cards,occupied:7,drawIn:4}).action,'card');
+assert.equal(step({lead:xuan,tenIn:0.25,cards,occupied:7,drawIn:4}).action,'pet');
 assert.equal(step({lead:{id:408,ready:true},tenIn:0.25}).id,ten.id);
 assert.equal(step({lead:xuan,tenIn:9}).id,ten.id);
 assert.equal(step({books:[cooling,pool],poolDueIn:12}).id,pool.id);
@@ -126,15 +136,27 @@ assert.equal(step({...starve,castRefund:8,books:[cold,pool,frost]}).action,'wait
 assert.equal(step({...starve,castRefund:8,energy:[62,54,5,37],books:[cold,pool,frost]}).action,'wait','水刚够两潭时也不放霜轮（演练实况）');
 assert.equal(step({...starve,books:[cold,pool,frost]}).action,'wait','没有返能来源时不乱放');
 assert.equal(step({...starve,castRefund:8,books:[cold,pool,{...fire,cost:[20,0,10,0]}]}).action,'wait','不花紧缺的土');
-// 满手立即腾位；原生合成卡住时不再等。
+// 满手等临近抽牌再腾位；原生合成卡住时不再等。
 const singles2=[{...card,uid:31,id:21100,triggersSurge:false},{...card,uid:32,id:31100,element:2,triggersSurge:false}];
-assert.equal(step({books:[cold],cards:singles2,occupied:8,drawIn:5}).action,'card');
+assert.equal(step({books:[cold],cards:singles2,occupied:8,drawIn:5}).action,'wait');
+assert.equal(step({books:[cold],cards:singles2,occupied:8,drawIn:0.6}).action,'card');
+assert.equal(step({books:[cold],cards:singles2,occupied:7,drawIn:0.1}).action,'wait');
+assert.equal(timing.secondPoolDue(25.81,35.81),35.81);
+assert.ok(Math.abs(timing.secondPoolDue(25.81,35.9)-55.81)<1e-7);
+assert.equal(step({books:[cold,usedPool],poolsOut:1,secondIn:1,poisonLeft:0}).action,'wait');
+assert.equal(step({books:[{...ten,used:1},usedPool],poolsOut:1,secondIn:0,poisonLeft:1}).id,111500);
 const triple=[1,2,3].map(uid=>({...card,uid,triggersSurge:false})).concat(singles2[0]);
 assert.equal(step({books:[cold],cards:triple,occupied:8,drawIn:0.5}).action,'wait');
 assert.equal(step({books:[cold],cards:triple,occupied:8,drawIn:0.5,mergeStalled:true}).uid,31);
 // 按系集中留牌：家底薄的一系先出，紫对子所在一系的白、蓝都留着往上喂。
 const mk = (uid,element,quality) => ({uid,id:10000*(element+1)+1000*quality+100,element,quality,mergeable:true,ready:true,point,triggersSurge:false});
 const crowded={books:[cold],occupied:10,drawIn:5};
+const pairTest={...crowded,capacity:10,drawIn:0.1,cards:[mk(1,1,1),mk(2,2,1)]};
+assert.equal(step({...pairTest,preview:21100}).uid,2,'保留下一抽可配对的单牌');
+assert.equal(step({...pairTest,lookahead:[41100,51100,42100,21100]}).uid,2,'第四抽可配对');
+assert.equal(step({...pairTest,preview:21100,lookahead:[21100,31100,31100,41100]}).uid,1,'优先留能三合一的单牌');
+assert.equal(step({...pairTest,cards:[...pairTest.cards,mk(3,1,1)],preview:21100,
+  lookahead:[21100,31100,31100,41100]}).uid,2,'不拆下一抽就能合成的对子');
 assert.equal(step({...crowded,cards:[mk(1,1,3),mk(2,1,3),mk(3,1,1),mk(4,2,1),mk(5,2,2),mk(6,3,1)]}).uid,6,'最弱一系的散牌先出');
 assert.equal(step({...crowded,cards:[mk(1,1,3),mk(2,1,3),mk(3,1,1),mk(4,2,2),mk(5,2,1)]}).uid,5,'紫对子一系的白牌留着冲进阶');
 assert.equal(step({...crowded,cards:[mk(1,1,3),mk(2,1,3),mk(3,2,1),mk(4,2,1),mk(5,3,2)]}).uid,5,'对子优先于散牌');

@@ -5,6 +5,7 @@ import asyncio
 import json
 import logging
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 from .progress import _today
@@ -23,6 +24,45 @@ class BossDailyTask:
     def __init__(self, game, directory):
         self.game = game
         self.directory = Path(directory)
+
+    @contextmanager
+    def _battle_log(self, args, attempt=0):
+        """逐次轮询落盘，断线时保留已收到的回执，不写阵容原文。"""
+        folder = self.directory.parent / "boss-logs" / args["role"] / args["day"]
+        mode = "training" if args["manual"] else f"live-{attempt}"
+        path = folder / f"{args['kind']}-{mode}-{time.time_ns()}.jsonl"
+        log = logging.getLogger("plugin_manager")
+        enabled = True
+
+        def write(event, **data):
+            nonlocal enabled
+            if not enabled:
+                return
+            try:
+                folder.mkdir(parents=True, exist_ok=True)
+                line = json.dumps(dict(event=event, timestamp=time.time(), **data),
+                                  ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+                with path.open("a", encoding="utf8") as stream:
+                    stream.write(line + "\n")
+            except (OSError, ValueError, TypeError) as exc:
+                enabled = False
+                log.warning("首领日志写入失败，继续本局：%s", exc)
+
+        async def record(op, payload):
+            result = await self.game.transport.call(op, payload)
+            write(op, **{k: v for k, v in result.items() if k != "snapshot"})
+            return result
+
+        write("start", schema=1, kind=args["kind"], mode=mode, loadout=args.get("loadout"))
+        if enabled:
+            log.info("首领对局日志：%s", path)
+        try:
+            yield record
+        except BaseException as exc:
+            write("interrupted", error=str(exc) or type(exc).__name__)
+            raise
+        else:
+            write("end")
 
     def _snapshot_path(self, role):
         return self.directory.parent / "boss-training" / f"{role}.json"
@@ -59,6 +99,12 @@ class BossDailyTask:
             log.info("首领出战配置核对%s", check[8:])
         except Exception as exc:
             log.warning("首领出战配置读取失败：%s", exc)
+        with self._battle_log(args) as record:
+            return await self._play_training(ctx, args, snapshot, check, record)
+
+    async def _play_training(self, ctx, args, snapshot, check, call):
+        kind = args["kind"]
+        log = logging.getLogger("plugin_manager")
         result = await call("routine_boss_train", {**args, "snapshot": snapshot})
         deadline = time.monotonic() + 420
         next_log = 0
@@ -114,18 +160,19 @@ class BossDailyTask:
             folder.mkdir(parents=True, exist_ok=True)
             receipt.write_text("已进场，结算未确认", encoding="utf8")
             try:
-                result = await call("routine_boss_start", args)
-                deadline = time.monotonic() + 420
-                while result.get("state") == "running":
-                    if ctx.stop_requested() or time.monotonic() >= deadline:
-                        await call("routine_boss_stop", args)
-                        raise ExecutionUncertain(name + "已停止自动操作，请手动完成本局")
-                    await asyncio.sleep(1)
-                    result = await call("routine_boss_poll", args)
-                    if result.get("snapshot"):
-                        self._save_snapshot(role, result["snapshot"])
-                if result.get("state") != "done":
-                    raise ExecutionUncertain(result.get("message") or "没有结算回执")
+                with self._battle_log(args, attempt) as record:
+                    result = await record("routine_boss_start", args)
+                    deadline = time.monotonic() + 420
+                    while result.get("state") == "running":
+                        if ctx.stop_requested() or time.monotonic() >= deadline:
+                            await record("routine_boss_stop", args)
+                            raise ExecutionUncertain(name + "已停止自动操作，请手动完成本局")
+                        await asyncio.sleep(1)
+                        result = await record("routine_boss_poll", args)
+                        if result.get("snapshot"):
+                            self._save_snapshot(role, result["snapshot"])
+                    if result.get("state") != "done":
+                        raise ExecutionUncertain(result.get("message") or "没有结算回执")
             except Exception as exc:
                 raise ExecutionUncertain(f"{name}：{exc}") from exc
             message = result.get("message") or "已结算"

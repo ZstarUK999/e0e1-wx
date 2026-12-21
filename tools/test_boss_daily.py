@@ -1,5 +1,6 @@
 """首领日常仅用假连接验证次数约束、旧配置和测试按钮。"""
 import asyncio
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -138,6 +139,12 @@ def test_manual_training_is_isolated(tmp_path):
     assert ops == ['routine_boss_loadout', 'routine_boss_train'] * 2
     assert '正式挑战会跳过' in result.message and '紫金翎' in result.message
     assert not task.directory.exists()
+    files = list((tmp_path / "boss-logs").rglob("*.jsonl"))
+    assert len(files) == 2
+    for path in files:
+        rows = [json.loads(line) for line in path.read_text(encoding="utf8").splitlines()]
+        assert [r["event"] for r in rows] == ["start", "routine_boss_train", "end"]
+        assert all("snapshot" not in r for r in rows)
 
 
 def test_loadout_passed_per_role(tmp_path):
@@ -228,10 +235,12 @@ def test_stop_during_fight(tmp_path):
     ctx = SimpleNamespace(stop_requested=lambda: "routine_boss_start" in ops,
                           task=SimpleNamespace(params={"ship": True}))
     with pytest.raises(ExecutionUncertain, match="手动完成"):
-        asyncio.run(BossDailyTask(game, tmp_path).run(ctx))
+        asyncio.run(BossDailyTask(game, tmp_path / "boss-daily").run(ctx))
     assert ops == ["routine_boss_prepare", "routine_boss_start", "routine_boss_stop"]
+    path, = (tmp_path / "boss-logs").rglob("*.jsonl")
+    assert json.loads(path.read_text(encoding="utf8").splitlines()[-1])["event"] == "interrupted"
     ctx.stop_requested = lambda: False
-    assert (tmp_path / str(game.role)).exists()
+    assert (tmp_path / "boss-daily" / str(game.role)).exists()
 
 
 def test_shipping_exclusive():

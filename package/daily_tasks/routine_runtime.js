@@ -192,7 +192,7 @@ function createRoutineRuntime(g, h) {
     return {bought:true,done:true};
   }
 
-  // 每周限购和法器共用 WeekShop，鬼仆商店使用虚拟列表，必须先切到对应礼包页。
+  // 每周限购、三尸和法器共用 WeekShop，鬼仆商店使用虚拟列表，必须先切到对应礼包页。
   async function giftItems(type) {
     const {cfg:c,Button}=h.configuration();
     const ShopItem=await h.uiClass('random_shop_item.ts','ShopItem');
@@ -217,7 +217,12 @@ function createRoutineRuntime(g, h) {
       };
     }
     let week;
-    if (type===1108) {
+    if (type===801) {
+      if (!mod('DEASIRE').isUnlock()) return null;
+      const screen=await h.open(c.DesireUI);
+      const page=await h.switchTab(screen,3,'三尸商店');
+      week=page.week_shop;
+    } else if (type===1108) {
       if (!mod('MAGIC_ARTIFACT').isUnlock) return null;
       const {MagicArtifactPageType}=await chunk('magic-artifact-types.ts');
       const screen=await h.open(c.MagicArtifactUI);
@@ -239,12 +244,14 @@ function createRoutineRuntime(g, h) {
     const {cfg:c,defs:d}=h.configuration();
     const claimed=[],failed=[];
     const times=id=>Number(shop.getMallBuyTimes(id))||0;
-    for (const type of [301,1108,1001,1002]) {
+    for (const type of [301,801,1108,1001,1002]) {
       const pool=configs.MallConfig.list.filter(m=>{
         if (Number(m.shopType)!==type || times(m.id)>0) return false;
         if (m.conditions && !roleHelper.checkCondition(m.conditions)) return false;
         if (type===301 && m.rechargeType===RT.FREE) return true;
         if (m.refresh!==configs.RefreshType.DAY || Number(m.limit)!==1) return false;
+        // 三尸商店红点对应商品 801，只领取这份每日免费之礼。
+        if (type===801) return m.id===801 && m.rechargeType===RT.FREE;
         if (m.rechargeType===RT.FREE) return type===1108 || m.name==='免费之礼';
         return m.rechargeType===RT.AD && m.name==='每日赠礼' && adFree();
       });

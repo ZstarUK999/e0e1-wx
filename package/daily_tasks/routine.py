@@ -17,6 +17,8 @@ from .scheduler import BEIJING, ExecutionUncertain, RetryableTaskError, TaskCont
 LOG = logging.getLogger("plugin_manager.routine")
 
 NODE_NAMES = {"market": "黄泉集市", "fixed": "固定玩法", "legion": "阴司日常"}
+# v3 补查三尸免费之礼，保留俸禄和鬼门关已有的完成记录。
+ITEM_CACHE_SUFFIX = {"market_week_free": "_v3", "salary": "_v2", "ghost_gate": "_v2"}
 # 本软件所有用户都不挑战的玩家，界面上不显示、也不允许被勾掉。
 HIDDEN_PLAYER_IDS = frozenset({12402987})
 # 没到时间点/没有可做事项时的复查间隔；时间点由各小项自己给出更精确的等待。
@@ -82,8 +84,7 @@ class RoutineTask:
         next_delay = float("inf")
         done_count = skipped_count = 0
         for item_id, runner in self._items(progress, ctx):
-            # 旧版只领部分赠礼和单档俸禄，且可能把鬼门关提前记为跳过。升级当天重新核对这三项。
-            cache_key = item_id + "_v2" if item_id in ("market_week_free", "salary", "ghost_gate") else item_id
+            cache_key = item_id + ITEM_CACHE_SUFFIX.get(item_id, "")
             cached = progress.get(self.node, cache_key)
             # 手动测试不看缓存：小项自己会按游戏实时数据判断，已做完的不会重复花费。
             if cached in (DONE, SKIP) and not force_trigger:

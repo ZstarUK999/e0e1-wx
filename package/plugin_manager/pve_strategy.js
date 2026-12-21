@@ -9,7 +9,7 @@ function planPveStep(s) {
     (type === 9 && source === 'world-boss-cross-server' && stage === 1 && s.activity === 6005 && monster === 4005)
   );
   if (!gate && !boss) return wait('范围外');
-  if (s.remaining === 0 || !s.localPve || !s.running || s.blocked || s.pending) return wait('等待可操作');
+  if (s.remaining <= 0 || !s.localPve || !s.running || s.blocked || s.pending) return wait('等待可操作');
   if (type === 6 && s.cutLine) return {action:'swipe', line:s.cutLine};
   if (!s.targetable) return wait('等待目标');
 
@@ -38,7 +38,8 @@ function planPveStep(s) {
   const weave = boss && s.weave?.equipped && s.weave.target === s.monsterUid &&
     s.monsterUid != null && s.weave.left>0 && s.weave.layers<6 && s.weave;
   const urgent = surge && surge.layers > 0 && surge.left <= near * 2 && s.remaining > surge.left;
-  const usable = b => b?.ready && b.point && b.cost.every((n,i) => n <= s.energy[i]);
+  const usable = b => b?.ready && b.point && b.cost.every((n,i) => n <= s.energy[i]) &&
+    !(boss && s.remaining <= (b.id===ten && b.skill>=111120 ? 1.8 : b.id===water ? 1 : 0));
   const cast = (b,reason) => ({action:'book', id:b.id, point:b.point, reason});
   // 万尸瀑潭召唤后一直在场，尸毒不叠加不刷新：一个潭约一半时间有毒，两个潭交替就能一直有毒，
   // 第三个起没用。首潭对齐十绝；第二个潭在首潭的毒结束后放，让两个潭错开；之后只有首领
@@ -47,7 +48,9 @@ function planPveStep(s) {
   // poolDue：要不要为它留符能；第二潭一直留，只是放的时机等首潭的毒结束。
   // 两个潭相位没错开时也会有几秒空档（每个潭 20 秒一轮），超过 12 秒没毒才算首领离开了潭。
   const poolDue = !!pool && (pools === 0 || (s.poolsOut != null && (pools === 1 || s.poisonGap > 12)));
-  const poolNow = poolDue && !(pools === 1 && s.poisonLeft > 0);
+  const locked = pools===1 && Number.isFinite(s.secondIn);
+  const poolNow = poolDue && (locked ? s.secondIn<=1e-7 : !(pools===1 && s.poisonLeft>0));
+  if (boss && locked && poolNow && usable(pool)) return cast(pool,'第二潭锁相');
   // 尾段（最后 10 秒）：结束前转不好的十绝不再预留，万尸瀑跟着十绝走，剩下的符能和手牌全部打出。
   const tail = boss && s.remaining != null && s.remaining <= 10;
   const keepMain = !tail || (main.ready ? 0 : main.cd || 0) + near < s.remaining;
@@ -73,7 +76,8 @@ function planPveStep(s) {
   const poisonSoon = boss && !tail && !(s.poisonLeft > 0) && poolNow && main.used &&
     !pool.ready && pool.cd > 0 && pool.cd <= 5;
   const pair = c => c.mergeable && copies.get(c.id)>=2;
-  const cards = s.cards.filter(c => c.ready && c.point && !c.reserved && !(copies.get(c.id)>=3 && !s.mergeStalled));
+  const cards = s.cards.filter(c => c.ready && c.point && !c.reserved && !(copies.get(c.id)>=3 && !s.mergeStalled)
+    && (!tail || (c.hitDelay || 0) + (s.castTick || 0) < s.remaining));
   // 合成：三张同名合成同系高一阶，有概率再进一阶；每系每阶只有一张牌，手里有对子时抽牌偏向该系该阶。
   // 符能 = 牌入手的符能 + 合成差额，进阶合成（白→紫 +15、蓝→橙 +45）是大头，所以按系集中留牌最赚。
   // 但集中会把符能都堆到一系，再按十绝和还没放的万尸瀑潭的需求给各系加权，缺的系多留。
@@ -86,7 +90,13 @@ function planPveStep(s) {
   const tilt = e => boss ? Math.max(0.3,(2*demand[e-1] - s.energy[e-1])/demand[e-1]) : 1;
   const value = c => {
     const keep = pair(c);
-    return (keep && c.id === s.preview ? 1000 : 0) + (c.mergeable ? 10*stock(c.element)*tilt(c.element) + c.quality : 0)
+    // 下一张就能配对的单牌也值得留。按凑齐所需的抽数折价，避免重复计入同一组。
+    const upcoming = boss && c.mergeable ? (s.lookahead || [s.preview]) : [];
+    const firstMatch = upcoming.indexOf(c.id);
+    const tripleAt = keep ? firstMatch : upcoming.indexOf(c.id,firstMatch+1);
+    const pairBonus = !keep && firstMatch>=0 ? ([120,65,35,18][firstMatch] ?? 0) : 0;
+    const future = pairBonus + (tripleAt>0 ? 240/tripleAt : 0);
+    return future + (keep && c.id === s.preview ? 1000 : 0) + (c.mergeable ? 10*stock(c.element)*tilt(c.element) + c.quality : 0)
       + (keep ? 40 : 0) + (c.extraDraws > free + 1 ? 10 : 0);
   };
   cards.sort((a,b) => value(a)-value(b));
@@ -122,16 +132,17 @@ function planPveStep(s) {
   const advance = speed ? speed.drawReduction : 0;
   const delay = speed?.delay ?? 0;
   const first = Math.min(s.drawIn,Math.max(delay,s.drawIn-advance));
-  const second = speed && first + speed.fastInterval < delay+5;
-  const slots = second ? 2 : 1;
-  // 帧间隔可能很大，提前三次动作的时间腾位；已经满手则立即腾，否则下一张抽牌或掉落会丢。
-  const refill = speed || first <= near*3 || s.dropExpected;
-  if (!merging && cards.length && (free <= 0 || (free < slots && (gate || refill)))) {
+  // 首领按实际轮询间隔留出两次检查机会。连抽第二张只在来不及再次腾位时才预留。
+  const margin = s.drawMargin ?? near*2;
+  const second = speed && first + speed.fastInterval < delay+5 &&
+    (gate || first + speed.fastInterval <= margin*2);
+  const refill = gate || !Number.isFinite(first) || first <= margin || s.dropExpected;
+  if (!merging && cards.length && (free<0 || (free===0 && refill) || (free===1 && second))) {
     const c = urgent && buff ? buff : weaveCard || cards[0];
     return play(c,'抽牌前腾位');
   }
   if (urgent && buff) return play(buff,'续符咒涌动');
-  if (usePet && !pet.used && !main.used) return petAction();
+  if (usePet && !feng && !pet.used && !main.used) return petAction();
   if (boss && usable(main)) return cast(main,'十绝阵优先');
   if (boss && main.used && poolNow && usable(pool)) {
     const tolerance = s.castTick ? s.castTick/2 : near;
@@ -153,7 +164,7 @@ function planPveStep(s) {
     if (fish.length) return cast(fish[0],'缺能先放书换返能');
   }
   // 织魂标记不能把手牌打空。前期只借腾位出牌，尾段再用多出的散牌追层。
-  if (weaveGoal && late && !merging && (weaveDue || free<=1 || s.remaining<=5))
+  if (weaveGoal && (late || (s.tenActive && weave.layers>=2 && free<=1)) && !merging && (weaveDue || free<=1 || s.remaining<=5))
     return play(weaveCard,weaveDue ? '织魂到点追'+weaveGoal.goal+'层' : '命中织魂标记');
   if (usePet) return petAction();
   if (surge && surge.layers < 8 && buff && (cards.length > 1 || surge.layers === 0 || s.drawIn < 4 || s.remaining <= 5)) return play(buff,'尾段叠增伤');
@@ -200,7 +211,7 @@ function planPveStep(s) {
     const extra = s.books.filter(b => b !== main && b !== pool && surplus(b) && (cap(b) || s.castRefund > 0 || tail));
     const excess = b => Math.min(...b.cost.map((n,i) => n ? s.energy[i]-need[i]-n : Infinity));
     // 本场已实测的“每点符能伤害”高的先放；还没数据的书排在有数据的书之间按在场数量。
-    const rate = b => Number.isFinite(b.dpe) ? b.dpe : null;
+    const rate = b => Number.isFinite(b.dpe) ? b.dpe*Math.min(1,s.remaining/Math.max(1,b.meanAge||1)) : null;
     extra.sort((a,b) => cap(b)-cap(a) || (rate(b) ?? 0)-(rate(a) ?? 0) || (a.live||0)-(b.live||0) || excess(b)-excess(a));
     // 万尸瀑 +30% 天书伤害：毒快上了（5 秒内）就等毒，尾段不等。
     if (extra.length && poisonSoon) return wait('等尸毒窗口');
