@@ -18,6 +18,8 @@ def test_flag_probe_passive_panel_is_available(tmp_path):
     app=QApplication.instance() or QApplication([])
     store=PluginConfigStore(tmp_path/'plugins.json')
     panel=BloodmoonPanel(store)
+    assert panel.probe_box.isHidden()
+    panel.tools_toggle.setChecked(True)
     assert not panel.probe_box.isHidden() and panel.voice_box.isHidden()
     calls=[]
     class Transport:
@@ -147,7 +149,7 @@ def test_config_partial_patch_keeps_sibling_values(app, tmp_path):
     store.set_bloodmoon({"speed_up": {"enabled": True}})
     store.set_bloodmoon({"speed_up": {"max_times": 7}})
     speed = store.snapshot()["bloodmoon"]["speed_up"]
-    assert speed == {"enabled": True, "max_times": 7, "safety_margin_seconds": 0, "poll_seconds": 2, "interval_seconds": 0}
+    assert speed == {"enabled": True, "max_times": 0, "safety_margin_seconds": 0, "poll_seconds": 2, "interval_seconds": 0}
 
 
 def test_config_rejects_bad_values(app, tmp_path):
@@ -339,10 +341,10 @@ def test_preentry_persists_flags_and_power_but_skips_other_features(app,tmp_path
     asyncio.run(run())
 
 
-def test_new_config_defaults_to_fifteen_speedups(app, tmp_path):
+def test_new_config_has_no_speedup_cap(app, tmp_path):
     feature = build(FakeTransport(), tmp_path)
-    assert feature.store.snapshot()['bloodmoon']['speed_up']['max_times'] == 15
-    assert feature.panel.speed_times.value() == 15
+    assert feature.store.snapshot()['bloodmoon']['speed_up']['max_times'] == 0
+    assert not hasattr(feature.panel, 'speed_times')
     assert not hasattr(feature.panel,'attack_max')
     assert feature.store.snapshot()['bloodmoon']['attack']['max_battles'] == 0
     assert feature.panel.speed_interval.value() == 0
@@ -435,7 +437,7 @@ def test_speed_interval_rejects_invalid_numeric_values(app, tmp_path, invalid):
 
 def test_shared_attack_lead_config_saves_and_restores(app, tmp_path):
     feature = build(FakeTransport(), tmp_path)
-    assert feature.panel.attack_lead.value() == 200
+    assert feature.panel.attack_lead.value() == 150
     feature.panel.attack_lead.setValue(750)
     feature.store.set_bloodmoon(feature.panel._attack_patch())
     restored = PluginConfigStore(feature.store.path)
@@ -458,6 +460,118 @@ def test_dynamic_lead_switch_persists_and_syncs(app, tmp_path):
     assert restored.snapshot()['bloodmoon']['attack']['dynamic_lead'] is True
     feature.store.set_bloodmoon({'attack':{'dynamic_lead':False}})
     assert feature.panel.attack_dynamic_lead.isChecked() is False
+
+
+def test_calibration_defaults_persist_and_reach_the_game(app, tmp_path):
+    feature = build(FakeTransport(), tmp_path)
+    attack = feature.store.snapshot()['bloodmoon']['attack']
+    assert (attack['mode'], attack['calibrate'], attack['lead_ms'], attack['shot_gap_ms']) == ('predictive', True, 150, 0)
+    assert (attack['barrier_arrival_ms'], attack['barrier_battle_ms'], attack['barrier_guard_ms']) == (0, 0, 10)
+    panel = feature.panel
+    assert panel.attack_calibrate.isChecked() and not panel.attack_dynamic_lead.isEnabled()
+    panel.attack_shot_gap.setValue(25)
+    panel.attack_barriers['barrier_guard_ms'].setValue(12)
+    feature.store.set_bloodmoon(panel._attack_patch())
+    restored = type(feature.store)(feature.store.path).snapshot()['bloodmoon']['attack']
+    assert (restored['shot_gap_ms'], restored['barrier_guard_ms']) == (25, 12)
+    panel.attack_calibrate.setChecked(False)
+    assert feature.store.snapshot()['bloodmoon']['attack']['calibrate'] is False
+    assert panel.attack_dynamic_lead.isEnabled() and not panel.attack_shot_gap.isEnabled()
+    for key, bad in (('calibrate', 1), ('shot_gap_ms', 1001), ('barrier_arrival_ms', -1), ('barrier_battle_ms', 0.5)):
+        with pytest.raises(ValueError, match=key):
+            feature.store.set_bloodmoon({'attack': {key: bad}})
+
+
+def test_win_rate_and_relations_persist_and_reach_the_game(app, tmp_path):
+    feature = build(FakeTransport(), tmp_path)
+    panel = feature.panel
+    assert feature.store.snapshot()['bloodmoon']['attack']['win_rate'] == 95
+    assert panel.attack_win_rate.value() == 95
+    relations = feature.store.snapshot()['bloodmoon']['relations']
+    assert (relations['default'], relations['priority'], relations['neutral_weight']) == ('enemy', 'weighted', 50)
+    assert relations['ally_cover'] is True and relations['ally_threat'] is False
+    panel.set_legions([{'id': 30, 'name': '友方阴司', 'members': 12}, {'id': 40, 'name': '', 'members': 3}])
+    assert panel.relations_tree.topLevelItemCount() == 2
+    combo = panel._relation_combos['30']
+    combo.setCurrentIndex(combo.findData('ally'))
+    assert feature.store.snapshot()['bloodmoon']['relations']['legions'] == {'30': 'ally'}
+    panel._relation_combos['30'].setCurrentIndex(panel._relation_combos['30'].findData('enemy'))
+    assert feature.store.snapshot()['bloodmoon']['relations']['legions'] == {}, 'default relation is not stored'
+    panel.relation_farm_line.setValue(800)
+    assert feature.store.snapshot()['bloodmoon']['relations']['ally_farm_line_wan'] == 800
+    panel.attack_win_rate.setValue(90)
+    assert feature.store.snapshot()['bloodmoon']['attack']['win_rate'] == 90
+    for patch, key in (({'attack': {'win_rate': 100}}, 'win_rate'), ({'relations': {'legions': {'x': 'ally'}}}, '阴司关系'),
+                       ({'relations': {'legions': {'1': 'friend'}}}, '阴司关系'), ({'relations': {'neutral_weight': 101}}, '中立权重')):
+        with pytest.raises(ValueError, match=key):
+            feature.store.set_bloodmoon(patch)
+
+
+def test_full_auto_settings_overlay_and_status(app, tmp_path):
+    feature = build(FakeTransport(), tmp_path)
+    panel = feature.panel
+    auto = feature.store.snapshot()['bloodmoon']['auto']
+    assert auto == {'seek': True, 'avoid': True, 'revive': True, 'pill_limit': 10, 'min_energy': 30, 'low_energy': 'rebirth'}
+    panel.profile.setCurrentIndex(panel.profile.findData('auto'))
+    assert feature.store.snapshot()['bloodmoon']['profile'] == 'auto'
+    assert panel.auto_box.isVisibleTo(panel) and panel.attack_box.isVisibleTo(panel)
+    panel.auto_switches['avoid'].setChecked(False)
+    panel.auto_min_energy.setValue(25)
+    panel.auto_low_energy.setCurrentIndex(panel.auto_low_energy.findData('crash'))
+    auto = feature.store.snapshot()['bloodmoon']['auto']
+    assert (auto['avoid'], auto['min_energy'], auto['low_energy']) == (False, 25, 'crash')
+    feature._display_automation({'stream_id': 'auto', 'overlay_controls': {'seq': 1, 'patch': {'auto': {'pill_limit': 20, 'seek': False}}},
+                                 'auto': {'status': '寻敌 → 3,3', 'pills_used': 10, 'pill_limit': 10, 'manual': True}})
+    auto = feature.store.snapshot()['bloodmoon']['auto']
+    assert (auto['pill_limit'], auto['seek']) == (20, False)
+    assert panel.auto_pill_limit.value() == 20
+    assert '复活丹 10/10' in panel.auto_status.text() and '+10' in panel.auto_status.text()
+    for patch, key in (({'auto': {'pill_limit': -1}}, '复活丹'), ({'auto': {'low_energy': 'x'}}, '低耐力'), ({'profile': 'x'}, '运行模式')):
+        with pytest.raises(ValueError, match=key):
+            feature.store.set_bloodmoon(patch)
+
+
+def test_march_target_and_strike_show_and_can_be_cleared(app, tmp_path):
+    feature = build(FakeTransport(), tmp_path)
+    panel = feature.panel
+    assert not panel.strike_clear.isEnabled() and '双击' in panel.strike_label.text()
+    feature._display_automation({'stream_id': 'target', 'march_target': {'x': 3, 'y': 7}, 'strike': None})
+    assert '(3,7)' in panel.strike_label.text() and '设为强攻' in panel.strike_label.text() and panel.strike_clear.isEnabled()
+    feature._display_automation({'stream_id': 'target', 'march_target': {'x': 3, 'y': 7}, 'strike': {'x': 3, 'y': 7}})
+    assert '强攻中' in panel.strike_label.text()
+    fired = []
+    panel.target_clear_requested.connect(lambda: fired.append(True))
+    panel.strike_clear.click()
+    assert fired == [True]
+    feature._display_automation({'stream_id': 'target', 'march_target': None, 'strike': None})
+    assert '未设置' in panel.strike_label.text() and not panel.strike_clear.isEnabled()
+
+
+def test_experimental_attack_features_default_off(app, tmp_path):
+    feature = build(FakeTransport(), tmp_path)
+    attack = feature.store.snapshot()['bloodmoon']['attack']
+    assert (attack['revive_spam'], attack['revive_spam_ms'], attack['auto_tune'], attack['adaptive_shots']) == (False, 30, False, False)
+    feature.panel.attack_adaptive_shots.setChecked(True)
+    assert feature.store.snapshot()['bloodmoon']['attack']['adaptive_shots'] is True
+    panel = feature.panel
+    assert not panel.attack_revive_spam.isChecked() and not panel.attack_auto_tune.isChecked()
+    panel.attack_revive_spam.setChecked(True)
+    panel.attack_revive_spam_ms.setValue(50)
+    attack = feature.store.snapshot()['bloodmoon']['attack']
+    assert (attack['revive_spam'], attack['revive_spam_ms']) == (True, 50)
+    with pytest.raises(ValueError, match='revive_spam_ms'):
+        feature.store.set_bloodmoon({'attack': {'revive_spam_ms': 5}})
+
+
+def test_timing_text_summarizes_calibration():
+    from package.plugin_manager.features.season import _timing_text
+    text = _timing_text({'challenge': {'low': 147, 'high': 161, 'source': 'challenge', 'count': 12},
+                         'shots': {'1': {'sent': 10, 'accepted': 6}, '2': {'sent': 4, 'accepted': 3}},
+                         'landing_offset_median': 9, 'gap_ms': 19})
+    assert text == '落地延迟 147～161ms（挑战，12 个挑战样本）；两发间隔 19ms；第一发 6/10，第二发 3/4；落地偏移中位 9ms'
+    text = _timing_text({'challenge': {'low': 147, 'high': 161, 'source': 'challenge', 'count': 12},
+                         'shot_modes': {'arrival': 'early', 'guard': 'double'}, 'gap_ms': 19})
+    assert text.endswith('；发射方式 到达早单发、守卫结束双发')
 
 
 @pytest.mark.parametrize('invalid', [0, 1, 'true', None])
@@ -672,26 +786,27 @@ def test_flags_read_only_local_snapshot_and_clear_on_reset(app,tmp_path):
     asyncio.run(run())
 
 
-def test_event_attack_mode_defaults_persists_and_disables_predictive_controls(app, tmp_path):
+def test_predictive_attack_mode_is_default_and_event_mode_disables_predictive_controls(app, tmp_path):
     feature = build(FakeTransport(), tmp_path)
     panel = feature.panel
-    assert feature.store.snapshot()['bloodmoon']['attack']['mode'] == 'event'
-    assert panel.attack_mode.currentData() == 'event'
+    assert feature.store.snapshot()['bloodmoon']['attack']['mode'] == 'predictive'
+    assert panel.attack_mode.currentData() == 'predictive'
+    assert panel.attack_lead.isEnabled() and panel.attack_interval.isEnabled()
+
+    panel.attack_mode.setCurrentIndex(panel.attack_mode.findData('event'))
     assert not panel.attack_lead.isEnabled()
     assert not panel.attack_dynamic_lead.isEnabled()
     assert not panel.attack_interval.isEnabled()
+    assert not panel.attack_calibrate.isEnabled()
     assert panel._attack_patch()['attack']['mode'] == 'event'
-
-    panel.attack_mode.setCurrentIndex(panel.attack_mode.findData('predictive'))
-    assert panel.attack_lead.isEnabled()
-    assert PluginConfigStore(feature.store.path).snapshot()['bloodmoon']['attack']['mode'] == 'predictive'
+    assert PluginConfigStore(feature.store.path).snapshot()['bloodmoon']['attack']['mode'] == 'event'
 
     legacy = feature.store.snapshot()
     del legacy['bloodmoon']['attack']['mode']
     feature.store.path.write_text(json.dumps(legacy), encoding='utf-8')
     restored = PluginConfigStore(feature.store.path)
-    assert restored.snapshot()['bloodmoon']['attack']['mode'] == 'event'
-    assert BloodmoonPanel(restored).attack_mode.currentData() == 'event'
+    assert restored.snapshot()['bloodmoon']['attack']['mode'] == 'predictive'
+    assert BloodmoonPanel(restored).attack_mode.currentData() == 'predictive'
 
 
 @pytest.mark.parametrize('mode', ['invalid', '', None, 1, True, [], {}])
@@ -710,3 +825,45 @@ def test_event_attack_mode_sent_to_game_configuration(app, tmp_path):
     asyncio.run(feature._sync_automation(settings))
     calls = [call[1] for call in transport.calls if isinstance(call, tuple) and call[0] == 'automationConfigure']
     assert calls and calls[-1]['attack']['mode'] == 'event'
+
+
+def test_farm_settings_are_independent_and_execution_is_global(app, tmp_path):
+    feature = build(FakeTransport(), tmp_path)
+    panel = feature.panel
+    panel.attack_mode.setCurrentIndex(1)
+    panel.sub_switches["attack"].setChecked(True)
+    panel.profile.setCurrentIndex(1)
+    assert panel.attack_box.isHidden() and not panel.farm_box.isHidden()
+    assert not panel.timing.isHidden() and panel.reserve.value() == 1000
+    panel.reserve.setValue(1250)
+    panel.farm_switches["enabled"].setChecked(True)
+    panel.speed_interval.setValue(1.5)
+    panel.sub_switches["speed_up"].setChecked(True)
+    feature._display_automation({"overlay_controls": {"seq": 1, "patch": {"farm": {"escape": True, "reserve_ms": 4}}}})
+    cfg = feature.store.snapshot()["bloodmoon"]
+    assert cfg["farm"] == dict(enabled=True, escape=True, march=True, mark=True, interval_seconds=1.5, reserve_ms=1250)
+    assert cfg["attack"]["enabled"] and not cfg["speed_up"]["enabled"]
+    asyncio.run(feature._sync_automation(cfg))
+    payload = next(v for k, v in feature.transport.calls if k == "automationConfigure")
+    assert payload["execution"] == "predictive" and payload["profile"] == "farm"
+    panel.profile.setCurrentIndex(0)
+    assert panel.speed_interval.value() == 0 and not panel.attack_box.isHidden()
+    assert panel.attack_mode.currentData() == "predictive"
+    panel.attack_mode.setCurrentIndex(0)
+    assert panel.timing.isHidden()
+    panel.profile.setCurrentIndex(1)
+    assert panel.reserve.value() == 1250 and panel.speed_interval.value() == 1.5
+    for bad in ({"profile": "bad"}, {"farm": {"reserve_ms": -1}}, {"farm": {"march": 1}}):
+        with pytest.raises(ValueError):
+            feature.store.set_bloodmoon(bad)
+
+
+def test_fixed_power_cap_fills_once_per_role(app, tmp_path):
+    feature = build(FakeTransport(), tmp_path)
+    for role, power, expected in [(11, 100000, 10), (11, 200000, 10), (22, 300000, 30), (11, 400000, 10)]:
+        feature._display_automation(dict(self_id=role, self_power=power))
+        assert feature.panel.attack_limit.value() == expected
+    feature.panel.attack_limit.setValue(7)
+    feature._display_automation(dict(self_id=22, self_power=800000))
+    feature._display_automation(dict(self_id=11, self_power=900000))
+    assert feature.panel.attack_limit.value() == 7

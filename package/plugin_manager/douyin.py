@@ -20,7 +20,7 @@ import uuid
 import psutil
 from PySide6.QtCore import QObject, QTimer, Signal
 
-from .transport import PluginTransport, ContextDestroyed
+from .transport import PluginTransport, ContextDestroyed, CommandPending
 from package.js_injection.runtime_toggle import (
     build_runtime_toggle_disable_expression, build_runtime_toggle_enable_expression,
 )
@@ -36,20 +36,117 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def atomic_json(path, data):
+# A platform read (the game polls its mailbox) or an antivirus scan can hold the
+# destination open on Windows, which makes the rename fail with WinError 5.
+# Slow machines have been seen holding it longer than 50ms, so back off for ~2s.
+REPLACE_DELAYS = (.01, .02, .03, .05, .05, .1, .1, .15, .2, .25, .3, .4, .4)
+
+
+def lock_holders(*paths):
+    """Windows 重启管理器查出正在占用这些文件的进程，如「douyin.exe(1234)」「360tray.exe(88)」。
+
+    只用于写文件失败后的诊断，查不到或非 Windows 时返回空列表，不抛异常。
+    """
+    if os.name != 'nt':
+        return []
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class UniqueProcess(ctypes.Structure):
+            _fields_ = [('pid', wintypes.DWORD), ('start', wintypes.FILETIME)]
+
+        class ProcessInfo(ctypes.Structure):
+            _fields_ = [('process', UniqueProcess), ('app', ctypes.c_wchar * 256),
+                        ('service', ctypes.c_wchar * 64), ('type', ctypes.c_int),
+                        ('status', wintypes.ULONG), ('session', wintypes.DWORD), ('restartable', wintypes.BOOL)]
+
+        rm = ctypes.WinDLL('rstrtmgr')
+        handle = wintypes.DWORD()
+        key = ctypes.create_unicode_buffer(33)
+        if rm.RmStartSession(ctypes.byref(handle), 0, key):
+            return []
+        try:
+            names = [str(Path(p)) for p in paths if Path(p).exists()]
+            if not names:
+                return []
+            files = (wintypes.LPCWSTR * len(names))(*names)
+            if rm.RmRegisterResources(handle, len(names), files, 0, None, 0, None):
+                return []
+            needed, count, reasons = wintypes.UINT(0), wintypes.UINT(0), wintypes.DWORD()
+            result = rm.RmGetList(handle, ctypes.byref(needed), ctypes.byref(count), None, ctypes.byref(reasons))
+            if result not in (0, 234) or not needed.value:
+                return []
+            infos = (ProcessInfo * needed.value)()
+            count = wintypes.UINT(needed.value)
+            if rm.RmGetList(handle, ctypes.byref(needed), ctypes.byref(count), infos, ctypes.byref(reasons)):
+                return []
+            holders = []
+            for info in infos[:count.value]:
+                pid = info.process.pid
+                try:
+                    name = psutil.Process(pid).name()
+                except (psutil.Error, OSError):
+                    name = info.app or '未知进程'
+                holders.append(f'{name}({pid})')
+            return holders
+        finally:
+            rm.RmEndSession(handle)
+    except Exception:
+        return []
+
+
+def _replace_failed(path, temporary, waited_ms, attempts):
+    LOG.error('写入抖音命令文件失败：%s，重试 %s 次共 %.0fms 仍被占用；占用进程=%s；目标存在=%s 只读=%s',
+              path.name, attempts, waited_ms, lock_holders(path, temporary) or '未查到',
+              path.exists(), path.exists() and not os.access(path, os.W_OK))
+
+
+def _replace_slow(path, waited_ms, attempts):
+    # 偶尔一次正常；频繁出现说明有程序（常见为杀毒软件）在扫描抖音缓存目录。
+    if waited_ms >= 100:
+        LOG.warning('抖音命令文件被占用，重试 %s 次共 %.0fms 后写入成功：%s', attempts, waited_ms, path.name)
+
+
+def _prepare_json(path, data):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(path.name + '.tmp')
     temporary.write_text(json.dumps(data, ensure_ascii=False, allow_nan=False), encoding='utf-8')
-    # A simultaneous platform read can briefly hold the destination on Windows.
-    for attempt in range(6):
+    return path, temporary
+
+
+def atomic_json(path, data):
+    path, temporary = _prepare_json(path, data)
+    started = time.monotonic()
+    for attempt, delay in enumerate((*REPLACE_DELAYS, None)):
         try:
             os.replace(temporary, path)
-            break
+            if attempt:
+                _replace_slow(path, (time.monotonic() - started) * 1000, attempt)
+            return
         except PermissionError:
-            if attempt == 5:
+            if delay is None:
+                _replace_failed(path, temporary, (time.monotonic() - started) * 1000, attempt)
                 raise
-            time.sleep(.01)
+            time.sleep(delay)
+
+
+async def atomic_json_async(path, data):
+    """Same as atomic_json, but waits without blocking the event loop."""
+    path, temporary = _prepare_json(path, data)
+    started = time.monotonic()
+    for attempt, delay in enumerate((*REPLACE_DELAYS, None)):
+        try:
+            os.replace(temporary, path)
+            if attempt:
+                _replace_slow(path, (time.monotonic() - started) * 1000, attempt)
+            return
+        except PermissionError:
+            if delay is None:
+                _replace_failed(path, temporary, (time.monotonic() - started) * 1000, attempt)
+                raise
+            await asyncio.sleep(delay)
 
 
 def douyin_ready():
@@ -114,6 +211,7 @@ return {resident_id:id,capabilities:['lazy-v1']};
         template = manager.joinpath('douyin_bridge.js').read_text(encoding='utf-8')
         legion_source=manager.joinpath('legion_runtime.js').read_text(encoding='utf-8-sig')
         bundle=bundle[:-1]+',legionRead:async function(id){\n'+legion_source+'\nreturn readLegionPerspective(g,id);}}'
+        bundle=bundle[:-1]+',legionBargainRead:async function(){\n'+legion_source+'\nreturn await readLegionBargain(g);}}'
         insight_source=manager.joinpath('season_insight_runtime.js').read_text(encoding='utf-8-sig')
         bundle=bundle[:-1]+',seasonInsight:async function(op,args){\n'+insight_source+'\nreturn await seasonInsight(g,op,args);}}'
         boss_source=manager.joinpath('legion_boss_runtime.js').read_text(encoding='utf-8-sig')
@@ -121,9 +219,10 @@ return {resident_id:id,capabilities:['lazy-v1']};
         flag_source=manager.joinpath('flag_upgrade_runtime.js').read_text(encoding='utf-8-sig')
         bundle=bundle[:-1]+',flagUpgradeRead:async function(){\n'+flag_source+'\nreturn await readFlagUpgrade(g);}}'
         from .build_info import current as current_build
-        if not current_build().is_release:
-            auction_source=manager.joinpath('auction_runtime.js').read_text(encoding='utf-8-sig')
-            bundle=bundle[:-1]+',auctionCall:async function(op,keys,kind){\n'+auction_source+'\nreturn await auctionCommand(g,op,keys,kind);}}'
+        # 发行版只开放酆都拍卖：VM 侧同样拒绝鬼门关拍卖助手。
+        auction_guard="if(kind!=='theater')throw Error('发行版不开放拍卖助手');\n" if current_build().is_release else ''
+        auction_source=manager.joinpath('auction_runtime.js').read_text(encoding='utf-8-sig')
+        bundle=bundle[:-1]+',auctionCall:async function(op,keys,kind){\n'+auction_guard+auction_source+'\nreturn await auctionCommand(g,op,keys,kind);}}'
         material = template.replace('__BRIDGE_STATIC_SCRIPTS__',bundle)
         self.build = sha((self.token+material).encode())
         return material.replace('__BRIDGE_TOKEN__',json.dumps(self.token)).replace('__BRIDGE_BUILD__',json.dumps(self.build))
@@ -188,6 +287,24 @@ return {resident_id:id,capabilities:['lazy-v1']};
                 return value
         return None
 
+    def command_probe(self, sequence=None):
+        """命令未完成时的游戏端快照：是否已取走命令、是否忙、心跳多久没更新、主线程最长卡顿。"""
+        try:
+            value = json.loads(self.mailbox('state').read_text(encoding='utf-8-sig'))
+            if not isinstance(value, dict) or value.get('token') != self.token:
+                return {'state': 'unreadable'}
+        except (OSError, ValueError, TypeError) as exc:
+            return {'state': type(exc).__name__}
+        last = value.get('lastSequence')
+        stall = value.get('stall') if isinstance(value.get('stall'), dict) else {}
+        probe = {'phase': value.get('phase'), 'busy': value.get('busy'), 'hall': value.get('hall'),
+                 'heartbeat_age_ms': round(time.time() * 1000 - float(value.get('at') or 0)),
+                 'last_sequence': last, 'stall_count': stall.get('count'), 'stall_last_ms': stall.get('last'),
+                 'stall_max_ms': stall.get('max'), 'bridge_error': str(value.get('error') or '')[:200]}
+        if sequence is not None and isinstance(last, int):
+            probe['picked_up'] = last >= sequence
+        return probe
+
     def log_diagnostics(self):
         """Read only allowlisted fields. Never log tokens, commands or battle data."""
         reason='ok';value={};path=self.mailbox('state')
@@ -215,6 +332,7 @@ return {resident_id:id,capabilities:['lazy-v1']};
         # Keep errors bounded; some SDK errors contain the full JS stack.
         fields['bridge_error']=str(value.get('error') or '')[:500]
         fields['cleanup_error']=str(value.get('cleanup_error') or '')[:300]
+        fields['stall']=value.get('stall')
         fields['storage_reserve']=value.get('storage_reserve')
         fields['storage_cleanup']=value.get('storage_cleanup')
         LOG.info('抖音连接诊断：%s',json.dumps(fields,ensure_ascii=False))
@@ -340,9 +458,10 @@ class DouyinTransport(PluginTransport):
             if time.monotonic() >= next_notice:
                 bridge=self.cache.status() or {}
                 logging.getLogger('plugin_manager').warning(
-                    '抖音命令仍在等待回执：action=%s id=%s bridge_phase=%s busy=%s cleanup=%s chunk=%s',
+                    '抖音命令仍在等待回执：action=%s id=%s bridge_phase=%s busy=%s cleanup=%s chunk=%s 游戏端=%s',
                     pending.get('action'),pending.get('id'),bridge.get('phase'),bridge.get('busy'),
-                    bridge.get('cleanup_pending'),pending.get('_reply_ack'))
+                    bridge.get('cleanup_pending'),pending.get('_reply_ack'),
+                    json.dumps(self.cache.command_probe(pending.get('sequence')),ensure_ascii=False))
                 next_notice = time.monotonic() + 10.0
             if self._detached:
                 raise ContextDestroyed('插件已退出本地等待；远端操作结果未知，不重发')
@@ -423,7 +542,25 @@ class DouyinTransport(PluginTransport):
             if self._detached or self._closing_requested and not cleanup:
                 raise ContextDestroyed('插件正在退出，不再发送新操作')
             if self._pending_file:
-                raise RuntimeError('前次抖音命令未确认，禁止发送新命令')
+                # 上一条命令的调用方已超时放弃，但游戏可能只是忙（例如批量模拟），回执稍后才到。
+                # 先接着等它的回执（不重发），确认后再发本条，避免一次超时卡死后续所有命令。
+                old=self._pending_file
+                waiting=time.monotonic()
+                try:
+                    await self._reply(old, timeout_ms)
+                    LOG.info('上一条抖音命令的回执迟到 %.1fs 后收到，继续发送：旧 action=%s 新 action=%s',
+                             time.monotonic()-waiting,old.get('action'),action)
+                except asyncio.TimeoutError:
+                    LOG.warning('上一条抖音命令仍无回执，本条未发送：旧 action=%s id=%s 新 action=%s 游戏端=%s',
+                                old.get('action'),old.get('id'),action,
+                                json.dumps(self.cache.command_probe(old.get('sequence')),ensure_ascii=False))
+                    raise CommandPending('前次抖音命令未确认，禁止发送新命令') from None
+                except ContextDestroyed:
+                    raise
+                except RuntimeError:
+                    # 上一条命令自身执行失败；它的回执已确认，与本条无关。
+                    if self._pending_file:
+                        raise
             if not self.cdp.is_connected():
                 raise ContextDestroyed('抖音本地通道尚未连接或上下文已变化')
             self._sequence = max(self._sequence, (self.cache.status() or {}).get('lastSequence',0))+1
@@ -439,7 +576,7 @@ class DouyinTransport(PluginTransport):
             self._pending_file=command
             try:
                 try:
-                    atomic_json(self.cache.mailbox('command'),command)
+                    await atomic_json_async(self.cache.mailbox('command'),command)
                 except (OSError,ValueError):
                     self._pending_file=None
                     raise
@@ -450,8 +587,9 @@ class DouyinTransport(PluginTransport):
                              action,key[2],command['id'],elapsed,type(result).__name__,command.get('_reply_chars',0))
                 return result
             except Exception as exc:
-                LOG.exception('抖音命令失败：action=%s op=%s id=%s elapsed=%.3fs error_type=%s',
-                              action,key[2],command['id'],time.monotonic()-started,type(exc).__name__)
+                LOG.exception('抖音命令失败：action=%s op=%s id=%s elapsed=%.3fs error_type=%s 游戏端=%s',
+                              action,key[2],command['id'],time.monotonic()-started,type(exc).__name__,
+                              json.dumps(self.cache.command_probe(command['sequence']),ensure_ascii=False))
                 self.cache.log_diagnostics()
                 raise
 
@@ -585,8 +723,8 @@ class DouyinTransport(PluginTransport):
     async def dismiss_startup(self): return await self._rpc('dismiss-startup', timeout_ms=2000)
     async def auction_call(self, op, payload=None, *, kind='war'):
         from .build_info import current as current_build
-        if current_build().is_release:raise RuntimeError('发行版不开放拍卖助手')
         if op not in ('status','prepare','arm','stop') or kind not in ('war','theater'):raise ValueError('未知拍卖操作')
+        if current_build().is_release and kind!='theater':raise RuntimeError('发行版不开放拍卖助手')
         return await self._rpc('auction-call',{'op':op,'keys':(payload or {}).get('keys',[]),'kind':kind},timeout_ms=4000)
     async def season_capture(self):
         return await self._rpc('season-capture', timeout_ms=3000)
@@ -598,6 +736,8 @@ class DouyinTransport(PluginTransport):
         return await self._rpc('legion-read', {'id':legion_id}, timeout_ms=8000)
     async def legion_boss_read(self):
         return await self._rpc('legion-boss-read', {}, timeout_ms=30000)
+    async def legion_bargain_read(self):
+        return await self._rpc('legion-bargain-read', {}, timeout_ms=5000)
     async def flag_upgrade_read(self):
         return await self._rpc('flag-upgrade-read', {}, timeout_ms=15000)
     async def legion_scan_call(self, op, value=None):

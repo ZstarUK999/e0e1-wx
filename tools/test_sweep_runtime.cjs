@@ -776,6 +776,23 @@ test('home closes normal pages and waits for full close even if main is covered'
   assert.equal(f.requests.length,0);
 });
 
+test('home dismisses item details before dungeon and never through a blocking dialog',async()=>{
+  const f=fixture(), order=[];
+  const tip=f.cfg.ItemTipsUI={id:'ItemTipsUI'}, dungeon=f.cfg.DungeonStageUI={id:'DungeonStageUI'};
+  const unknown={id:'PaymentConfirm'};
+  f.windows.set(dungeon,{view:{btn_close:f.inputButton('close-dungeon',()=>{order.push('dungeon');f.windows.delete(dungeon);})}});
+  f.windows.set(tip,{async close(){order.push('tip');f.windows.delete(tip);}});
+  f.windows.set(unknown,{});
+  assert.equal((await f.runtime.dispatch('home')).status,'unavailable');
+  assert.deepEqual(order,[]);
+  f.windows.delete(unknown);
+  assert.equal((await f.runtime.dispatch('inspect')).value.safe,false);
+  assert.equal((await f.runtime.dispatch('home')).status,'ok');
+  assert.deepEqual(order,['tip','dungeon']);
+  assert.equal(f.windows.size,1);
+  assert.equal(f.requests.length,0);
+});
+
 test('home never closes a battle even if other closable pages exist',async()=>{
   const f=fixture();let closed=false;
   f.windows.set(f.cfg.PetUI,{close(){closed=true;f.windows.delete(f.cfg.PetUI);}});

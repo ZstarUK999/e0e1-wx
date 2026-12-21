@@ -12,6 +12,10 @@
   let busy = false, stopped = false, lastError = '';
   let lastAutomationAt = 0;
   let readingCommand=false,disposed=false;
+  // Main-thread stalls: a 500ms pulse that fires much later means the game thread was blocked
+  // (for example by a batch simulation), so commands and receipts could not be handled meanwhile.
+  const stall = {count:0, last:0, max:0, maxAt:0};
+  let lastPulse = Date.now();
   function readCommand(){
     if(typeof fs.readFile!=='function' || typeof setTimeout!=='function')return read('command');
     return new Promise(resolve=>{
@@ -329,7 +333,7 @@
         phase: stopped ? (cleanupPending || busy || residentPending() || transfer ? 'stopping' : 'stopped') : 'running',
         resident_stopped: !!(g.__e0e1PluginRuntime && g.__e0e1PluginRuntime.stopped),
         resident_pending: residentPending(), reusable: reusableResident(), cleanup_pending:cleanupPending, cleanup_error:cleanupError,
-        protocol: 'static-v1', storage_reserve: storageReserve, storage_cleanup: storageCleanup, storage_probe: storageProbe, automation: g.__e0e1AutomationOverlay ? g.__e0e1AutomationOverlay.snapshot() : null, player_id: playerId, error: lastError, keep_alive: {...keepAlive}});
+        protocol: 'static-v1', stall: {...stall}, storage_reserve: storageReserve, storage_cleanup: storageCleanup, storage_probe: storageProbe, automation: g.__e0e1AutomationOverlay ? g.__e0e1AutomationOverlay.snapshot() : null, player_id: playerId, error: lastError, keep_alive: {...keepAlive}});
     } catch (e) { lastError = errorText(e); }
   }
   function receipt(value) { return typeof value === 'string' ? JSON.parse(value) : value; }
@@ -380,7 +384,7 @@
       case 'battle-assist-timing': return g.__e0e1BattleAssist ? g.__e0e1BattleAssist.timingPreview() : [];
       case 'dismiss-startup': return staticScripts.dismissStartup();
       case 'auction-call': {
-        if(typeof staticScripts.auctionCall!=='function')throw Error('发行版不开放拍卖助手');
+        if(typeof staticScripts.auctionCall!=='function')throw Error('拍卖脚本未加载');
         return staticScripts.auctionCall(args.op,args.keys || [],args.kind || 'war');
       }
       case 'season-capture': {
@@ -397,6 +401,7 @@
         return (await resident.ensure('friend_simulation'))(args);
       case 'legion-read': return staticScripts.legionRead(args.id);
       case 'legion-boss-read': return staticScripts.legionBossRead();
+      case 'legion-bargain-read': return staticScripts.legionBargainRead();
       case 'flag-upgrade-read': return staticScripts.flagUpgradeRead();
       case 'legion-scan': throw Error('已停用阴司扫描');
       case 'damage-status': return typeof g.damageCurveStatus === 'function' ? g.damageCurveStatus() : null;
@@ -477,7 +482,15 @@
       if(screenWrapper && g.tt.setKeepScreenOn===screenWrapper)g.tt.setKeepScreenOn=screenOriginal;} catch (_) {}
     g.__e0e1PluginRuntime?.features?.friend_simulation?.stop();
     disposed=true;clearInterval(tick);clearInterval(transferPump);clearInterval(pulse);clearInterval(replay); }};
-  const pulse = setInterval(heartbeat, 500);
+  const pulse = setInterval(function () {
+    const now = Date.now(), gap = now - lastPulse - 500;
+    lastPulse = now;
+    if (gap >= 1000) {
+      stall.count++; stall.last = gap;
+      if (gap > stall.max) { stall.max = gap; stall.maxAt = now; }
+    }
+    heartbeat();
+  }, 500);
   const tick = setInterval(function () {
     if (!busy) poll().catch(e => {lastError = errorText(e); heartbeat();});
   }, 100);

@@ -41,12 +41,12 @@ MODE_DEBUG = "debug"
 # 没写到的项在运行时一律视为开启，所以老产物和源码运行不受影响。
 KNOWN_TASKS: tuple[str, ...] = (
     "sanshi_tombs", "artifact_tombs", "sanshi_raid", "artifact_raid",
-    "sanshi_fill", "artifact_fill", "energy", "offline_reward", "arena", "free_summon", "pet_hatch", "pet_fodder",
+    "sanshi_fill", "artifact_fill", "energy", "offline_reward", "boss_daily", "arena", "free_summon", "pet_hatch", "pet_fodder",
     "auction_prepare", "fengdu_auction_prepare",
 )
 KNOWN_PANELS: tuple[str, ...] = (
     "global", "daily", "bloodmoon", "voice", "flag_upgrade", "player", "treasure", "damage", "debug",
-    "energy", "mines", "arena", "pet_hatch", "daily_auctions",
+    "energy", "mines", "arena", "boss_daily", "pet_hatch", "daily_auctions",
 )
 
 # 运行时按 __file__ 相对定位读取的资源：源码在 package/ 下，冻结后落在
@@ -55,6 +55,12 @@ RESOURCES: tuple[tuple[str, str], ...] = (
     ("package/daily_tasks/daily_runtime.js", "package/daily_tasks"),
     ("package/daily_tasks/sweep_runtime.js", "package/daily_tasks"),
     ("package/daily_tasks/routine_runtime.js", "package/daily_tasks"),
+    ("package/daily_tasks/boss_training.js", "package/daily_tasks"),
+    ("package/daily_tasks/boss_runtime.js", "package/daily_tasks"),
+    ("package/plugin_manager/boss_timing.js", "package/plugin_manager"),
+    ("package/plugin_manager/pve_ui.js", "package/plugin_manager"),
+    ("package/plugin_manager/gate_runtime.js", "package/plugin_manager"),
+    ("package/plugin_manager/pve_strategy.js", "package/plugin_manager"),
     ("package/plugin_manager/desire_runtime.js", "package/plugin_manager"),
     ("package/plugin_manager/automation_overlay.js", "package/plugin_manager"),
     ("package/plugin_manager/pve_assist_overlay.js", "package/plugin_manager"),
@@ -178,14 +184,26 @@ EXCLUDED_MODULES: tuple[str, ...] = (
 )
 
 
+def git_commit() -> str:
+    """当前提交的短哈希；工作区有未提交改动时加 +dirty。取不到返回空串。"""
+    try:
+        commit = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, capture_output=True,
+                                text=True, timeout=10, check=True).stdout.strip()
+        dirty = subprocess.run(["git", "status", "--porcelain", "--untracked-files=no"], cwd=ROOT,
+                               capture_output=True, text=True, timeout=10, check=True).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return commit + ("+dirty" if dirty else "")
+
+
 def write_build_info(*, mode: str, version: str) -> Path:
-    """把构建模式、版本写进产物；客户端靠它区分调试版和正式版。"""
+    """把构建模式、版本、打包时间和提交写进产物；客户端靠它区分调试版和正式版，日志靠它认出是哪个包。"""
+    from datetime import datetime
     target_path = BUILD_DIR / "bundle" / "build.json"
     target_path.parent.mkdir(parents=True, exist_ok=True)
-    target_path.write_text(
-        json.dumps({"mode": mode, "version": version}, ensure_ascii=False, indent=2),
-        encoding="utf-8",
-    )
+    info = {"mode": mode, "version": version, "built": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "commit": git_commit()}
+    target_path.write_text(json.dumps(info, ensure_ascii=False, indent=2), encoding="utf-8")
     return target_path
 
 
@@ -314,8 +332,6 @@ def build_command(
         # 白名单模块是运行时才 import 的，必须显式收进去
         command += ["--hidden-import", "package.plugin_manager.whitelist_data"]
     for source, destination in RESOURCES:
-        if release_build and source == "package/plugin_manager/auction_runtime.js":
-            continue
         if not (ROOT / source).exists():
             print(f"[warn] 资源缺失，跳过：{source}")
             continue
@@ -337,8 +353,6 @@ def verify_release_bundle(target: Path, onefile: bool = False) -> None:
     for name, entry in archive.toc.items():
         if entry[-1] == "z":
             names.update(archive.open_embedded_archive(name).toc)
-    if not onefile and (target / "_internal/package/plugin_manager/auction_runtime.js").exists():
-        raise RuntimeError("发行包包含开发专用拍卖助手脚本，请完整重建")
     if "package.plugin_manager.whitelist_data" not in names:
         raise RuntimeError("发行包缺少白名单模块，请完整重建，不能使用 --skip-build")
 

@@ -133,7 +133,7 @@ publish.bat [版本号]                      # 构建 + 上传 + 发布（调用
 | `battle-assist.md` | PVE 辅助 · 控制链 |
 | `damage-source-audit.md` | 伤害报告：记录与分析分离、用词核对 |
 | `bloodmoon-audit-2026-10-17.md`、`bloodmoon-audit/` | 血月功能复核（微信/抖音包比对） |
-| `legion-cross-battle.md`、`legion-scan.md` | 阴司透视：跨服战场、区段扫描 |
+| `legion-cross-battle.md`、`legion-scan.md`、`legion-bargain.md` | 阴司透视：跨服战场、区段扫描、砍一刀盘点 |
 | `auction-assistant.md`、`fengdu-auction.md` | 拍卖助手、酆都拍卖（仅开发版） |
 | `flag-upgrade.md` | 战旗升级预测 |
 | `player-pvp-estimate.md` | 玩家详情 PVP 加成预估 |
@@ -149,6 +149,10 @@ publish.bat [版本号]                      # 构建 + 上传 + 发布（调用
 - **游戏操作安全**：明确未执行的操作可重试（`RetryableTaskError` / `TaskDeferredError`），**结果未知的一律不重试**（`ExecutionUncertain`），合成、购买等不可逆操作必须有服务端回执确认。
 - **只读优先**：探针、导出、透视功能不得触发游戏内写操作；会消耗资源的功能需显式开关，后台新增开关默认关闭。
 - **被动截获优先（2026-12-14 起）**：为降低服务器负载，不再新增插件自己发起的批量/轮询请求。阴司区段扫描、血月全场扫描、语音辅助已隐藏关闭。战旗探测只读战场快照和当前账号已截获的资料。本阴司成员从阴司界面读取。巅峰斗法只读取已加载分组，手动读取按钮可打开原生页面，后台轮询不得打开页面。血月透视排名/战报、本阴司战绩、跨服 Boss 只读游戏界面已收到的回包：`season_insight_runtime.js` 的 `e0e1PassiveInstall` 在 `Isolate.prototype.send` 上挂只读钩子，玩家打开对应游戏界面时复制回包到 `globalThis.__e0e1Passive`；`runtime.py` 的 `_poll_passive_capture` 每 5 秒看一次，有新数据就自动重读。
+- **拉取数据的默认做法（2026-12-21 起）**：除用户特别要求的情况外，凡是要从服务器拿的数据，一律先进入对应的游戏界面，由游戏自己发请求，插件只用 `Isolate.prototype.send` 上的被动钩子分析回包拿数据。进入界面只有两种方式：玩家手动前往，或插件模拟 UI 点击跳转。**用哪种取决于需求，每个功能实现前先和用户核实，不要自己定。**
+  - 禁止插件直接调用游戏的请求函数（`SERVICE(...)`、模块的 `refresh` / `requestInfo` / `sendXxx` 等）。
+  - 游戏后台自己发的刷新（登录、跨天、通关、推送触发的静默刷新等）不能当数据来源：钩子要按「对应界面正开着」过滤。例：砍一刀盘点只记录砍一刀页开着时截获的 `legion_getgroupbuyinginfo` / `legion_groupbuyingbargaining`，成员名单取自阴司大厅的 `legion_getlegioninfo` 回包。
+  - 插件侧可以定期查钩子的序号（`season_insight('passive')`，本地读取，不发请求），有新回包才重读；不得为了刷新数据而定期跳转界面。
 - **多平台**：微信 / 抖音 / 应用宝复用同一份 JS 运行时与功能代码，差异只在 transport；平台相关数据按平台隔离（如 `player_pvp.py`）。
 - **发行版与开发版**：拍卖类等功能只在开发版出现，发行版既隐藏面板也不打包对应 JS（见 `feature_flags.py`、`build_info.py`）。
 - **向后兼容配置**：升级旧 `plugins.json` 时保留用户原值，新增项给默认值。

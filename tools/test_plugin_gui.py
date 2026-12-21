@@ -60,7 +60,7 @@ def test_store_defaults_independent_and_only_configuration(app, tmp_path):
     assert state["treasure"] == {"enabled": False, "auto_dump": False, "overlay": False, "refresh_seconds": 30}
     assert state["damage"] == {"enabled": False, "auto_csv": True}
     assert not state["daily"]["enabled"]
-    assert len(state["daily"]["tasks"]) == 17
+    assert len(state["daily"]["tasks"]) == 18
     assert not any(t["enabled"] for t in state["daily"]["tasks"].values())
     assert not state["player"]["enabled"]
     assert not store.path.exists()
@@ -79,7 +79,7 @@ def test_new_gui_defaults_do_not_depend_on_editable_cli_configuration(app, tmp_p
             raise ValueError("旧CLI配置损坏")
         monkeypatch.setattr(s, "load_config", invalid_legacy)
     store = s.PluginConfigStore(tmp_path / "plugins.json")
-    assert len(store.snapshot()["daily"]["tasks"]) == 17
+    assert len(store.snapshot()["daily"]["tasks"]) == 18
     assert store.snapshot()["daily"]["tasks"]["energy"]["params"]["trigger_ratio"] == 0.9
     assert not store.snapshot()["daily"]["enabled"]
 
@@ -122,10 +122,10 @@ def test_tree_navigation_and_truthful_unconnected_state(window):
     assert children("player") == ["阴司透视"]
     assert children("auction") == ["酆都拍卖"]
     root = tree.topLevelItem(1)
-    assert [root.child(i).text(0) for i in range(root.childCount())] == ["日常扫荡", "鬼仆", "阴墟墓葬", "黄泉集市", "固定玩法", "阴司日常", "定时斗法", "定时拍卖准备"]
+    assert [root.child(i).text(0) for i in range(root.childCount())] == ["日常扫荡", "鬼仆", "阴墟墓葬", "黄泉集市", "固定玩法", "阴司日常", "首领对战", "定时斗法", "定时拍卖准备"]
     assert children("damage") == ["斗法模拟器"]
     assert not window.pages["friend_sim"].simulate.isEnabled()
-    assert set(window.pages) == {"global", "daily", "energy", "pet_hatch", "mines", "arena", "daily_auctions", "routine_market", "routine_fixed", "routine_legion", "battle_assist", "control_chain", "zhongkui", "bloodmoon", "voice", "season_insight", "season_activity", "flag_upgrade", "player", "treasure", "legion", "auction", "fengdu_auction", "damage", "friend_sim", "desire", "debug"}
+    assert set(window.pages) == {"global", "daily", "energy", "pet_hatch", "mines", "arena", "daily_auctions", "routine_market", "routine_fixed", "routine_legion", "boss_daily", "battle_assist", "control_chain", "zhongkui", "bloodmoon", "voice", "season_insight", "season_activity", "flag_upgrade", "player", "treasure", "legion", "auction", "fengdu_auction", "damage", "friend_sim", "desire", "debug"}
     assert "未接入" in window.connection_label.text()
     assert not window.game_connected
     # 血月页已接入：有开关，但游戏与插件未就绪时按钮一律不可用。
@@ -143,7 +143,7 @@ def test_tree_navigation_and_truthful_unconnected_state(window):
 
 def test_root_only_switches_and_child_switch_sync(window):
     root = window.pages["daily"]
-    assert len(root.findChildren(QCheckBox)) == 19
+    assert len(root.findChildren(QCheckBox)) == 20
     assert not root.findChildren(QSpinBox)
     root.toggles["energy"].setChecked(True)
     child = window.task_panels["energy"]
@@ -571,8 +571,13 @@ def test_task_buttons_replace_context_menus_and_advanced_fields_start_collapsed(
     from PySide6.QtCore import Qt
     from PySide6.QtWidgets import QMessageBox
     spy = QSignalSpy(window.test_requested)
-    for panel in window.task_panels.values():
-        assert panel.test_button.text() == '测试执行'
+    for task_id, panel in window.task_panels.items():
+        if task_id == 'boss_daily':
+            assert panel.test_button.text() == '测试首领对战（本地演练）'
+        elif task_id in {'arena','sanshi_raid','artifact_raid','routine_legion','routine_fixed'}:
+            assert panel.test_button.text() == '测试流程（本地样例）'
+        else:
+            assert panel.test_button.text() == '测试执行'
         assert not panel.test_button.isEnabled()
         assert panel.advanced.isHidden()
         assert not panel.advanced_toggle.isChecked()

@@ -21,6 +21,19 @@ const context={};vm.createContext(context);vm.runInContext(fs.readFileSync(__dir
  await assert.rejects(()=>context.readLegionPerspective(g,'2'),/本阴司/);
  module.legionInfo=foreign;
  assert.equal(await context.readLegionPerspective(g,null),null);
+ // The game refreshes asynchronously after UI open. Neither the previous
+ // object nor an incomplete replacement is a fresh roster.
+ module.legionInfo=own;
+ module.refreshMyLegionInfo=()=>assert.fail('must not request directly');
+ delete g.UIManager.ins.viewParams.main;
+ let waits=0;
+ context.setTimeout=fn=>{
+   waits++;
+   module.legionInfo={id:1,memberNum:2,members:new Map(waits===1?[[7,{}]]:[[7,{}],[8,{}]])};
+   fn();
+ };
+ const refreshed=await context.readLegionPerspective(g,'own');
+ assert.equal(waits,2);assert.equal(refreshed.members.length,2);assert.equal(opens,2);
  assert.equal(requests,0);
  console.log('PASS own legion UI only');
 })().catch(e=>{console.error(e);process.exitCode=1;});

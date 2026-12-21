@@ -39,6 +39,7 @@ PAGE_TASKS = {
     "routine_market": ("routine_market",),
     "routine_fixed": ("routine_fixed",),
     "routine_legion": ("routine_legion",),
+    "boss_daily": ("boss_daily",),
 }
 
 
@@ -72,6 +73,7 @@ class PluginWindow(QMainWindow):
     configuration_changed = Signal(dict)
     test_requested = Signal(str, dict)
     stock_requested = Signal(str)
+    loadout_requested = Signal(str)
     # 斗法名单拉取：(任务ID, arena=普通斗法排行 / cross=巅峰分组)
     exclude_requested = Signal(str, str)
     automation_requested = Signal(bool)
@@ -135,7 +137,7 @@ class PluginWindow(QMainWindow):
         self._add_page("global", GlobalPanel(self.store))
         self._add_page("daily", DailyPanel(self.store))
         for key, title in (("energy", "日常扫荡与领取"), ("pet_hatch", "鬼仆：阴契解封与狗粮合成"), ("mines", "阴墟墓葬"),
-                           ("routine_market", "黄泉集市"), ("routine_fixed", "固定玩法"), ("routine_legion", "阴司日常"),
+                           ("routine_market", "黄泉集市"), ("routine_fixed", "固定玩法"), ("routine_legion", "阴司日常"), ("boss_daily", "首领对战"),
                            ("arena", "定时斗法"), ("daily_auctions", "定时拍卖准备")):
             if not panel_enabled(key) or not visible_tasks(key):
                 continue
@@ -151,9 +153,10 @@ class PluginWindow(QMainWindow):
         self._add_page("player", PlayerPanel(self.store))
         self._add_page("treasure", TreasurePanel(self.store))
         self._add_page("legion", LegionPanel(self.store))
+        # 发行版只开放酆都拍卖；鬼门关拍卖助手仍为调试版专用，根节点缺失时酆都拍卖自动提升为顶层。
         if not build_info().is_release:
             self._add_page("auction", AuctionPanel(self.store))
-            self._add_page("fengdu_auction", AuctionPanel(self.store,kind="theater"))
+        self._add_page("fengdu_auction", AuctionPanel(self.store,kind="theater"))
         self._add_page("damage", DamagePanel(self.store))
         from .friend_simulation import FriendSimulationPanel
         self._add_page("friend_sim", FriendSimulationPanel())
@@ -162,7 +165,7 @@ class PluginWindow(QMainWindow):
         from .polling_controls import install_switches
         install_switches(self.pages, self.store)
         # 相关功能折叠到同一根节点下；根节点本身也是一个页面。
-        daily_children = tuple((key, title) for key, title in (("energy", "日常扫荡"), ("pet_hatch", "鬼仆"), ("mines", "阴墟墓葬"), ("routine_market", "黄泉集市"), ("routine_fixed", "固定玩法"), ("routine_legion", "阴司日常"), ("arena", "定时斗法"), ("daily_auctions", "定时拍卖准备")) if visible_tasks(key))
+        daily_children = tuple((key, title) for key, title in (("energy", "日常扫荡"), ("pet_hatch", "鬼仆"), ("mines", "阴墟墓葬"), ("routine_market", "黄泉集市"), ("routine_fixed", "固定玩法"), ("routine_legion", "阴司日常"), ("boss_daily", "首领对战"), ("arena", "定时斗法"), ("daily_auctions", "定时拍卖准备")) if visible_tasks(key))
         tree_layout = (
             ("global", "全局设置", ()),
             ("daily", "日常自动化", daily_children),
@@ -231,6 +234,7 @@ class PluginWindow(QMainWindow):
         bloodmoon = self.pages["bloodmoon"]
         bloodmoon.probe_requested.connect(lambda on: self.bloodmoon_requested.emit("probe", {"on": on}))
         bloodmoon.diagnose_requested.connect(lambda: self.bloodmoon_requested.emit("diagnose", {}))
+        bloodmoon.target_clear_requested.connect(lambda: self.bloodmoon_requested.emit("target", {"clear": True}))
         bloodmoon.reset_requested.connect(lambda: self.bloodmoon_requested.emit("reset", {}))
         self._automation_ready = False
         debug = self.pages["debug"]
@@ -245,6 +249,9 @@ class PluginWindow(QMainWindow):
         arena_panel = self.task_panels.get("arena")
         if arena_panel is not None:
             arena_panel.exclude_requested.connect(self.exclude_requested.emit)
+        boss_panel = self.task_panels.get("boss_daily")
+        if boss_panel is not None:
+            boss_panel.loadout_requested.connect(self.loadout_requested.emit)
         player.current_player_button.clicked.connect(lambda:self.player_requested.emit(''))
 
     def _open_scanned_player(self, player_id):
@@ -457,9 +464,23 @@ class PluginWindow(QMainWindow):
         if action is None or not action.isEnabled():
             self.action_label.setText("无法测试：游戏或插件未就绪，或已有操作正在进行")
             return
+        if task_id == "boss_daily":
+            from package.daily_tasks.boss_daily import BOSSES
+            fields = self.task_panels[task_id].fields
+            params = self.store.snapshot()["daily"]["tasks"][task_id]["params"]
+            if any(fields["params." + key].isChecked() != params[key] for key in BOSSES):
+                self.action_label.setText("请先保存首领选择，再测试")
+                return
+            selected = "、".join(name for key, name in BOSSES.items() if params[key])
+            if not selected:
+                self.action_label.setText("请至少选择一种首领并保存")
+                return
         if confirmed is None:
             name = self.store.snapshot()["daily"]["tasks"][task_id]["name"]
-            detail = ('将打开对应拍卖页签，保留已勾选的商品。' if task_id in AUCTION_TASKS else
+            from package.daily_tasks.challenge_training import LOCAL_CHALLENGES
+            detail = (f'用本地快照演练{selected.split("、")[0]}，不消耗挑战次数，不上报成绩，不领取奖励。' if task_id == 'boss_daily' else
+                      '仅用本地样例运行挑战流程，不实际对战，不消耗次数或资源，不领取奖励。' if task_id in LOCAL_CHALLENGES else
+                      '将打开对应拍卖页签，保留已勾选的商品。' if task_id in AUCTION_TASKS else
                       '会跳过自动触发阈值或时间窗，可能消耗现有体力／次数或发送正常招募。\n仍保留游戏限制和安全检查，不购买额外资源。')
             choice = QMessageBox.question(self, "确认测试执行", f"立即测试“{name}”？\n{detail}", QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
             confirmed = choice == QMessageBox.StandardButton.Yes

@@ -55,8 +55,9 @@ class PluginApplication:
             checkpoint('application-start native-stack-capture=enabled')
             LOG.info('原生崩溃堆栈及同步检查点：%s',self._crash_log.name)
             info = build_info()
-            LOG.info('插件管理器启动，版本：%s；构建模式：%s；运行方式：%s；配置：%s；日志：%s',
-                     info.version, info.mode, '打包程序' if getattr(sys, 'frozen', False) else 'Python源码',
+            LOG.info('插件管理器启动，版本：%s；构建模式：%s；打包时间：%s；提交：%s；运行方式：%s；配置：%s；日志：%s',
+                     info.version, info.mode, info.built or '未知', info.commit or '未知',
+                     '打包程序' if getattr(sys, 'frozen', False) else 'Python源码',
                      self.config_path, self.log_file)
             return run_gui(self._create_window, app_name=APP_NAME, executor_factory=BackgroundExecutor)
         except (OSError, ValueError) as exc:

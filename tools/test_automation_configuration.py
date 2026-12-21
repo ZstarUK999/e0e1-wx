@@ -29,6 +29,34 @@ def scheduler_fixture(tmp_path):
     return scheduler, config, state, labels
 
 
+@pytest.mark.parametrize('outcome', ['success', 'waiting', 'retry'])
+def test_daily_handoff_returns_home_for_every_automatic_handler(tmp_path, outcome):
+    scheduler, _, state, labels = scheduler_fixture(tmp_path)
+    calls = []
+
+    async def call(op):
+        calls.append(op)
+        if len(calls) == 1:
+            raise RetryableTaskError('阻挡页面')
+
+    async def run(ctx, force_trigger):
+        if outcome == 'retry':
+            raise RetryableTaskError('暂不可用')
+        return TaskResult(outcome, '已检查')
+
+    async def check():
+        scheduler.transport = SimpleNamespace(connected=True, call=call)
+        for index, key in enumerate(scheduler._handlers, 1):
+            scheduler._handlers[key] = SimpleNamespace(run=run)
+            task = scheduler.daily_config().tasks[key]
+            await scheduler._run(TaskContext(task, None, lambda: False), False)
+            assert calls == ['home'] * index
+            assert ('返回大厅未确认' in labels[key]) == (index == 1)
+            assert not state.blocked
+        assert not scheduler.home_warning
+    asyncio.run(check())
+
+
 def test_unselected_hatch_is_excluded_without_blocking_lower_priority_task_and_resumes_after_edit(tmp_path, caplog):
     scheduler, config, state, labels = scheduler_fixture(tmp_path)
     tasks = config['daily']['tasks']
@@ -260,6 +288,18 @@ def test_hatch_choices_render_and_save_checked_values(tmp_path):
         item.setCheckState(Qt.CheckState.Checked if item.data(Qt.ItemDataRole.UserRole) in selected else Qt.CheckState.Unchecked)
     panel.save()
     assert set(store.snapshot()['daily']['tasks']['pet_hatch']['params']['item_ids']) == selected
+    labels = {choices.item(i).data(Qt.ItemDataRole.UserRole): choices.item(i).text() for i in range(choices.count())}
+    assert set(labels) == {0, 400001, 400002, 400003, 400004} and labels[0].startswith('限定阴契')
+    # Legacy configs that picked single limited eggs show as the limited group
+    # and are saved back as it.
+    store.update_task('pet_hatch', {'params': {'item_ids': [400004, 400012]}})
+    legacy = TaskPanel(store, 'pet_hatch')
+    legacy_choices = legacy.fields['params.item_ids']
+    assert {legacy_choices.item(i).data(Qt.ItemDataRole.UserRole) for i in range(legacy_choices.count())
+            if legacy_choices.item(i).checkState() == Qt.CheckState.Checked} == {0, 400004}
+    legacy.save()
+    assert set(store.snapshot()['daily']['tasks']['pet_hatch']['params']['item_ids']) == {0, 400004}
+    legacy.close()
     panel.resize(850, 850)
     panel.show()
     choices.scrollToBottom()

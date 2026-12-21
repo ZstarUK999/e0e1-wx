@@ -4,11 +4,13 @@
 // 这里只在游戏统一的服务出口 Isolate.prototype.send 上挂一个只读钩子：玩家在游戏里打开对应界面时，
 // 游戏自己发出的请求一回来，就把回包（游戏调用 getData 时拿到的同一份数据）复制一份记下来。
 // 钩子不发请求、不改参数和回包，异常一律吞掉；读数据的各个 op 只查这里的缓存。
-const E0E1_PASSIVE_VERSION='2026-12-17-passive-v3';
+const E0E1_PASSIVE_VERSION='2026-12-21-passive-v5';
 const E0E1_PASSIVE_CMDS=['legion_getlegionseasoninfo','legion_getseasonbflegionrank','legion_getseasonbfrolerank',
   'legion_getseasonbfroleresult','legion_getseasonbattlereportdetail','legion_getlegionpreview','legion_getlegioninfo',
   'goodfriend_getmembershow','legion_getbattlefieldinfo','battlefield_getbattlefieldrolebossdmgrank','battlefield_getbattlefieldrolerank',
-  'battlefield_getlegionbattlelog','game_getrolepreviewinfo','goodfriend_search'];
+  'battlefield_getlegionbattlelog','game_getrolepreviewinfo','goodfriend_search',
+  // 砍一刀页：打开时游戏拉一次信息，砍价时收到新的砍价记录。只在砍一刀页开着时记录（见 record）。
+  'legion_getgroupbuyinginfo','legion_groupbuyingbargaining'];
 const E0E1_PASSIVE_LIMIT=600;
 const E0E1_PASSIVE_BYTES=32*1024*1024;
 function e0e1PassiveEncode(value){
@@ -34,6 +36,7 @@ function e0e1PassiveKind(cmd){
   if(cmd==='legion_getseasonbflegionrank' || cmd==='legion_getseasonbfrolerank')return 'ranks';
   if(cmd==='legion_getseasonbfroleresult' || cmd==='legion_getlegionseasoninfo')return 'activity';
   if(cmd==='legion_getlegioninfo' || cmd==='legion_getlegionpreview')return 'legion';
+  if(cmd==='legion_getgroupbuyinginfo' || cmd==='legion_groupbuyingbargaining')return 'bargain';
   return 'player';
 }
 function e0e1PassiveInstall(g,defs){
@@ -49,6 +52,12 @@ function e0e1PassiveInstall(g,defs){
   let original=proto.send;
   while(original && original.__e0e1Passive && original.__e0e1Original)original=original.__e0e1Original;
   const watched=new Set(E0E1_PASSIVE_CMDS);
+  // 游戏登录、跨天、通关时也会在后台自己刷新砍一刀信息；这些回包不算，只认玩家正看着砍一刀页时收到的。
+  const bargainPageOpen=s=>{
+    const ui=g.UIManager && g.UIManager.ins;
+    const screen=s.canteenId!=null && ui && typeof ui.findOpen==='function' ? ui.findOpen(s.canteenId) : null;
+    return !!(screen && screen.curSelectedIndex===3);
+  };
   const record=(cmd,params,data)=>{
     const s=g.__e0e1Passive;if(!s)return;
     // 好友名单由 FriendModule 保存，只通知面板读取，忽略黑名单等其他分组。
@@ -56,6 +65,7 @@ function e0e1PassiveInstall(g,defs){
       if(Number(params?.memberType)===0)s.kinds.friends=++s.seq;
       return;
     }
+    if(e0e1PassiveKind(cmd)==='bargain' && !bargainPageOpen(s))return;
     const legion=Number(g.ROLE && g.ROLE.legion && g.ROLE.legion.legionId)||0;
     const args=e0e1PassiveEncode(params||{}),encoded=e0e1PassiveEncode(data);
     const account=String(g.ROLE && g.ROLE.id)+':'+String(legion);
@@ -129,6 +139,10 @@ async function seasonInsight(g, op, args) {
   const plain=x=>JSON.parse(JSON.stringify(x,(k,v)=>isMap(v)?Object.fromEntries(v.entries()):v));
   const entries=x=>isMap(x)?[...x.entries()]:Object.entries(x||{});
   const passive=e0e1PassiveInstall(g,defs);
+  // 钩子判断砍一刀页是否开着要用界面 ID；只是读配置，不发请求。
+  if(passive.canteenId==null){
+    try{passive.canteenId=(await chunk('ui-common-cfg.ts'))?.CommonUICfgId?.LegionCanteenUI ?? null;}catch(e){}
+  }
   // 只有用户明确点击读取按钮才会走这里。轮询只检查回包缓存。
   if(op==='open_view'){
     const {CommonUICfgId:c}=await chunk('ui-common-cfg.ts');

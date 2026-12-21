@@ -1,0 +1,137 @@
+"""自动挑战按游戏记的已用次数把免费次数打满。手动测试仅从本地阵容创建演练，不写正式记录。"""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import time
+from pathlib import Path
+
+from .progress import _today
+from .scheduler import ExecutionUncertain, TaskResult
+
+BOSSES = {"ship": "黄泉货舫", "spider": "山蜘蛛", "dragon": "跨服真龙"}
+# 未给该角色设置出战配置时，只要求穿戴紫金翎。
+DEFAULT_LOADOUT = {"zijin": True}
+
+
+def role_loadout(params, role):
+    return dict((params.get("loadouts") or {}).get(str(role)) or DEFAULT_LOADOUT)
+
+
+class BossDailyTask:
+    def __init__(self, game, directory):
+        self.game = game
+        self.directory = Path(directory)
+
+    def _snapshot_path(self, role):
+        return self.directory.parent / "boss-training" / f"{role}.json"
+
+    def _save_snapshot(self, role, data):
+        if not isinstance(data, dict) or str((data.get("leftTeam") or {}).get("roleId")) != str(role):
+            return
+        try:
+            path = self._snapshot_path(role)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            temp = path.with_suffix(".tmp")
+            temp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf8")
+            temp.replace(path)
+        except (OSError, ValueError, TypeError):
+            logging.getLogger("plugin_manager").warning("保存首领演练快照失败")
+
+    async def _train(self, ctx, role, day):
+        kind = next((key for key in BOSSES if ctx.task.params.get(key)), None)
+        if not kind or ctx.stop_requested():
+            return TaskResult("skipped", "未选择首领或已停止")
+        try:
+            snapshot = json.loads(self._snapshot_path(role).read_text(encoding="utf8"))
+        except (OSError, ValueError):
+            return TaskResult("skipped", "没有本角色的本地首领阵容快照，未发起正式挑战")
+        args = dict(kind=kind, role=str(role), day=day, manual=True)
+        call = self.game.transport.call
+        log = logging.getLogger("plugin_manager")
+        # 演练用快照阵容，不受当前装备影响；这里只核对当前装备，供正式挑战前参考。
+        check = ""
+        try:
+            state = await call("routine_boss_loadout", {"expected": role_loadout(ctx.task.params, role)})
+            problems = (state or {}).get("problems") or []
+            check = "；出战配置核对：" + ("通过" if not problems else "不符（正式挑战会跳过）" + "，".join(problems))
+            log.info("首领出战配置核对%s", check[8:])
+        except Exception as exc:
+            log.warning("首领出战配置读取失败：%s", exc)
+        result = await call("routine_boss_train", {**args, "snapshot": snapshot})
+        deadline = time.monotonic() + 420
+        next_log = 0
+        while result.get("state") == "running":
+            if ctx.stop_requested() or time.monotonic() >= deadline:
+                await call("routine_boss_stop", args)
+                return TaskResult("skipped", "已停止本地演练")
+            await asyncio.sleep(1)
+            result = await call("routine_boss_poll", args)
+            for event in result.get("events") or []:
+                log.debug("首领演练施放：%s", event)
+            sample = result.get("sample") or {}
+            if sample.get("time", -1) >= next_log:
+                next_log = sample["time"] + 15
+                log.info("本地演练 %s %.1f秒，符能%s，手牌%d/%d，合成%d次，天书%d次，出牌%d次，鬼仆%d次，%s",
+                         BOSSES[kind], sample["time"], sample["energy"], sample["hand"], sample["capacity"],
+                         sample["merges"], result["books"], result["cards"], result["petUses"],
+                         result.get("warning") or sample["reason"])
+        return TaskResult("success" if result.get("state") == "done" else "skipped",
+                          BOSSES[kind] + "：" + (result.get("message") or "未完成本地演练") + check)
+
+    async def run(self, ctx, *, force_trigger=False):
+        clock = await self.game.routine_clock()
+        role, now = clock.get("role_id"), clock.get("server_now")
+        if not isinstance(role, int) or role <= 0 or not now:
+            raise ExecutionUncertain("无法确认首领对战角色和日期")
+        day = _today(now)
+        if force_trigger:
+            return await self._train(ctx, role, day)
+        folder = self.directory / str(role) / day
+        call = self.game.transport.call
+        notes = []
+        for kind, name in BOSSES.items():
+            if not ctx.task.params.get(kind) or ctx.stop_requested():
+                continue
+            # 首领取最好成绩，免费次数全部打完。第几次、还能不能打只看游戏记的已用次数；
+            # 游戏自己会拦超出的次数，本地回执只是记录，不拦截。
+            args = {"kind": kind, "role": str(role), "day": day, "manual": False,
+                    "loadout": role_loadout(ctx.task.params, role)}
+            ready = await call("routine_boss_prepare", args)
+            if not ready.get("ready"):
+                notes.append(name + "：" + ready.get("message", "暂未开放"))
+                continue
+            attempt, limit = ready.get("attempt"), ready.get("limit")
+            if not isinstance(attempt, int) or attempt < 1:
+                await self.game.home()
+                raise ExecutionUncertain(name + "：无法确认今天第几次挑战")
+            name = f"{name}第{attempt}/{limit}次" if isinstance(limit, int) else f"{name}第{attempt}次"
+            receipt = folder / f"{kind}-{attempt}.txt"
+            if ctx.stop_requested():
+                await self.game.home()
+                break
+            folder.mkdir(parents=True, exist_ok=True)
+            receipt.write_text("已进场，结算未确认", encoding="utf8")
+            try:
+                result = await call("routine_boss_start", args)
+                deadline = time.monotonic() + 420
+                while result.get("state") == "running":
+                    if ctx.stop_requested() or time.monotonic() >= deadline:
+                        await call("routine_boss_stop", args)
+                        raise ExecutionUncertain(name + "已停止自动操作，请手动完成本局")
+                    await asyncio.sleep(1)
+                    result = await call("routine_boss_poll", args)
+                    if result.get("snapshot"):
+                        self._save_snapshot(role, result["snapshot"])
+                if result.get("state") != "done":
+                    raise ExecutionUncertain(result.get("message") or "没有结算回执")
+            except Exception as exc:
+                raise ExecutionUncertain(f"{name}：{exc}") from exc
+            message = result.get("message") or "已结算"
+            receipt.write_text(message, encoding="utf8")
+            notes.append(name + "：" + message)
+            # 每轮只占用一场；在下一场前将调度权交还，允许停止或更新设置。
+            return TaskResult("success", "；".join(notes), 2, safe_to_resume=True)
+        return TaskResult("skipped", "；".join(notes) or "未选择首领或已停止")
+

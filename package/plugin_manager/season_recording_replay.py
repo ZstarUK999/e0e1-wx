@@ -397,8 +397,9 @@ def attach_art(replay: dict, folder: Path, asset_dirs=None) -> None:
             skins = {r.get('skin') for r in (replay.get('roles') or {}).values() if r.get('skin')}
             art = replay_art(asset_dir, folder, map_res_id, geometry, build_id=(meta.get('cfg') or {}).get('buildId') or 0, skins=skins)
         except (OSError, ValueError, AttributeError):
+            LOG.warning('血月地图素材解析失败：%s，地图 %s', asset_dir, map_res_id, exc_info=True)
             art = None
-        if art:
+        if art and art.get('images'):
             replay['art'] = art
             try:
                 from .season_map_art import avatar_art
@@ -520,8 +521,7 @@ _BASE_CACHE: dict = {}
 
 
 def _base_replay(folder: Path) -> dict:
-    """还原战场 + 底图（生成里最慢的部分）。战场结束后会先生成一次、拉完战报再生成一次，
-    录制文件没变就复用上次的结果，第二次只重算战报和数据透视。"""
+    """只缓存录制事件的还原结果。素材可在录制结束后补入，图片编码另有文件缓存。"""
     events = folder / 'events.jsonl'
     stat = events.stat()
     key = (str(events.resolve()), stat.st_mtime_ns, stat.st_size)
@@ -529,10 +529,10 @@ def _base_replay(folder: Path) -> dict:
     if not cached:
         _BASE_CACHE.clear()
         cached = build_replay(load_events(events))
-        attach_art(cached, folder)
         _BASE_CACHE.update(key=key, replay=cached)
     replay = dict(cached)  # 浅拷贝：后面只会新增/覆盖顶层键和 coverage
     replay['coverage'] = dict(cached.get('coverage') or {})
+    attach_art(replay, folder)
     return replay
 
 

@@ -16,8 +16,6 @@ def test_connection_scripts_are_included_in_both_build_modes():
         command = build.build_command(**KWARGS, release=release)
         resources = [command[i + 1] for i, arg in enumerate(command) if arg == '--add-data']
         for script in scripts:
-            if release and script.name == 'auction_runtime.js':
-                continue  # Release explicitly omits the auction script.
             assert any(Path(item.split(';')[0]) == script for item in resources), script.name
 
 
@@ -97,3 +95,15 @@ def test_httpx_works_without_its_cli_dependencies():
     code = ("import sys\nfor m in ('click','pygments','rich'): sys.modules[m]=None\n"
             "import httpx;httpx.Client(trust_env=False).close()")
     subprocess.run([sys.executable, '-c', code], check=True)
+
+
+def test_build_info_records_build_time_and_commit(tmp_path, monkeypatch):
+    import build_exe
+    from package.plugin_manager import build_info
+    monkeypatch.setattr(build_exe, 'BUILD_DIR', tmp_path)
+    monkeypatch.setattr(build_exe, 'git_commit', lambda: 'abc1234+dirty')
+    path = build_exe.write_build_info(mode='release', version='1.5.2')
+    monkeypatch.setattr(build_info, 'build_file_path', lambda: path)
+    info = build_info.load()
+    assert (info.mode, info.version, info.commit) == ('release', '1.5.2', 'abc1234+dirty')
+    assert len(info.built) == 19

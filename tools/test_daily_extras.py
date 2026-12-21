@@ -8,7 +8,8 @@ from PySide6.QtCore import Qt
 from package.daily_tasks.free_summon import FreeSummonTask
 from package.daily_tasks.pet_hatch import PetHatchTask
 from package.daily_tasks.scheduler import ExecutionUncertain
-from package.plugin_manager.store import PluginConfigStore,default_config,validate_config
+from package.plugin_manager.feature_flags import task_enabled
+from package.plugin_manager.store import TASK_IDS,PluginConfigStore,default_config,validate_config
 from package.plugin_manager.window import PluginWindow
 from package.plugin_manager.reconnect import WechatReconnect
 
@@ -45,6 +46,23 @@ def test_pet_task_serial_claim_then_fill_and_unknown_stops():
     asyncio.run(run())
 
 
+def test_pet_task_folds_legacy_limited_ids_into_limited_group():
+    seen=[]
+    class Game:
+        async def home(self):pass
+        async def pet_hatch_state(self,ids):seen.append(ids);return {'remaining_seconds':30}
+    asyncio.run(PetHatchTask(Game()).run(context([400004,400005,400012,0])))
+    assert seen==[[400004,0]]
+
+def test_store_accepts_limited_group_and_legacy_limited_ids_only():
+    config=default_config();task=config['daily']['tasks']['pet_hatch']
+    for ids in ([0],[400001,0],[400012],[400005,400013]):
+        task['params']['item_ids']=ids;validate_config(config)
+    for ids in ([400014],[0,0],[400099],[True]):
+        task['params']['item_ids']=ids
+        with pytest.raises(ValueError,match='阴契'):validate_config(config)
+
+
 def test_pet_task_fills_all_four_slots_and_eight_queue_positions():
     class Game:
         def __init__(self):self.placed=[]
@@ -76,7 +94,8 @@ def test_reconnect_timeout_once_disable_and_new_event():
     asyncio.run(run())
 
 def test_new_settings_migrate_and_validate():
-    config=default_config();assert len(config['daily']['tasks'])==12
+    config=default_config()
+    assert set(config['daily']['tasks']) == {key for key in TASK_IDS if task_enabled(key)}
     config['daily']['tasks'].pop('free_summon');config['daily']['tasks'].pop('pet_hatch')
     config['ui'].pop('wechat_reconnect');config['ui'].pop('reconnect_seconds')
     result=validate_config(config);assert not result['ui']['wechat_reconnect']

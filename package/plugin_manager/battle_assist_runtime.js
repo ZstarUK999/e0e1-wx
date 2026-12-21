@@ -266,7 +266,10 @@ function createBattleAssistRuntime(g, allowLanternAssist=false) {
     if(number(card.cd)>0)return '卡牌冷却中';
     return '';
   }
-  function success(b,skillId,start,end,manual,bookId) {
+  const autoGate=b=>config.gate_auto===true && [6,27].includes(b.world.options.battleData.type);
+  function success(b,skillId,start,end,manual,bookId,uid) {
+    if(autoGate(b)){modules.gate?.confirm(b,bookId,uid);return;}
+    if(g.__e0e1BossDaily?.owns(b.world))return;
     bookId=Number(bookId);
     // All successful casts establish the interval baseline, including the
     // player's first cast before enabling the helper and other native inputs.
@@ -461,7 +464,15 @@ function createBattleAssistRuntime(g, allowLanternAssist=false) {
     return true;
   }
   function tick(b,dt) {
-    if(destroyed || !config.enabled || !running(b))return;
+    if(destroyed || !config.enabled || !running(b) || g.__e0e1BossDaily?.owns(b.world))return;
+    if(autoGate(b)){
+      try{modules.gate?.tick(b);}
+      catch(e){
+        (b.gate??={}).stopped=true;
+        console.error('[自动堵门] 本场已停止，请手动接管',e);
+      }
+      return;
+    }
     if(ghostGateTick(b))return;
     const time=now(b.world);
     if(tryLanternPet(b,dt,time))return;
@@ -530,7 +541,7 @@ function createBattleAssistRuntime(g, allowLanternAssist=false) {
     b.wrapper=function(dt){b.original.call(this,dt);try{tick(b,dt);}catch(e){b.shijue=false;for(const s of b.chains.values())s.active=false;console.error('[对战辅助]',e);}};
     system.onTick=b.wrapper;
     world.battleSignal.battleUseSkill.on(b.onSuccess,b);
-    if(debugBuild && world.options.battleData.type===GHOST_GATE_TYPE){
+    if((debugBuild || config.gate_auto) && world.options.battleData.type===GHOST_GATE_TYPE){
       b.ghostGate={status:'等待最后一波Boss斩杀线',waitDie:null,cut:false,maxWave:null,name:null};
       b.onWaitDie=entity=>{if(b.ghostGate && !b.ghostGate.cut && entity)b.ghostGate.waitDie=entity;};
       b.onMaxWave=wave=>{if(b.ghostGate)b.ghostGate.maxWave=Number(wave);};
@@ -672,6 +683,10 @@ function createBattleAssistRuntime(g, allowLanternAssist=false) {
       if(!config.enabled){syncSpeed([]);for(const b of [...bindings.values()])unbind(b);removePanel();if(pveOverlay){pveOverlay.destroy();pveOverlay=null;}if(timer!==null){clearInterval(timer);timer=null;}return;}
       await load();if(destroyed || !config.enabled)return;
       if(!cc)cc=await g.System.import('cc');
+      if(config.gate_auto && !modules.gate){
+        const line=await g.System.import('chunks:///_virtual/boos-line-cut.ts');
+        modules.gate=createGateRuntime(g,modules,cc,line.BossLineCut);
+      }
       if(config.auto_speed && !modules.speedUi)modules.speedUi=await g.System.import('chunks:///_virtual/ui-battle-base.ts');
       if(typeof createPveAssistOverlay==='function' && !modules.context) {
         const [context,subdue]=await Promise.all(['comp-battle-context.ts','ui-subdue-battle.ts'].map(n=>g.System.import('chunks:///_virtual/'+n)));

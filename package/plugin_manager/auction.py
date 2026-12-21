@@ -4,11 +4,39 @@ import asyncio
 import json
 import logging
 import time
+from collections import Counter
 from PySide6.QtCore import Qt, Signal, QTimer, QSignalBlocker
-from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QTableWidget, QTableWidgetItem, QHeaderView, QAbstractItemView
+from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QTableWidget, QTableWidgetItem, QHeaderView, QAbstractItemView, QComboBox
 from package.daily_tasks.scheduler import RetryableTaskError, TaskResult
 
 LOG=logging.getLogger('plugin_manager')
+
+
+def _points_text(num):
+    return f'{num/10000:g}万' if num >= 10000 else str(num)
+
+
+def theater_target(plan):
+    """所选（或自动识别的）战场段位与累计魂魄；未知时返回 None。"""
+    level = plan.get('level') or plan.get('my_level') or 0
+    points = plan.get('points', -1)
+    if points < 0:
+        points = plan.get('my_points', -1)
+    return level, points
+
+
+def theater_catalog(plan):
+    """酆都目录 = 所选段位的战场拍品 + 累计魂魄达到的各档阴司拍品；键与游戏列表一致（cfgId:同cfgId序号）。"""
+    level, points = theater_target(plan)
+    current = next((item for item in plan.get('levels', []) if item['id'] == level), None)
+    if current is None:
+        return {}
+    counts = Counter(current['lots'])
+    for tier in current['tiers']:
+        if points >= 0 and tier['num'] <= points:
+            counts.update(tier['lots'])
+    items = plan.get('items', {})
+    return {f'{cfg}:{i}': dict(items[str(cfg)]) for cfg in sorted(counts) if str(cfg) in items for i in range(counts[cfg])}
 
 class AuctionPanel(QWidget):
     requested = Signal(str, object)
@@ -30,8 +58,16 @@ class AuctionPanel(QWidget):
         title=QLabel(self.title);title.setObjectName('panelTitle');layout.addWidget(title)
         note=QLabel('可在上架前勾选目录商品并点击开始。检测到本场开拍时间后自动进入拍卖行，按商品、序号和一口价匹配。优先读现有拍品，缺少真实列表时每500ms最多查询一次，开拍前100ms开始购买，只用真实ID下单，每件最多2次、间隔100ms。进场后离开、断线或关闭助手即停止。')
         note.setWordWrap(True);layout.addWidget(note)
+        self.plan = saved.get('plan', {}) if kind == 'theater' else {}
         if kind=='theater':
-            note.setText('进入游戏「阴司 → 拍卖行 → 酆都战场」后读取真实拍品。勾选拍品并开始后，开拍前100ms开始执行一口价购买，每件最多2次、间隔100ms。支持已开拍且未结束的拍品；达到月限购、切换页签或断开连接时停止。')
+            note.setText('按战场段位与本阴司累计魂魄档位拼出商品目录，可在上架前勾选并点击开始：到开拍时间（周一20:00）自动进入「阴司 → 拍卖行 → 酆都战场」，按商品、序号和一口价匹配真实拍品，开拍前100ms开始购买，每件最多2次、间隔100ms。档位按累计计算，达到高档时包含低档拍品；实际未上架的拍品会自动跳过。达到月限购、离开页签或断开连接时停止。')
+            row = QHBoxLayout()
+            self.level_combo = QComboBox(); self.points_combo = QComboBox()
+            for label, combo in (('战场段位', self.level_combo), ('累计魂魄档位', self.points_combo)):
+                row.addWidget(QLabel(label)); row.addWidget(combo, 1)
+            layout.addLayout(row)
+            self.level_combo.currentIndexChanged.connect(lambda _i: self._choose_plan('level', self.level_combo))
+            self.points_combo.currentIndexChanged.connect(lambda _i: self._choose_plan('points', self.points_combo))
         self.message=QLabel('等待连接游戏并进入拍卖行');self.message.setWordWrap(True);layout.addWidget(self.message)
         self.table=QTableWidget(0,7);self.table.setHorizontalHeaderLabels(['选择','拍品','一口价','开拍倒计时','数据','拍品ID','状态'])
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers);self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
@@ -44,8 +80,83 @@ class AuctionPanel(QWidget):
         self.start.clicked.connect(self._start);self.stop.clicked.connect(lambda:self.requested.emit('stop',{}));self.refresh.clicked.connect(lambda:self.requested.emit('prepare',{}))
         self.table.itemChanged.connect(self._check)
         self.timer=QTimer(self);self.timer.setInterval(100);self.timer.timeout.connect(self._countdown)
+        self._last_status = {}
+        if kind == 'theater':
+            self._apply_plan()
         self.show_status({})
         self.set_ready(False)
+
+    def _fill_combo(self, combo, entries, value):
+        with QSignalBlocker(combo):
+            combo.clear()
+            for text, data in entries:
+                combo.addItem(text, data)
+            index = combo.findData(value)
+            combo.setCurrentIndex(index if index >= 0 else 0)
+
+    def _apply_plan(self):
+        """按计划刷新两个下拉框，并在目录变化时整体替换已保存的目录。"""
+        plan = self.plan
+        levels = plan.get('levels', [])
+        names = {item['id']: item['name'] for item in levels}
+        mine = names.get(plan.get('my_level', 0))
+        self._fill_combo(self.level_combo, [(f'自动（{mine}）' if mine else '自动（未识别）', 0),
+                                            *((item['name'], item['id']) for item in levels)], plan.get('level', 0))
+        level, _points = theater_target(plan)
+        tiers = next((item['tiers'] for item in levels if item['id'] == level), [])
+        my_points = plan.get('my_points', -1)
+        self._fill_combo(self.points_combo, [(f'自动（累计{my_points}）' if my_points >= 0 else '自动（未识别）', -1),
+                                             ('未达到任何档位', 0),
+                                             *((f'累计≥{_points_text(t["num"])}', t['num']) for t in tiers if t['num'] > 0)],
+                         plan.get('points', -1))
+        catalog = {key: {'name': item['name'], 'price': item['price']} for key, item in theater_catalog(plan).items()}
+        if catalog != self.catalog:
+            self.catalog = catalog
+            if self.store is not None:
+                try:
+                    self.store.set_auction(self.kind, catalog=catalog, replace_catalog=True)
+                except (OSError, ValueError) as exc:
+                    LOG.warning('保存%s目录失败：%s', self.title, exc)
+
+    def _save_plan(self, plan):
+        if plan == self.plan:
+            return
+        self.plan = plan
+        if self.store is not None:
+            try:
+                self.store.set_auction(self.kind, plan=plan)
+            except (OSError, ValueError) as exc:
+                LOG.warning('保存%s目录计划失败：%s', self.title, exc)
+        self._apply_plan()
+
+    def _choose_plan(self, field, combo):
+        if self.running or self.waiting:
+            return
+        value = combo.currentData()
+        if value is None or value == self.plan.get(field):
+            return
+        self._save_plan({**self.plan, field: int(value)})
+        self.show_status(self._last_status)
+
+    def _accept_plan(self, raw):
+        """接收游戏配置：段位、各档拍品、名价，以及当前识别到的本阴司段位与累计魂魄。"""
+        if not isinstance(raw, dict) or raw.get('error'):
+            return
+        try:
+            levels = [{'id': int(item['id']), 'name': str(item['name']), 'lots': [int(v) for v in item['lots']],
+                       'tiers': [{'num': int(t['num']), 'lots': [int(v) for v in t['lots']]} for t in item['tiers']]}
+                      for item in raw.get('levels', [])]
+            items = {str(int(key)): {'name': str(item['name']), 'price': str(item['price'])}
+                     for key, item in (raw.get('items') or {}).items()}
+        except (KeyError, TypeError, ValueError):
+            return
+        plan = {**self.plan, 'levels': levels or self.plan.get('levels', []), 'items': items or self.plan.get('items', {})}
+        if raw.get('myLevel'):
+            plan['my_level'] = int(raw['myLevel'])
+        if raw.get('myPoints') is not None:
+            plan['my_points'] = max(0, int(raw['myPoints']))
+        self._save_plan({'level': 0, 'points': -1, 'my_level': 0, 'my_points': -1, **plan})
+
     def _check(self,item):
         if item.column()!=0:return
         key=item.data(Qt.UserRole)
@@ -65,7 +176,7 @@ class AuctionPanel(QWidget):
         self._sync_start()
 
     def _selected(self):
-        rows = self.display_rows if self.kind == 'war' else self.rows
+        rows = self.display_rows
         return [r for r in rows if r['key'] in self.checked and not r.get('limited') and not (r.get('result') or 0)>0]
 
     def _sync_start(self):
@@ -74,7 +185,8 @@ class AuctionPanel(QWidget):
     def _start(self):
         selected = self._selected()
         keys = [r['key'] for r in selected]
-        if self.kind == 'war' and any(r.get('catalog_only') or not r.get('start') for r in selected):
+        if (self.kind == 'war' and any(r.get('catalog_only') or not r.get('start') for r in selected)) or (
+                self.kind == 'theater' and (not self.auction_visible or any(r.get('catalog_only') for r in selected))):
             keys = [dict(key=r['key'], name=r['name'], price=r['price']) for r in selected]
         if not keys:self.message.setText('请先勾选要一口价购买的拍品');return
         self.requested.emit('arm',{'keys':keys})
@@ -95,8 +207,15 @@ class AuctionPanel(QWidget):
         self.running=bool(data.get('running'));self.rows=data.get('rows',[])
         self.server_now=float(data.get('now',0));self.stamp=time.monotonic()
         self.next_open = float(data.get('nextOpen', 0) or 0)
-        catalog = {row['key']: {'name': str(row.get('name', '')), 'price': str(row.get('price', ''))}
-                   for row in data.get('catalog', self.rows)}
+        self._last_status = data
+        if self.kind == 'theater':
+            # 酆都目录只由段位与魂魄档位决定；真实拍品直接叠加显示。
+            if 'plan' in data:
+                self._accept_plan(data['plan'])
+            catalog = {}
+        else:
+            catalog = {row['key']: {'name': str(row.get('name', '')), 'price': str(row.get('price', ''))}
+                       for row in data.get('catalog', self.rows)}
         if any(self.catalog.get(key) != item for key, item in catalog.items()):
             if self.store is not None:
                 try:
@@ -163,7 +282,9 @@ class AuctionPanel(QWidget):
             else:self.message.setText('正在等待/查询真实拍品；每件最多2次购买请求' if self.running else '勾选拍品后点击开始。预览ID不会用于购买。')
         elif self.kind == 'war':
             self.message.setText('勾选目录商品后点击开始，助手将自动等待上架并进入拍卖行。' if self.ready else '请先启用拍卖助手并连接游戏。')
-        else:self.message.setText(f'可提前勾选商品。进入「{self.location}」后确认本场拍品。')
+        elif not self.catalog:
+            self.message.setText('连接游戏后读取酆都战场配置；也可选择战场段位与累计魂魄档位生成目录。')
+        else:self.message.setText('勾选目录商品后点击开始，到开拍时间自动进入酆都拍卖页签并匹配真实拍品。' if self.ready else '可提前勾选商品；启用酆都拍卖并连接游戏后才能开始。')
     def _countdown(self):
         now=self.server_now+(time.monotonic()-self.stamp)*1000
         for i,r in enumerate(self.display_rows):

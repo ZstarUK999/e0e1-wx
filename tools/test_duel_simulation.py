@@ -265,3 +265,120 @@ class TestDuel(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls[0]['seed'],calls[1]['seed'])
         self.assertTrue(all(not x['mirror'] and x['right']=={} for x in calls))
         self.assertEqual(panel.results.count(),2)
+
+
+class TestFriendListAndProfiles(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.app = QApplication.instance() or QApplication([])
+        self.panel = FriendSimulationPanel()
+        self.panel.state = SimpleNamespace(installed='session', closing=False)
+
+    async def test_entering_page_opens_game_friend_list_once(self):
+        panel = self.panel
+        calls = []
+        async def rpc(op, **kw):
+            calls.append((op, kw.get('open')))
+            if op == 'friends':
+                return dict(role='1', version='v', opened=bool(kw.get('open')), profiles={}, rows=[])
+            raise AssertionError(op)
+        with TemporaryDirectory() as folder:
+            panel.transport = SimpleNamespace(friend_simulation=rpc)
+            panel.snapshots = Path(folder)
+            panel.sync_friends(open_list=True)
+            await panel.task
+            self.assertEqual(calls[0], ('friends', True))
+            # Passive refreshes from runtime must not reopen the list.
+            panel.sync_friends()
+            await panel.task
+            self.assertEqual(calls[-1], ('friends', False))
+
+    async def test_capture_reads_pet_profile_only_when_missing_or_stale(self):
+        import time
+        panel = self.panel
+        panel.role = '1'
+        panel.friends.addItem('甲', '2')
+        profile = dict(target='2', at=time.time()*1000, members=[{'id':21}], weights=[10000])
+        calls = []
+        async def rpc(op, **kw):
+            calls.append(op)
+            if op == 'preview':
+                return dict(profile=profile, message='已读取鬼仆配置')
+            return {}
+        with TemporaryDirectory() as folder:
+            panel.snapshot_dir = Path(folder)
+            self.assertEqual(await panel.ensure_profile(rpc, '2'), '已读取鬼仆配置')
+            self.assertEqual(calls, ['preview'])
+            self.assertEqual(panel.profiles['2'], profile)
+            self.assertTrue((Path(folder) / '1' / 'profiles' / 'pets.json').exists())
+            self.assertTrue(panel.friends.itemText(0).endswith('已读鬼仆'))
+            self.assertEqual(await panel.ensure_profile(rpc, '2'), '')
+            self.assertEqual(calls, ['preview'])
+            panel.profiles['2'] = dict(profile, at=0)
+            await panel.ensure_profile(rpc, '2')
+            self.assertEqual(calls, ['preview', 'preview'])
+            self.assertEqual(panel.friends.itemText(0).count('已读鬼仆'), 1)
+
+    async def test_profile_failure_does_not_block_capture(self):
+        panel = self.panel
+        panel.role = '1'
+        async def rpc(op, **kw):
+            raise RuntimeError('网络繁忙')
+        with TemporaryDirectory() as folder:
+            panel.snapshot_dir = Path(folder)
+            self.assertIn('网络繁忙', await panel.ensure_profile(rpc, '2'))
+
+
+class TestStatusPolling(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.app = QApplication.instance() or QApplication([])
+        self.panel = FriendSimulationPanel()
+        self.panel.role = '1'
+
+    async def test_locked_command_file_skips_one_poll(self):
+        from package.plugin_manager import friend_simulation as module
+        replies = [PermissionError(5, '拒绝访问'), {'done': True, 'message': 'ok'}]
+        async def rpc(op, **kw):
+            reply = replies.pop(0)
+            if isinstance(reply, Exception):
+                raise reply
+            return reply
+        strikes = [0]
+        self.assertIsNone(await self.panel.poll_status(rpc, 't', strikes))
+        self.assertEqual(strikes, [1])
+        self.assertEqual((await self.panel.poll_status(rpc, 't', strikes))['message'], 'ok')
+        self.assertEqual(strikes, [0])
+        async def locked(op, **kw):
+            raise PermissionError(5, '拒绝访问')
+        strikes = [module.STATUS_LOCK_RETRIES - 1]
+        with self.assertRaises(PermissionError):
+            await self.panel.poll_status(locked, 't', strikes)
+
+
+class TestTimingText(unittest.TestCase):
+    def test_batch_timing_is_averaged_per_round(self):
+        from package.plugin_manager.friend_simulation import timing_text
+        text = timing_text({'rounds': 2, 'build': 800, 'ready': 2000, 'forward': 3000, 'cleanup': 200,
+                            'prepare': 4, 'idle': 2, 'load': 300, 'slowest': 3400})
+        self.assertIn('每局约 3.00 秒', text)
+        self.assertIn('等入场 1.00', text)
+        self.assertIn('快进战斗 1.50', text)
+        self.assertNotIn('准备数据', text)
+        self.assertIn('最慢一局 3.40 秒', text)
+        self.assertIn('加载模块共 0.30 秒', text)
+        self.assertEqual(timing_text(None), '')
+        self.assertEqual(timing_text({'rounds': 0}), '')
+
+
+class TestFailureLogging(unittest.IsolatedAsyncioTestCase):
+    async def test_operation_failure_is_logged_with_settings(self):
+        panel = FriendSimulationPanel()
+        panel.role = '1'
+        panel.state = SimpleNamespace(installed='session', closing=False)
+        async def rpc(op, **kw):
+            raise RuntimeError('游戏没有回应')
+        panel.transport = SimpleNamespace(friend_simulation=rpc)
+        with self.assertLogs('plugin_manager.friend_simulation', 'ERROR') as logs:
+            panel.request('friends')
+            await panel.task
+        self.assertIn('斗法模拟器操作失败：op=friends', logs.output[0])
+        self.assertIn('游戏没有回应', panel.message.text())

@@ -13,7 +13,8 @@ from pathlib import Path
 from PySide6.QtCore import QObject, Signal
 
 from package.daily_tasks.config import parse_config
-from package.daily_tasks.pet_hatch import PET_EGGS
+from package.daily_tasks.pet_hatch import VALID_EGG_IDS
+from package.daily_tasks.pet_fodder import DEFAULT_PAD_STREAK, PAD_STREAK_MAX
 
 from .feature_flags import AUCTION_TASKS, task_enabled
 from .battle_assist import default_battle_assist, validate_battle_assist
@@ -30,7 +31,7 @@ RATIO_MIN = 0.01
 # 构建期开关关掉的任务不进配置（见 default_config）。
 TASK_IDS = ("energy", "offline_reward", "sanshi_tombs", "artifact_tombs",
             "sanshi_raid", "artifact_raid", "sanshi_fill", "artifact_fill", "arena", "free_summon", "pet_hatch", "pet_fodder",
-            "routine_market", "routine_fixed", "routine_legion", *AUCTION_TASKS)
+            "routine_market", "routine_fixed", "routine_legion", "boss_daily", *AUCTION_TASKS)
 
 
 def _check_seconds(value, label):
@@ -80,7 +81,7 @@ def default_config() -> dict:
     }
     tasks['pet_fodder'] = {
         'name': '狗粮自动合成', 'enabled': False, 'priority': 37, 'timeout_seconds': 3600, 'retry_seconds': 60,
-        'schedule': {'kind': 'interval', 'interval_seconds': 300}, 'params': {},
+        'schedule': {'kind': 'interval', 'interval_seconds': 300}, 'params': {'pad_streak': DEFAULT_PAD_STREAK},
     }
     # 日常扩展节点：黄泉集市、固定玩法、阴司日常。默认关闭，勾选后按当天缓存跳过已完成项。
     tasks["routine_market"] = {
@@ -92,6 +93,11 @@ def default_config() -> dict:
         "name": "固定玩法", "enabled": False, "priority": 16, "timeout_seconds": 1800, "retry_seconds": 900,
         "schedule": {"kind": "interval", "interval_seconds": 1800},
         "params": {"gold_reserve": 8000, "tomb_paid_sanshi": 0, "tomb_paid_artifact": 0},
+    }
+    tasks["boss_daily"] = {
+        "name": "首领对战", "enabled": False, "priority": 18, "timeout_seconds": 480, "retry_seconds": 600,
+        "schedule": {"kind": "interval", "interval_seconds": 1800},
+        "params": {"ship": True, "spider": True, "dragon": True, "loadouts": {}},
     }
     tasks["routine_legion"] = {
         "name": "阴司日常", "enabled": False, "priority": 17, "timeout_seconds": 1800, "retry_seconds": 900,
@@ -116,13 +122,31 @@ def default_config() -> dict:
                        "fail_limits": {"1": 4, "2": 4, "3": 4, "4": 4},
                        "max_attempts": 200, "success_after_failures": 20, "expected_rate": 30.0},
             "battle_assist": default_battle_assist(), "voice": default_voice(),
-            "bloodmoon": {"enabled": False,
+            "bloodmoon": {"enabled": False, "profile": "semi", "power_role": "", "power_limits": {},
+                          "farm": {"enabled": False, "march": False, "interval_seconds": 0,
+                                   "escape": False, "reserve_ms": 1000, "mark": True},
                           "flag_probe": {"refresh_seconds": 5, "top_members": 3},
-                          "speed_up": {"enabled": False, "max_times": 15,
+                          "speed_up": {"enabled": False, "max_times": 0,
                                        "safety_margin_seconds": 0, "poll_seconds": 2, "interval_seconds": 0},
                           "attack": {"enabled": False, "power_ratio": 100, "power_limit": 0,
                                      "max_battles": 0, "wait_seconds": 0, "lowest_power_first": False,
-                                     "lead_ms": 200, "dynamic_lead": False, "interval_ms": 200, "mode": "event"},
+                                     # 提前量默认开启并按服务器回执校准落地延迟；lead_ms 为无样本时的落地延迟。
+                                     # 目标胜率（%）：按胜率模型挑人；0 = 旧规则（只打本体战力低于自己的）。
+                                     "win_rate": 95,
+                                     "lead_ms": 150, "dynamic_lead": False, "interval_ms": 200, "mode": "predictive",
+                                     "calibrate": True, "shot_gap_ms": 0, "barrier_arrival_ms": 0,
+                                     "barrier_battle_ms": 0, "barrier_guard_ms": 10,
+                                     # 默认关闭：复活进场短间隔连发；按挑战记录自动校准门槛。
+                                     "revive_spam": False, "revive_spam_ms": 30, "auto_tune": False,
+                                     # 默认关闭：先双发试验，再按第一发受理率改为早单发或晚单发。
+                                     "adaptive_shots": False},
+                          # 阴司关系：legions 按阴司 ID 存 enemy/neutral/ally；友方刨地战力线单位为万。
+                          # 全自动：寻敌、避战、自动复活；复活丹上限按战场计（手动吃的也算）。
+                          "auto": {"seek": True, "avoid": True, "revive": True, "pill_limit": 10,
+                                   "min_energy": 30, "low_energy": "rebirth"},
+                          "relations": {"legions": {}, "default": "enemy", "priority": "weighted",
+                                        "neutral_weight": 50, "ally_threat": False, "ally_farm_line_wan": 0,
+                                        "ally_farm_rule": "digging", "ally_cover": True},
                           "stealth_mark": {"enabled": False}, "voice_assist": {"enabled": False},
                           # 整场录制只读游戏收到的数据，独立于血月总开关。
                           "recording": {"enabled": False}}}
@@ -137,6 +161,40 @@ def _unique(pairs):
     return result
 
 
+def _theater_plan(raw):
+    """酆都目录计划：所选战场段位/魂魄档位 + 游戏配置缓存（段位、各档拍品、拍品名价）。"""
+    def ints(value):
+        return isinstance(value, list) and all(type(v) is int and v > 0 for v in value)
+
+    def number(value, low):
+        return type(value) is int and value >= low
+
+    raw = {} if raw is None else raw
+    if not isinstance(raw, dict) or set(raw) - {'level', 'points', 'my_level', 'my_points', 'levels', 'items'}:
+        raise ValueError('酆都目录计划字段无效')
+    plan = {'level': raw.get('level', 0), 'points': raw.get('points', -1), 'my_level': raw.get('my_level', 0),
+            'my_points': raw.get('my_points', -1), 'levels': raw.get('levels', []), 'items': raw.get('items', {})}
+    if not (number(plan['level'], 0) and number(plan['points'], -1) and number(plan['my_level'], 0) and number(plan['my_points'], -1)):
+        raise ValueError('酆都战场段位或魂魄档位无效')
+    levels = plan['levels']
+    if not isinstance(levels, list) or any(
+        not isinstance(level, dict) or set(level) != {'id', 'name', 'lots', 'tiers'} or not number(level['id'], 1)
+        or not isinstance(level['name'], str) or not ints(level['lots']) or not isinstance(level['tiers'], list)
+        or any(not isinstance(tier, dict) or set(tier) != {'num', 'lots'} or not number(tier['num'], 0) or not ints(tier['lots'])
+               for tier in level['tiers'])
+        for level in levels
+    ):
+        raise ValueError('酆都战场段位配置无效')
+    items = plan['items']
+    if not isinstance(items, dict) or any(
+        not re.fullmatch(r'[1-9][0-9]*', key) or not isinstance(item, dict) or set(item) != {'name', 'price'}
+        or not isinstance(item['name'], str) or not isinstance(item['price'], str)
+        for key, item in items.items()
+    ):
+        raise ValueError('酆都拍品配置无效')
+    return copy.deepcopy(plan)
+
+
 def _auction_config(raw):
     if not isinstance(raw, dict) or set(raw) - {'war', 'theater'}:
         raise ValueError('拍卖配置只接受鬼门关和酆都')
@@ -147,7 +205,7 @@ def _auction_config(raw):
     result = {}
     for kind in ('war', 'theater'):
         value = raw.get(kind, {})
-        if not isinstance(value, dict) or set(value) - {'selected', 'catalog'}:
+        if not isinstance(value, dict) or set(value) - {'selected', 'catalog', *(('plan',) if kind == 'theater' else ())}:
             raise ValueError('拍卖配置只接受商品目录与预选')
         selected = value.get('selected', [])
         catalog = value.get('catalog', {})
@@ -160,6 +218,8 @@ def _auction_config(raw):
         ):
             raise ValueError('拍卖目录须包含有效的商品名称与价格')
         result[kind] = {'selected': list(selected), 'catalog': copy.deepcopy(catalog)}
+        if kind == 'theater':
+            result[kind]['plan'] = _theater_plan(value.get('plan'))
     return result
 
 
@@ -183,6 +243,29 @@ def _build_daily_tasks(raw_tasks) -> dict:
     }
 
 
+BOSS_LOADOUT_KEYS = ("eye", "links", "sanshi", "artifact", "temper", "artifact_desire", "zijin")
+
+
+def validate_boss_params(params: dict) -> None:
+    """首领对战：三个首领开关，加按角色保存的出战配置（None 表示该项不检查）。"""
+    if not {'ship', 'spider', 'dragon'} <= set(params) <= {'ship', 'spider', 'dragon', 'loadouts'} or \
+            any(type(params[k]) is not bool for k in ('ship', 'spider', 'dragon')):
+        raise ValueError('首领对战配置无效')
+    loadouts = params.get('loadouts', {})
+    if not isinstance(loadouts, dict):
+        raise ValueError('首领出战配置无效')
+    optional = lambda v: v is None or (type(v) is int and v >= 0)
+    for role, loadout in loadouts.items():
+        if not (isinstance(role, str) and role.isdigit()) or not isinstance(loadout, dict) or \
+                set(loadout) - {*BOSS_LOADOUT_KEYS, 'name'}:
+            raise ValueError('首领出战配置无效')
+        links = loadout.get('links', [])
+        if not all(optional(loadout.get(k)) for k in ('eye', 'sanshi', 'artifact', 'temper', 'artifact_desire')) or \
+                not isinstance(links, list) or len(links) > 3 or not all(optional(v) for v in links) or \
+                type(loadout.get('zijin', True)) is not bool or not isinstance(loadout.get('name', ''), str):
+            raise ValueError('首领出战配置无效')
+
+
 def validate_config(raw: dict) -> dict:
     if not isinstance(raw, dict) or not {"version", "daily", "player"}.issubset(raw) or set(raw) - {"version", "daily", "player", "ui", "treasure", "damage", "desire", "bloodmoon", "battle_assist", "voice", "auction"}:
         raise ValueError("插件配置含未知字段")
@@ -194,15 +277,21 @@ def validate_config(raw: dict) -> dict:
         raw_daily["tasks"] = _build_daily_tasks(raw_daily.get("tasks"))
     daily = parse_config(raw_daily)
     for task_id, task in daily.tasks.items():
+        if task_id == 'boss_daily':
+            validate_boss_params(task.params)
         if task_id == 'pet_hatch':
             ids = task.params.get('item_ids', [])
             if (set(task.params) - {'item_ids'} or not isinstance(ids, list) or
-                    any(type(x) is not int or x not in dict(PET_EGGS) for x in ids) or len(ids) != len(set(ids))):
+                    any(type(x) is not int or x not in VALID_EGG_IDS for x in ids) or len(ids) != len(set(ids))):
                 raise ValueError('阴契请选择有效种类，可多选且不可重复')
         if task_id == 'free_summon' and task.params:
             raise ValueError('免费召唤不接受付费或额外参数')
-        if task_id == 'pet_fodder' and task.params:
-            raise ValueError('狗粮合成仅处理畜生道、饿鬼道和人道，不接受额外参数')
+        if task_id == 'pet_fodder':
+            streak = task.params.get('pad_streak', DEFAULT_PAD_STREAK)
+            if set(task.params) - {'pad_streak'}:
+                raise ValueError('狗粮合成仅处理畜生道、饿鬼道和人道，只接受垫子次数参数')
+            if type(streak) is not int or not 0 <= streak <= PAD_STREAK_MAX:
+                raise ValueError(f'垫子次数必须是0至{PAD_STREAK_MAX}的整数（0表示不暂停）')
         kind = "daily_window" if task_id == "arena" else "interval"
         if task.schedule.kind != kind:
             raise ValueError(f"{task_id} 必须使用{kind}调度")
@@ -325,12 +414,12 @@ def _validate_desire(raw) -> dict:
 
 
 def _validate_bloodmoon(raw) -> dict:
-    """血月战场参数：只收四个功能各自的开关与阈值，不接受任何运行态字段。"""
+    """血月战场参数：保存模式、功能开关与阈值，不接受任何运行态字段。"""
     default = default_config()["bloodmoon"]
     if raw is None:
         raw = {}
     if not isinstance(raw, dict) or set(raw) - set(default):
-        raise ValueError("bloodmoon配置只接受 enabled/flag_probe/speed_up/attack/stealth_mark/voice_assist/recording")
+        raise ValueError("bloodmoon配置只接受 " + "/".join(default))
     merged = copy.deepcopy(default)
     for key, value in copy.deepcopy(raw).items():
         if isinstance(value, dict) and isinstance(merged.get(key), dict):
@@ -339,6 +428,24 @@ def _validate_bloodmoon(raw) -> dict:
             merged[key] = value
     if type(merged["enabled"]) is not bool:
         raise ValueError("bloodmoon.enabled 必须是布尔开关")
+    if merged["profile"] not in ("semi", "farm", "auto"):
+        raise ValueError("血月运行模式无效")
+    limits = merged["power_limits"]
+    role = merged["power_role"]
+    if not isinstance(role, str) or (role and not role.isdecimal()) or not isinstance(limits, dict):
+        raise ValueError("血月角色配置无效")
+    if any(not isinstance(k, str) or not k.isdecimal() or type(v) is not int or not 0 < v <= BLOODMOON_POWER_MAX
+           for k, v in limits.items()):
+        raise ValueError("血月角色战力上限无效")
+    farm = merged["farm"]
+    if not isinstance(farm, dict) or set(farm) != set(default["farm"]):
+        raise ValueError("刨地配置字段无效")
+    if any(type(farm[k]) is not bool for k in ("enabled", "march", "escape", "mark")):
+        raise ValueError("刨地开关必须是布尔值")
+    if type(farm["reserve_ms"]) is not int or not 0 <= farm["reserve_ms"] <= 60000:
+        raise ValueError("撤离预留时间须为 0 至 60000 毫秒")
+    if type(farm["interval_seconds"]) not in (int, float) or not 0 <= farm["interval_seconds"] <= 3600:
+        raise ValueError("刨地加速间隔须为 0 至 3600 秒")
     recording = merged["recording"]
     if not isinstance(recording, dict) or set(recording) != {"enabled"} or type(recording["enabled"]) is not bool:
         raise ValueError("bloodmoon.recording 只接受布尔开关 enabled")
@@ -358,12 +465,13 @@ def _validate_bloodmoon(raw) -> dict:
         value = speed[label]
         if type(value) is not int or not low <= value <= high:
             raise ValueError(f"bloodmoon.speed_up.{label} 必须是{low}至{high}的整数")
+    speed["max_times"] = 0  # 兼容旧配置，自动行军不再按次数停止
     interval = speed["interval_seconds"]
     if type(interval) not in (int, float) or not 0 <= interval <= 3600 or not math.isfinite(interval):
         raise ValueError("bloodmoon.speed_up.interval_seconds 必须是0至3600的有限数值（秒，支持小数）")
     attack = merged["attack"]
-    if not isinstance(attack, dict) or set(attack) - {"enabled", "power_ratio", "power_limit", "max_battles", "wait_seconds", "lowest_power_first", "lead_ms", "dynamic_lead", "interval_ms", "mode"}:
-        raise ValueError("bloodmoon.attack 只接受 enabled/power_ratio/power_limit/max_battles/wait_seconds/lowest_power_first/lead_ms/dynamic_lead/interval_ms/mode")
+    if not isinstance(attack, dict) or set(attack) - set(default["attack"]):
+        raise ValueError("bloodmoon.attack 只接受 " + "/".join(default["attack"]))
     if attack["mode"] not in ("predictive", "event"):
         raise ValueError("bloodmoon.attack.mode 必须是 predictive 或 event")
     if type(attack["enabled"]) is not bool:
@@ -376,6 +484,17 @@ def _validate_bloodmoon(raw) -> dict:
         raise ValueError("bloodmoon.attack.dynamic_lead 必须是布尔开关")
     if type(attack["lead_ms"]) is not int or not 0 <= attack["lead_ms"] <= 10000:
         raise ValueError("bloodmoon.attack.lead_ms 必须是0至10000的整数毫秒（0关闭提前尝试）")
+    if type(attack["win_rate"]) is not int or not 0 <= attack["win_rate"] <= 99:
+        raise ValueError("bloodmoon.attack.win_rate 必须是0至99的整数百分数（0 = 只比本体战力）")
+    if any(type(attack[k]) is not bool for k in ("revive_spam", "auto_tune", "adaptive_shots")):
+        raise ValueError("bloodmoon.attack.revive_spam / auto_tune / adaptive_shots 必须是布尔开关")
+    if type(attack["revive_spam_ms"]) is not int or not 10 <= attack["revive_spam_ms"] <= 1000:
+        raise ValueError("bloodmoon.attack.revive_spam_ms 必须是10至1000的整数毫秒")
+    if type(attack["calibrate"]) is not bool:
+        raise ValueError("bloodmoon.attack.calibrate 必须是布尔开关")
+    for key in ("shot_gap_ms", "barrier_arrival_ms", "barrier_battle_ms", "barrier_guard_ms"):
+        if type(attack[key]) is not int or not 0 <= attack[key] <= 1000:
+            raise ValueError(f"bloodmoon.attack.{key} 必须是0至1000的整数毫秒")
     if type(attack["power_ratio"]) is not int or not 10 <= attack["power_ratio"] <= 200:
         raise ValueError("自动攻击战力比例必须是10至200的整数百分数")
     if type(attack["power_limit"]) is not int or not 0 <= attack["power_limit"] <= BLOODMOON_POWER_MAX:
@@ -386,6 +505,34 @@ def _validate_bloodmoon(raw) -> dict:
     attack['max_battles'] = 0
     if type(attack["wait_seconds"]) is not int or not 0 <= attack["wait_seconds"] <= 60:
         raise ValueError("自动攻击两场之间的等待必须是0至60秒的整数")
+    auto = merged["auto"]
+    if not isinstance(auto, dict) or set(auto) != set(default["auto"]):
+        raise ValueError("bloodmoon.auto 字段无效")
+    if any(type(auto[k]) is not bool for k in ("seek", "avoid", "revive")):
+        raise ValueError("全自动开关必须是布尔值")
+    if type(auto["pill_limit"]) is not int or not 0 <= auto["pill_limit"] <= 999:
+        raise ValueError("复活丹上限必须是0至999的整数")
+    if type(auto["min_energy"]) is not int or not 0 <= auto["min_energy"] <= 100:
+        raise ValueError("最低耐力必须是0至100的整数（0 = 不处理）")
+    if auto["low_energy"] not in ("rebirth", "crash"):
+        raise ValueError("低耐力处理方式只能是 rebirth 或 crash")
+    relations = merged["relations"]
+    if not isinstance(relations, dict) or set(relations) != set(default["relations"]):
+        raise ValueError("bloodmoon.relations 字段无效")
+    legions = relations["legions"]
+    if not isinstance(legions, dict) or any(not isinstance(k, str) or not k.isdecimal() or v not in ("enemy", "neutral", "ally")
+                                            for k, v in legions.items()):
+        raise ValueError("阴司关系只能是 enemy/neutral/ally，并按阴司 ID 保存")
+    if relations["default"] not in ("enemy", "neutral") or relations["priority"] not in ("weighted", "strict"):
+        raise ValueError("阴司关系的默认关系或优先方式无效")
+    if relations["ally_farm_rule"] not in ("digging", "grudge"):
+        raise ValueError("友方刨地者的击杀条件无效")
+    if type(relations["neutral_weight"]) is not int or not 0 <= relations["neutral_weight"] <= 100:
+        raise ValueError("中立权重必须是0至100的整数百分数")
+    if type(relations["ally_farm_line_wan"]) not in (int, float) or not 0 <= relations["ally_farm_line_wan"] <= BLOODMOON_POWER_MAX / 10000:
+        raise ValueError("友方刨地战力线必须是非负数（万）")
+    if type(relations["ally_threat"]) is not bool or type(relations["ally_cover"]) is not bool:
+        raise ValueError("阴司关系开关必须是布尔值")
     mark = merged["stealth_mark"]
     if not isinstance(mark, dict) or set(mark) - {"enabled"} or type(mark["enabled"]) is not bool:
         raise ValueError("bloodmoon.stealth_mark 只接受 enabled 布尔开关")
@@ -414,12 +561,19 @@ class PluginConfigStore(QObject):
             return copy.deepcopy({key: self._config[key] for key in sections})
         return copy.deepcopy(self._config)
 
-    def set_auction(self, kind, *, selected=None, catalog=None):
+    def set_auction(self, kind, *, selected=None, catalog=None, replace_catalog=False, plan=None):
         raw = self.snapshot()
         if selected is not None:
             raw['auction'][kind]['selected'] = selected
         if catalog is not None:
-            raw['auction'][kind]['catalog'].update(catalog)
+            if replace_catalog:
+                raw['auction'][kind]['catalog'] = dict(catalog)
+            else:
+                raw['auction'][kind]['catalog'].update(catalog)
+        if plan is not None:
+            if kind != 'theater':
+                raise ValueError('只有酆都拍卖有目录计划')
+            raw['auction'][kind]['plan'] = plan
         self._commit(raw)
 
     def _commit(self, raw: dict) -> None:
@@ -518,6 +672,13 @@ class PluginConfigStore(QObject):
     def set_bloodmoon(self, patch: dict) -> None:
         raw = self.snapshot()
         section = raw["bloodmoon"]
+        role = section.get("power_role")
+        if role and "power_limit" in (patch.get("attack") or {}) and "power_role" not in patch:
+            value = patch["attack"]["power_limit"]
+            if value:
+                section["power_limits"][role] = value
+            else:
+                section["power_limits"].pop(role, None)
         # 子段是合并而不是整体替换：只改一个阈值时不能把同段的其它字段冲掉。
         for key, value in copy.deepcopy(patch).items():
             if isinstance(value, dict) and isinstance(section.get(key), dict):

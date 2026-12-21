@@ -82,7 +82,9 @@ class RoutineTask:
         next_delay = float("inf")
         done_count = skipped_count = 0
         for item_id, runner in self._items(progress, ctx):
-            cached = progress.get(self.node, item_id)
+            # 旧版只领部分赠礼和单档俸禄，且可能把鬼门关提前记为跳过。升级当天重新核对这三项。
+            cache_key = item_id + "_v2" if item_id in ("market_week_free", "salary", "ghost_gate") else item_id
+            cached = progress.get(self.node, cache_key)
             # 手动测试不看缓存：小项自己会按游戏实时数据判断，已做完的不会重复花费。
             if cached in (DONE, SKIP) and not force_trigger:
                 continue
@@ -103,7 +105,7 @@ class RoutineTask:
                 next_delay = min(next_delay, ITEM_RETRY_SECONDS)
                 continue
             if result.state in (DONE, SKIP):
-                progress.mark(self.node, item_id, result.state)
+                progress.mark(self.node, cache_key, result.state)
                 if result.state == DONE:
                     done_count += 1
                     LOG.info("%s：小项完成 %s%s", name, item_id, f"（{result.message}）" if result.message else "")

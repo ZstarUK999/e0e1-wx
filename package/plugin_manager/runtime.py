@@ -94,7 +94,7 @@ class PluginRuntime(QObject):
         self.player_pvp=PlayerPvpHistory(window.store.path.with_name('legion_scan.sqlite3'),
             {'微信':'wechat', '抖音':'douyin', '应用宝':'androws'}.get(self.platform_name, 'douyin'))
         self.auction=AuctionFeature(self.transport,self.state,window.pages['auction']) if 'auction' in window.pages and not build_info().is_release else None
-        self.fengdu_auction=AuctionFeature(self.transport,self.state,window.pages['fengdu_auction']) if 'fengdu_auction' in window.pages and not build_info().is_release else None
+        self.fengdu_auction=AuctionFeature(self.transport,self.state,window.pages['fengdu_auction']) if 'fengdu_auction' in window.pages else None
         self._closed = asyncio.Event()
         self._poll_lock = asyncio.Lock()
         self._poll_job = None
@@ -126,6 +126,7 @@ class PluginRuntime(QObject):
         self._player_snapshot = None
         self._player_target_id=None
         self._exclude_job=None
+        self._loadout_job=None
         self._player_request_job=None
         self._feature_ready_session = None
         self._startup_ready_session = None
@@ -152,7 +153,8 @@ class PluginRuntime(QObject):
         window.test_requested.connect(self._on_test)
         # 老测试替身没有这两个信号；真实窗口一定有，缺了就跳过接线。
         for name, handler in (("stock_requested", self._on_stock_requested),
-                              ("exclude_requested", self._on_exclude_requested)):
+                              ("exclude_requested", self._on_exclude_requested),
+                              ("loadout_requested", self._on_loadout_requested)):
             signal = getattr(window, name, None)
             if signal is not None:
                 signal.connect(handler)
@@ -300,7 +302,8 @@ class PluginRuntime(QObject):
             # 新连接：只记下起点；游戏里已有的副本等玩家手动读取或下次变化时再处理。
             self._passive_seen = (session, dict(kinds))
             if simulation:
-                simulation.sync_friends()
+                # 连上游戏时若正停留在斗法模拟器页，同样自动打开好友列表。
+                simulation.sync_friends(open_list=simulation.isVisible())
             if not status.get('installed'):
                 LOG.info('被动截获钩子未就绪：%r', status)
             return
@@ -317,6 +320,9 @@ class PluginRuntime(QObject):
             if self.legion.job is None or self.legion.job.done():
                 self.legion.request_boss(passive=True)
                 handled.add('boss')
+        if 'bargain' in changed and hasattr(self.transport, 'legion_bargain_read'):
+            if self.legion.request_bargain(passive=True):
+                handled.add('bargain')
         if insight_idle and 'activity' in changed:
             insight.request('activity', {})
             handled.add('activity')
@@ -329,7 +335,7 @@ class PluginRuntime(QObject):
                 panel.requested.emit('reports', dict(panel.war, roleId=panel.role['id'], reportFilter='players',
                                                      includeGuards=True))
             handled.add('reports')
-        handled.update(changed - {'boss', 'activity', 'ranks', 'reports'})
+        handled.update(changed - {'boss', 'activity', 'ranks', 'reports', 'bargain'})
         # 没处理成的（忙）留到下一拍；处理过的记下序号。
         for key in handled & changed:
             seen[key] = kinds[key]
@@ -589,6 +595,31 @@ class PluginRuntime(QObject):
             LOG.exception('读取斗法名单失败')
             panel.message.setText(f'读取失败：{exc}')
 
+    def _on_loadout_requested(self, task_id):
+        """只读读取本人当前鬼仆、三尸、法器和傀儡装，不打开界面、不换装。"""
+        panel = self.window.task_panels.get(task_id)
+        if panel is None:
+            return
+        if not self.state.installed or self.state.blocked or self.transport is None:
+            panel.message.setText('无法读取：游戏尚未就绪')
+            return
+        panel.message.setText('正在读取当前出战配置…')
+        self._loadout_job = asyncio.create_task(self._fetch_loadout(task_id))
+
+    async def _fetch_loadout(self, task_id):
+        panel = self.window.task_panels.get(task_id)
+        if panel is None:
+            return
+        try:
+            state = await self.transport.call('routine_boss_loadout', {'loadouts': panel.loadouts})
+            if not isinstance(state, dict):
+                raise RuntimeError('回执无效')
+            panel.set_loadout_state(state)
+            panel.message.setText('已读取当前出战配置；修改后点「保存参数」生效')
+        except Exception as exc:
+            LOG.exception('读取首领出战配置失败')
+            panel.message.setText(f'读取失败：{exc}')
+
     def _on_stock_requested(self, task_id):
         """只读读取驿站今日在售，不购买、不切页面以外的任何操作。"""
         panel = self.window.task_panels.get(task_id)
@@ -700,6 +731,7 @@ class PluginRuntime(QObject):
             payload['task'] = self.automation.daily_config().tasks[active].name
         elif self.automation.running and not self.state.blocked:
             upcoming = self.automation.next_check(datetime.now(BEIJING))
+            payload['home_warning'] = self.automation.home_warning
             payload['next_task'] = upcoming['name'] if upcoming else ''
             payload['next_check_at'] = (time.time() + upcoming['delay_seconds']) * 1000 if upcoming else None
             payload['status'] = '当前没有启用的定时任务' if upcoming is None else '本轮已完成，正在等待下次检查'

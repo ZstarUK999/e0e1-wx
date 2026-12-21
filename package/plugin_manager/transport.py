@@ -44,6 +44,10 @@ class ContextDestroyed(RuntimeError):
     """CDP明确确认指定执行上下文不存在，而不是普通通信错误。"""
 
 
+class CommandPending(RuntimeError):
+    """上一条命令仍未收到回执，本次命令没有发出。可以稍后重试。"""
+
+
 class _CdpBridge:
     """把 LocalCdpClient 适配成 runtime_toggle 需要的 bridge 接口。"""
 
@@ -372,14 +376,14 @@ return {{resident_id:id,capabilities:['lazy-v1']}};
                           + json.dumps(op) + ', ' + json.dumps(payload or {}, ensure_ascii=False, allow_nan=False)
                           + ') : {status:"uncertain", message:"会话身份已改变"})')
             # 开始只在排查卡死时有用，放到 debug；完成那行带上结果，一次操作一行日志。
-            LOG.debug('UI操作开始：%s %s',op,payload or {})
+            LOG.debug('UI操作开始：%s %s',op,{k:v for k,v in (payload or {}).items() if k!='snapshot'} if op=='routine_boss_train' else payload or {})
             self._inflight = {'id': self.session_id, 'context': self.context_id}
             # 盗掠扫描包含多轮列表刷新，与战斗同属长操作。
             # 三尸合成要等 spine 动画 + 确认框 + 奖励弹窗，30 秒会被误判成超时。
             if op in ('tomb_raid','tomb_targets','arena_challenge','free_summon'):
                 timeout=150000
             # 日常扩展节点的单次操作可能连着扫荡/挑战很多轮，按长操作处理。
-            elif op in ('five_prison_run','black_fog_run','tomb_quick_run','cross_arena_run','ghost_gate_run',
+            elif op in ('routine_boss_prepare','routine_boss_train','routine_boss_poll','five_prison_run','black_fog_run','tomb_quick_run','cross_arena_run','ghost_gate_run',
                         'legion_bargain_act','market_buy','privilege_claim','market_refresh','market_lucky','market_week_free',
                         'legion_sign','legion_salary','legion_shipping','legion_free_shop','cross_arena_members','cross_arena_sign_up'):
                 timeout=150000
@@ -532,12 +536,12 @@ return {{resident_id:id,capabilities:['lazy-v1']}};
 
     async def auction_call(self, op, payload=None, *, kind='war'):
         from .build_info import current as current_build
-        if current_build().is_release:
-            raise RuntimeError("发行版不开放拍卖助手")
         if op not in ('status', 'prepare', 'arm', 'stop'):
             raise ValueError('未知拍卖助手操作')
         if kind not in ('war','theater'):
             raise ValueError('未知拍卖类型')
+        if current_build().is_release and kind != 'theater':
+            raise RuntimeError("发行版不开放拍卖助手")
         if not self.connected or self.context_id is None:
             return None
         source=Path(__file__).with_name('auction_runtime.js').read_text(encoding='utf-8')
@@ -576,6 +580,16 @@ return {{resident_id:id,capabilities:['lazy-v1']}};
         if not isinstance(result, dict) or 'value' not in result:
             raise RuntimeError((result or {}).get('error') or '微信模拟操作未返回结果')
         return result['value']
+
+    async def legion_bargain_read(self):
+        """砍一刀盘点：只读游戏内已有的砍价记录和本阴司名单，不发请求。"""
+        if not self.connected or self.context_id is None:
+            raise RuntimeError('游戏未连接')
+        source=Path(__file__).with_name('legion_runtime.js').read_text(encoding='utf-8-sig')
+        expression='(async()=>{'+source+'\ntry{return await readLegionBargain(globalThis);}catch(e){return {error:String(e.message||e)};}})()'
+        result=await self._evaluate(expression,self.context_id,timeout_ms=3000)
+        if isinstance(result,dict) and result.get('error'):raise RuntimeError(result['error'])
+        return result
 
     async def legion_boss_read(self):
         if not self.connected or self.context_id is None:

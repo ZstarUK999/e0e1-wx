@@ -20,7 +20,7 @@ DEFAULT_TIMING = {'110100': (8, 6), '110200': (16, 4), '110300': (20, 4), '11040
 
 
 def default_battle_assist():
-    return {"enabled": False, "shijue": False, "auto_speed": False, "ghost_gate_finish": False,
+    return {"enabled": False, "shijue": False, "auto_speed": False, "gate_auto": False, "ghost_gate_finish": False,
             "shijue_settings": {"count": 0, "interval": 0.0},
             "zhongkui": {"enabled": False, "show_monsters": True, "monster_count": 5, "unlock_speed": True, "lantern_auto_pet": False, "lantern_pet_lead": 0.5},
             "books": {str(key): {"enabled": False, "count": count, "interval": 0.0}
@@ -32,9 +32,9 @@ def validate_battle_assist(raw):
     if raw is None:
         return default
     if not isinstance(raw, dict) or set(raw) - set(default):
-        raise ValueError("battle_assist 只接受 enabled/shijue/shijue_settings/auto_speed/ghost_gate_finish/books/zhongkui")
+        raise ValueError("battle_assist 只接受 enabled/shijue/shijue_settings/auto_speed/gate_auto/ghost_gate_finish/books/zhongkui")
     result = copy.deepcopy(default)
-    for key in ("enabled", "shijue", "auto_speed", "ghost_gate_finish"):
+    for key in ("enabled", "shijue", "auto_speed", "gate_auto", "ghost_gate_finish"):
         value = raw.get(key, result[key])
         if type(value) is not bool:
             raise ValueError(f"battle_assist.{key} 必须是布尔开关")
@@ -96,6 +96,12 @@ def create_battle_assist_panel(store, *, root=False):
         auto_speed.setObjectName("battle_assist.auto_speed")
         auto_speed.setToolTip("需要启用PVE辅助；仅解锁倍率按钮，点击最高档可切换3倍速，也可手动切回其他倍率。不会自动切换或锁定倍率。")
         layout.addWidget(auto_speed)
+    gate_auto = None
+    if root:
+        gate_auto = QCheckBox("自动堵门（鬼门关、诡道深渊）")
+        gate_auto.setObjectName("battle_assist.gate_auto")
+        gate_auto.setToolTip("手动进场后在出怪口轮放天书、打符腾位。鬼门关自动斩杀，等待正常结算。优先于控制链和提前退出。")
+        layout.addWidget(gate_auto)
     ghost_gate = None
     if root and not build_info().is_release:
         # 仅开发版：发行版既不显示开关，运行时也不会执行（见 battle_assist_runtime.js）。
@@ -205,6 +211,8 @@ def create_battle_assist_panel(store, *, root=False):
                  (shijue_count, data['shijue_settings']['count']), (shijue_interval, data['shijue_settings']['interval'])]
         if auto_speed is not None:
             pairs.append((auto_speed, data["auto_speed"]))
+        if gate_auto is not None:
+            pairs.append((gate_auto, data["gate_auto"]))
         if ghost_gate is not None:
             pairs.append((ghost_gate, data["ghost_gate_finish"]))
         for key, (toggle, count, interval) in fields.items():
@@ -219,6 +227,7 @@ def create_battle_assist_panel(store, *, root=False):
         data = {"enabled": enabled.isChecked(), "shijue": shijue.isChecked(),
                 "shijue_settings": {'count': shijue_count.value(), 'interval': shijue_interval.value()},
                 "auto_speed": auto_speed.isChecked() if auto_speed is not None else store.snapshot()["battle_assist"]["auto_speed"],
+                "gate_auto": gate_auto.isChecked() if gate_auto is not None else store.snapshot()["battle_assist"]["gate_auto"],
                 "ghost_gate_finish": ghost_gate.isChecked() if ghost_gate is not None else store.snapshot()["battle_assist"]["ghost_gate_finish"],
                 "zhongkui": store.snapshot()["battle_assist"]["zhongkui"],
                 "books": {key: {"enabled": toggle.isChecked(), "count": count.value(), "interval": interval.value()}
@@ -233,6 +242,8 @@ def create_battle_assist_panel(store, *, root=False):
     enabled.toggled.connect(save)
     if auto_speed is not None:
         auto_speed.toggled.connect(save)
+    if gate_auto is not None:
+        gate_auto.toggled.connect(save)
     if ghost_gate is not None:
         ghost_gate.toggled.connect(save)
     shijue.toggled.connect(save)

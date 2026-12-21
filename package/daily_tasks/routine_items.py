@@ -84,12 +84,12 @@ async def market_lucky(task, clock) -> ItemResult:
 
 
 async def market_week_free(task, clock) -> ItemResult:
-    """每周限购里的免费项（每日赠礼）。"""
-    receipt = _receipt(await task.game.routine_call("market_week_free", {}), "每周限购免费领取")
+    """领取各商店每日赠礼和免费礼包。"""
+    receipt = _receipt(await task.game.routine_call("market_week_free", {}), "每日赠礼领取")
     claimed, failed = receipt.get("claimed") or [], receipt.get("failed") or []
     if failed:
-        LOG.warning("每周限购免费项领取失败：%s", failed)
-        return pending(f"每周限购有{len(failed)}项免费领取失败，稍后重试", 900)
+        LOG.warning("每日赠礼领取失败：%s", failed)
+        return pending(f"每日赠礼有{len(failed)}项免费领取失败，稍后重试", 900)
     return ItemResult("done", f"已领取：{'、'.join(claimed)}" if claimed else str(receipt.get("reason") or "没有可领取项"))
 
 
@@ -296,7 +296,7 @@ def item_runners(task, progress, ctx=None):
     if task.node == "legion":
         return [("sign", lambda clock: legion_sign(task, clock)),
                 ("salary", lambda clock: legion_reward(task, "legion_salary", "阴司俸禄")),
-                ("shipping", lambda clock: legion_reward(task, "legion_shipping", "黄泉货舫")),
+                *([] if task.params.get("full_shipping") else [("shipping", lambda clock: legion_reward(task, "legion_shipping", "黄泉货舫"))]),
                 ("free_shop", lambda clock: legion_free_shop(task, clock)),
                 ("bargain", lambda clock: legion_bargain(task, clock)),
                 ("ghost_gate", lambda clock: legion_ghost_gate(task, clock)),

@@ -1,11 +1,4 @@
-"""血月战场：战旗探测、自动赶路、自动挑战、隐匿头像与行军路线显示。
-
-当前运行规则：
-  1. 赶路与挑战直接调用游戏接口；赶路间隔可调，剩余低于8秒停止；
-  2. JS自主执行攻击与赶路循环；Python仅下发配置和读取低频摘要；
-  3. 旧攻击的超时、拒绝、异常独立记录，不停止后续扫描或挑战；
-  4. 隐匿显示使用客户端已同步数据；提前窗口允许请求，由服务端判定开战资格。
-"""
+"""血月战场。面板与悬浮球同步配置，游戏侧按事件或提前量执行半自动与刨地策略。"""
 
 from __future__ import annotations
 
@@ -17,7 +10,30 @@ import time
 import uuid
 from datetime import datetime
 
+from ..store import BLOODMOON_POWER_MAX
+
 LOG = logging.getLogger('plugin_manager')
+
+
+def _timing_text(timing: dict) -> str:
+    """落地延迟校准的面板摘要：挑战延迟区间、样本来源、两发命中与落地偏移。"""
+    source = {'challenge': '挑战', 'pooled': '借用加速/行军', 'fallback': '无样本，用配置值'}
+    c = timing.get('challenge') or {}
+    shots = timing.get('shots') or {}
+
+    def rate(key: str) -> str:
+        row = shots.get(key) or shots.get(int(key)) or {}
+        return f"{row.get('accepted', 0)}/{row.get('sent', 0)}"
+    offset = timing.get('landing_offset_median')
+    tail = f"；落地偏移中位 {offset}ms" if offset is not None else ''
+    names = {'arrival': '到达', 'battle': '对战结束', 'guard': '守卫结束'}
+    modes = {'double': '双发', 'early': '早单发', 'late': '晚单发'}
+    shot_modes = timing.get('shot_modes') or {}
+    if shot_modes:
+        tail += '；发射方式 ' + '、'.join(f"{names.get(k, k)}{modes.get(v, v)}" for k, v in sorted(shot_modes.items()))
+    return (f"落地延迟 {c.get('low', 0)}～{c.get('high', 0)}ms（{source.get(c.get('source'), c.get('source'))}，"
+            f"{c.get('count', 0)} 个挑战样本）；两发间隔 {timing.get('gap_ms', 0)}ms；"
+            f"第一发 {rate('1')}，第二发 {rate('2')}{tail}")
 _DECISION_LOG = {}
 
 
@@ -134,6 +150,9 @@ class SeasonFeature:
                     await self.probe_once()
                 elif self._probing:
                     self.panel.set_message('等待进入血月战场，入场后自动读取战旗')
+            elif op == 'target':
+                result = await self.transport.season_call('target', dict(args)) or {}
+                self.panel.set_targets(result.get('target'), result.get('strike'))
             elif op == 'diagnose':
                 info = await self.transport.season_call('diagnose')
                 LOG.info('血月完整诊断：%r', info)
@@ -386,9 +405,19 @@ class SeasonFeature:
                    'control_ack': self._overlay_control_seq,
                    'attack': dict(bloodmoon.get('attack') or {}),
                    'speed_up': dict(bloodmoon.get('speed_up') or {})}
+        payload["profile"] = bloodmoon.get("profile", "semi")
+        payload["power_role"] = bloodmoon.get("power_role", "")
+        payload["farm"] = dict(bloodmoon.get("farm") or {})
+        payload["relations"] = dict(bloodmoon.get("relations") or {})
+        payload["auto"] = {**dict(bloodmoon.get("auto") or {}),
+                           "gold_reserve": int(self.store.snapshot("ui")["ui"].get("gold_reserve", 8000))}
+        # Preserve the old on-disk key while promoting execution to a global runtime setting.
+        payload["execution"] = payload["attack"].get("mode", "event")
         # Legacy display-only fields are not sent to the game loop.
         payload['attack'] = {k: payload['attack'][k] for k in
-            ('enabled','mode','lead_ms','dynamic_lead','interval_ms','power_limit','max_battles','lowest_power_first')
+            ('enabled','mode','lead_ms','dynamic_lead','interval_ms','power_limit','max_battles','lowest_power_first',
+             'calibrate','shot_gap_ms','barrier_arrival_ms','barrier_battle_ms','barrier_guard_ms','win_rate',
+             'revive_spam','revive_spam_ms','auto_tune','adaptive_shots')
             if k in payload['attack']}
         payload['speed_up'] = {k: payload['speed_up'][k] for k in
             ('enabled','interval_seconds','max_times') if k in payload['speed_up']}
@@ -432,15 +461,32 @@ class SeasonFeature:
             self._event_stream = stream
             self._event_cursor = 0
             self._overlay_control_seq = 0
+        role, power = result.get("self_id"), result.get("self_power")
+        if type(role) is int and role > 0 and type(power) is int and 0 < power <= BLOODMOON_POWER_MAX:
+            cfg = self.store.snapshot()["bloodmoon"]
+            key = str(role)
+            if cfg.get("power_role") != key or not cfg["attack"]["power_limit"]:
+                legacy = cfg["attack"]["power_limit"] if not cfg.get("power_role") else 0
+                limit = cfg.get("power_limits", {}).get(key) or legacy or power
+                self.store.set_bloodmoon({"power_role": key, "power_limits": {key: limit},
+                                          "attack": {"power_limit": limit}})
         controls = result.get('overlay_controls') or {}
         sequence = controls.get('seq')
         if type(sequence) is int and sequence > self._overlay_control_seq:
             patch = {}
-            for section, fields in (('attack', ('enabled', 'lowest_power_first')), ('speed_up', ('enabled',))):
+            for section, fields in (('attack', ('enabled', 'lowest_power_first')), ('speed_up', ('enabled',)),
+                                    ('farm', ('enabled', 'march', 'escape'))):
                 source = (controls.get('patch') or {}).get(section) or {}
                 values = {key: source[key] for key in fields if type(source.get(key)) is bool}
                 if values:
                     patch[section] = values
+            auto = (controls.get('patch') or {}).get('auto') or {}
+            values = {key: auto[key] for key in ('seek', 'avoid', 'revive') if type(auto.get(key)) is bool}
+            values.update({key: auto[key] for key in ('pill_limit', 'min_energy') if type(auto.get(key)) is int})
+            if auto.get('low_energy') in ('rebirth', 'crash'):
+                values['low_energy'] = auto['low_energy']
+            if values:
+                patch['auto'] = values
             previous = self._overlay_control_seq
             self._overlay_control_seq = sequence
             try:
@@ -466,11 +512,21 @@ class SeasonFeature:
         self._event_cursor = int(result.get('cursor') or self._event_cursor)
         self._battles = int(result.get('battles') or 0)
         self.panel.set_attack_status(result.get('attack_status') or 'JS循环已配置')
+        self.panel.set_targets(result.get('march_target'), result.get('strike'))
+        auto = result.get('auto')
+        if auto:
+            self.panel.auto_status.setText(f"{auto.get('status') or ''}；复活丹 {auto.get('pills_used', 0)}/{auto.get('pill_limit', 0)}"
+                                           + ("；已到上限，等待手动复活或悬浮窗 +10" if auto.get('manual') else ''))
         self.panel.set_speed_status(result.get('speed_status') or 'JS循环已配置')
         latency = result.get('attack_latency') or {}
         count = int(latency.get('sample_count') or 0)
         lead = int(result.get('effective_lead_ms') or 0)
-        if count:
+        if result.get('legions'):
+            self.panel.set_legions(result.get('legions'))
+        timing = result.get('timing') or {}
+        if result.get('calibrate') and timing.get('challenge'):
+            self.panel.attack_latency_status.setText(_timing_text(timing))
+        elif count:
             self.panel.attack_latency_status.setText(
                 f"RTT/2：{float(latency.get('mean_one_way_ms') or 0):.1f}ms；近10秒 {count} 个回包；实际提前量 {lead}ms")
         else:

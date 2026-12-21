@@ -9,7 +9,7 @@ from decimal import Decimal
 
 LOG = logging.getLogger('plugin_manager.configuration')
 
-from PySide6.QtCore import QSignalBlocker, QTime, Qt, Signal
+from PySide6.QtCore import QSignalBlocker, QTime, QTimer, Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QFrame, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
     QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QSpinBox, QTimeEdit, QToolButton, QTreeWidget, QTreeWidgetItem,
@@ -52,7 +52,7 @@ class DailyPanel(QWidget):
         self.automation_state.setWordWrap(True)
         layout.addWidget(self.automation_state)
         self.automation_running = False
-        labels = {"energy": "体力扫荡", "offline_reward": "每小时挂机收益", "free_summon": "8小时免费召唤", "pet_hatch": "阴契自动解封", "pet_fodder": "狗粮自动合成", "sanshi_tombs": "三尸墓藏收取／重开", "artifact_tombs": "法器墓藏收取／重开", "sanshi_raid": "三尸盗掠", "artifact_raid": "法器盗掠", "sanshi_fill": "三尸填土", "artifact_fill": "法器填土", "arena": "定时斗法", "routine_market": "黄泉集市", "routine_fixed": "固定玩法", "routine_legion": "阴司日常"}
+        labels = {"energy": "体力扫荡", "offline_reward": "每小时挂机收益", "free_summon": "8小时免费召唤", "pet_hatch": "阴契自动解封", "pet_fodder": "狗粮自动合成", "sanshi_tombs": "三尸墓藏收取／重开", "artifact_tombs": "法器墓藏收取／重开", "sanshi_raid": "三尸盗掠", "artifact_raid": "法器盗掠", "sanshi_fill": "三尸填土", "artifact_fill": "法器填土", "arena": "定时斗法", "routine_market": "黄泉集市", "routine_fixed": "固定玩法", "routine_legion": "阴司日常", "boss_daily": "首领对战"}
         for task_id, task in store.snapshot()['daily']['tasks'].items():
             if task_id in AUCTION_TASKS:
                 labels[task_id] = task['name']
@@ -123,6 +123,8 @@ class TaskPanel(QGroupBox):
     stock_requested = Signal(str)
     # 斗法：只读拉取玩家名单，供勾选"不挑战"。
     exclude_requested = Signal(str, str)
+    # 首领对战：只读读取本人当前出战配置。
+    loadout_requested = Signal(str)
 
     def _fill_players(self, tree, selected, rows):
         """斗法勾选表：拉到的名单 + 已保存但不在名单里的 ID（保留勾选，下一轮仍有效）。
@@ -227,6 +229,18 @@ class TaskPanel(QGroupBox):
             note = QLabel("仅比较已有三尸／法器方案；尽量使用现有体力；结束还原原方案和阵眼，不交换培养。")
             note.setWordWrap(True)
             layout.addWidget(note)
+        elif task_id == "boss_daily":
+            for key, name in (("ship", "黄泉货舫"), ("spider", "每周山蜘蛛"), ("dragon", "跨服真龙")):
+                self._bool("params." + key, name, params[key])
+            self._build_loadout(layout, params)
+            note = QLabel("三个首领每天都把免费次数打满（游戏记最好成绩），已手动打过的次数照算。"
+                          "仅用免费次数，不自动换装。"
+                          "进场前按上面的出战配置核对当前鬼仆、三尸、法器和傀儡装，不符就跳过当天并提示。"
+                          "启用黄泉货舫后，阴司日常不再进场即退出。\n"
+                          "测试只用本地阵容快照演练首个勾选的首领，不消耗次数、不上报、不影响日常记录；"
+                          "同时核对一次当前出战配置，结果写在测试回执里。")
+            note.setWordWrap(True)
+            layout.addWidget(note)
         elif task_id == "offline_reward":
             self._number("params.claim_interval_seconds", "领取间隔（秒）", params.get("claim_interval_seconds", 3600))
         elif task_id == 'free_summon':
@@ -234,8 +248,9 @@ class TaskPanel(QGroupBox):
             note.setWordWrap(True)
             layout.addWidget(note)
         elif task_id == 'pet_hatch':
-            from package.daily_tasks.pet_hatch import PET_EGGS
+            from package.daily_tasks.pet_hatch import PET_EGGS, normalize_egg_ids
             from package.ui.styles import TOKENS
+            selected_eggs = normalize_egg_ids(params.get('item_ids', []))
             choices = QListWidget()
             choices.setMinimumHeight(240)
             # Explicit indicators remain visible when the native checked glyph is
@@ -251,17 +266,40 @@ class TaskPanel(QGroupBox):
                 item = QListWidgetItem(name, choices)
                 item.setData(Qt.ItemDataRole.UserRole, id)
                 item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
-                item.setCheckState(Qt.CheckState.Checked if id in params.get('item_ids', []) else Qt.CheckState.Unchecked)
+                item.setCheckState(Qt.CheckState.Checked if id in selected_eggs else Qt.CheckState.Unchecked)
             self._field('params.item_ids', '自动解封种类（可多选）', choices)
             note = QLabel('按实际品质从高到低解封；同品质按道具排序。先一键领取已完成阴契、点击空白关闭结果，再填满可用解封槽和已解锁的等待队列。不购买槽位或使用黄金加速。阴契不足时每30分钟后台复查；正在解封的按完成时间领取，等待期间不打开页面。')
             note.setWordWrap(True)
             layout.addWidget(note)
         elif task_id == 'pet_fodder':
             note = QLabel('从畜生道开始，依次处理饿鬼道和人道；进阶到地狱道后不再使用。\n'
-                          '依次合成进度0+0、1+1、3+3；3+3未进阶时继续投入进度3材料。\n'
+                          '按进度0+0、1+1、3+3一次养一只；进度7只献祭一次：先用进度0合出刚好补满所需的材料\n'
+                          '（每次合成都可能提前进阶），再把进度7献祭给它，补满燃魂灯那次必定突破，不溢出。\n'
                           '自动关闭进阶弹窗。不使用锁定、出战或编队中的鬼仆，不使用献祭道具。')
             note.setWordWrap(True)
             layout.addWidget(note)
+            from package.daily_tasks.pet_fodder import PAD_STREAK_MAX, PadCounter, pad_path, pad_streak
+            streak = QSpinBox()
+            streak.setRange(0, PAD_STREAK_MAX)
+            streak.setValue(pad_streak(params))
+            self._field('params.pad_streak', '垫子：连续未提前进阶几次后暂停（0=不暂停）', streak)
+            self.pad = PadCounter(pad_path(store.path))
+            pad_note = QLabel('献祭未进阶记1次，提前进阶清零；补满燃魂灯那次的必定突破不计。'
+                              '暂停后可手动献祭高阶鬼仆，再点下面的按钮继续；调高次数也会继续。')
+            pad_note.setWordWrap(True)
+            layout.addWidget(pad_note)
+            self.pad_status = QLabel()
+            layout.addWidget(self.pad_status)
+            self.pad_reset = QPushButton('清零垫子并继续合成')
+            self.pad_reset.setObjectName('pet_fodder.pad_reset')
+            self.pad_reset.clicked.connect(self._reset_pad)
+            layout.addWidget(self.pad_reset)
+            self._show_pad()
+            # The task writes the counter after every sacrifice; poll the small
+            # file so the panel follows along while merging runs.
+            self.pad_timer = QTimer(self)
+            self.pad_timer.timeout.connect(self._show_pad)
+            self.pad_timer.start(2000)
         elif task_id.endswith("_tombs"):
             self._bool("params.recruit", "重开后发布正常招募", params.get("recruit", True))
         elif task_id.endswith("_raid"):
@@ -296,7 +334,7 @@ class TaskPanel(QGroupBox):
                 self.station_pull.clicked.connect(lambda: self.stock_requested.emit(self.task_id))
                 layout.addWidget(self.station_pull)
                 note = QLabel("页面打开时按游戏配置列出整个驿站商品池，点「读取今日在售」可标出今天实际在售与已购数量。"
-                              "每天到点自动购买勾选项，再用刷新次数继续找。")
+                              "每天到点自动购买勾选项，再用刷新次数继续找。每天领取每周限购、法器和鬼仆商店的赠礼，视频赠礼仅有免广告权益时领取。")
                 note.setWordWrap(True)
                 layout.addWidget(note)
             elif task_id == "routine_fixed":
@@ -313,7 +351,7 @@ class TaskPanel(QGroupBox):
                 note.setWordWrap(True)
                 layout.addWidget(note)
             else:
-                note = QLabel("签到、阴司通宝、砍一刀、鬼门关。每小时检查俸禄，满20人签到后领取。黄泉货舫首次运送后立即退出，不重新挑战。20:00 后人数超过 50 才买砍价商品，23:00 售价为负也买；"
+                note = QLabel("签到、阴司通宝、砍一刀、鬼门关。每小时领取已达标的俸禄，直到全部档位领完。若首领对战已托管货舫则跳过，否则首次运送后立即退出。20:00 后人数超过 50 才买砍价商品，23:00 售价为负也买；"
                               "鬼门关只在备战阶段处理，10:00 起选强化等级最高的分路入驻，再用铜钱次数强化到要花黄金为止。")
                 note.setWordWrap(True)
                 layout.addWidget(note)
@@ -395,7 +433,9 @@ class TaskPanel(QGroupBox):
         self.runtime_message = QLabel("运行服务尚未接入")
         self.runtime_message.setWordWrap(True)
         layout.addWidget(self.runtime_message)
-        self.test_button = QPushButton("测试执行")
+        from package.daily_tasks.challenge_training import LOCAL_CHALLENGES
+        self.test_button = QPushButton("测试首领对战（本地演练）" if task_id == "boss_daily" else
+                                      "测试流程（本地样例）" if task_id in LOCAL_CHALLENGES else "测试执行")
         self.test_button.setObjectName(task_id + ".test")
         self.test_button.setEnabled(False)
         layout.addWidget(self.test_button)
@@ -403,6 +443,107 @@ class TaskPanel(QGroupBox):
         self.save_button.clicked.connect(self.save)
         store.changed.connect(self.sync_switch)
         set_checked(self.enabled, task["enabled"])
+
+    # ── 首领对战：出战配置（按角色保存，正式挑战前核对） ──
+    LOADOUT_ROWS = (("eye", "阵眼鬼仆"), ("link0", "连携1"), ("link1", "连携2"), ("link2", "连携3"),
+                    ("sanshi", "三尸方案"), ("artifact", "法器"), ("temper", "法器淬炼方案"),
+                    ("artifact_desire", "法器三尸方案"))
+    LOADOUT_PLANS = (("sanshi", "sanshi"), ("artifact", "artifacts"), ("temper", "tempers"),
+                     ("artifact_desire", "artifact_desires"))
+
+    def _build_loadout(self, layout, params):
+        import copy
+        box = QGroupBox("出战配置（正式挑战前核对，不符则当天不进场）")
+        box_layout = QVBoxLayout(box)
+        self.loadouts = copy.deepcopy(params.get("loadouts") or {})
+        self.loadout_role = None
+        self.loadout_status = QLabel(self._saved_loadouts_text())
+        self.loadout_status.setWordWrap(True)
+        box_layout.addWidget(self.loadout_status)
+        form = QFormLayout()
+        self.loadout_boxes = {}
+        for key, title in self.LOADOUT_ROWS:
+            combo = QComboBox()
+            combo.setObjectName("boss_daily.loadout." + key)
+            combo.addItem("不检查", None)
+            combo.setEnabled(False)
+            form.addRow(title, combo)
+            self.loadout_boxes[key] = combo
+        self.loadout_zijin = QCheckBox("必须穿戴傀儡装「紫金翎」")
+        self.loadout_zijin.setObjectName("boss_daily.loadout.zijin")
+        self.loadout_zijin.setChecked(True)
+        self.loadout_zijin.setEnabled(False)
+        form.addRow(self.loadout_zijin)
+        box_layout.addLayout(form)
+        self.loadout_pull = QPushButton("读取当前出战配置")
+        self.loadout_pull.setObjectName("boss_daily.loadout.pull")
+        self.loadout_pull.clicked.connect(lambda: self.loadout_requested.emit(self.task_id))
+        box_layout.addWidget(self.loadout_pull)
+        layout.addWidget(box)
+
+    def _saved_loadouts_text(self):
+        roles = sorted(self.loadouts)
+        if not roles:
+            return "尚未保存出战配置：正式挑战只检查是否穿戴紫金翎。点「读取当前出战配置」后可设置。"
+        return "已保存出战配置的角色：" + "、".join(roles) + "。读取后可查看或修改当前角色的配置。"
+
+    @staticmethod
+    def _pet_label(pet):
+        if not pet:
+            return "空"
+        return f"{pet['name']}（轮回{pet['stage']}）" if pet.get("stage") else str(pet["name"])
+
+    def set_loadout_state(self, state):
+        """用游戏里读到的本人数据填选项；该角色有保存值就显示保存值，没有就填入当前配置。"""
+        role = str(state.get("role") or "")
+        current, options = state.get("current"), state.get("options")
+        if not role.isdigit() or not isinstance(current, dict) or not isinstance(options, dict):
+            raise ValueError("出战配置回执无效")
+        saved = self.loadouts.get(role)
+        pets = [(p["cfg"], self._pet_label(p)) for p in options.get("pets") or []]
+
+        def fill(key, items, chosen):
+            combo = self.loadout_boxes[key]
+            with QSignalBlocker(combo):
+                combo.clear()
+                combo.addItem("不检查", None)
+                for value, text in items:
+                    combo.addItem(text, value)
+                if chosen is not None and combo.findData(chosen) < 0:
+                    combo.addItem(f"{chosen}（当前不可用）", chosen)
+                combo.setCurrentIndex(0 if chosen is None else combo.findData(chosen))
+            combo.setEnabled(True)
+
+        pick = (lambda key, now: saved.get(key)) if saved is not None else (lambda key, now: now)
+        fill("eye", pets, pick("eye", (current.get("eye") or {}).get("cfg")))
+        links_now = [p.get("cfg") for p in current.get("links") or []]
+        links_saved = (saved or {}).get("links") or []
+        for i in range(3):
+            source = links_saved if saved is not None else links_now
+            fill(f"link{i}", pets, source[i] if i < len(source) else None)
+        for key, option in self.LOADOUT_PLANS:
+            fill(key, [(o["id"], o["name"]) for o in options.get(option) or []], pick(key, current.get(key)))
+        self.loadout_zijin.setChecked(bool(saved.get("zijin", True)) if saved is not None else True)
+        self.loadout_zijin.setEnabled(True)
+        self.loadout_role = role
+        names = {key: {o["id"]: o["name"] for o in options.get(option) or []} for key, option in self.LOADOUT_PLANS}
+        plan = lambda key: names[key].get(current.get(key), "未读取") if current.get(key) is not None else "未读取"
+        worn = "、".join(f["name"] for f in current.get("fashion") or []) or "未读取"
+        now = (f"角色 {role} 当前：阵眼 {self._pet_label(current.get('eye'))}；连携 "
+               + ("、".join(self._pet_label(p) for p in current.get("links") or []) or "无")
+               + f"；三尸 {plan('sanshi')}；法器 {plan('artifact')}·{plan('temper')}；法器三尸 {plan('artifact_desire')}"
+               + f"；傀儡装 {worn}")
+        if saved is None:
+            tail = "\n该角色尚未保存配置，下面已填入当前配置，确认后点「保存参数」生效。"
+        else:
+            problems = state.get("problems") or []
+            tail = "\n与已保存配置一致。" if not problems else "\n与已保存配置不符：" + "；".join(problems)
+        self.loadout_status.setText(now + tail)
+
+    def loadout_value(self):
+        data = lambda key: self.loadout_boxes[key].currentData()
+        return {"eye": data("eye"), "links": [data(f"link{i}") for i in range(3)],
+                **{key: data(key) for key, _ in self.LOADOUT_PLANS}, "zijin": self.loadout_zijin.isChecked()}
 
     # ── 黄泉集市：无常驿站商品勾选表 ──
     def _fill_station(self, selected, stock=None):
@@ -450,6 +591,24 @@ class TaskPanel(QGroupBox):
         # 勾选变化只记一条提示；保存仍走"保存参数"。
         if column == 0 and hasattr(self, "message"):
             self.message.setText(f"驿站勾选已改动，共 {len(self.checked_station_items())} 项，记得保存")
+
+    # ── 狗粮合成：垫子计数 ──
+    def _show_pad(self):
+        from package.daily_tasks.pet_fodder import pad_streak
+        streak = pad_streak(self.store.snapshot()['daily']['tasks']['pet_fodder']['params'])
+        misses = self.pad.misses
+        limit = f'{misses}/{streak}' if streak else f'{misses}（不暂停）'
+        state = '，已暂停，可手动献祭' if streak and misses >= streak else ''
+        self.pad_status.setText(f'当前垫子：{limit}{state}')
+
+    def _reset_pad(self):
+        try:
+            self.pad.reset()
+            self.message.setText('垫子已清零，下一轮继续合成')
+        except OSError as exc:
+            LOG.exception('垫子计数清零失败')
+            self.message.setText(f'垫子清零失败：{exc}')
+        self._show_pad()
 
     def _field(self, key, label, widget):
         widget.setObjectName(self.task_id + "." + key)
@@ -516,6 +675,9 @@ class TaskPanel(QGroupBox):
                 patch.setdefault(section, {})[name] = value
             else:
                 patch[key] = value
+        if self.task_id == "boss_daily" and self.loadout_role:
+            self.loadouts[self.loadout_role] = self.loadout_value()
+            patch.setdefault("params", {})["loadouts"] = {k: dict(v) for k, v in self.loadouts.items()}
         try:
             self.store.update_task(self.task_id, patch)
             self.message.setText("参数已保存，下一个安全步骤生效")
@@ -754,10 +916,11 @@ class BloodmoonPanel(QWidget):
     probe_requested = Signal(bool)
     mark_requested = Signal(bool)
     diagnose_requested = Signal()
+    target_clear_requested = Signal()
     reset_requested = Signal()
     rebuild_requested = Signal(object)
 
-    SUB_SWITCHES = (('speed_up', '启用自动赶路'), ('attack', '启用自动挑战'),
+    SUB_SWITCHES = (('speed_up', '自动行军'), ('attack', '启用自动挑战'),
                     ('stealth_mark', '启用隐匿标注与状态检查'),
                     ('voice_assist', '启用语音辅助（水旗潜行且战力高于我方最高驻守者；声音与测试在“语音配置”）'))
 
@@ -784,28 +947,20 @@ class BloodmoonPanel(QWidget):
         self.master_status.setStyleSheet("QLabel#bloodmoonStatusBar{padding:6px 10px;border-radius:6px;"
                                          "background:rgba(127,127,127,0.12);}")
         layout.addWidget(self.master_status)
-        note = QLabel("自动赶路、自动挑战直接调用游戏接口，"
-                      "赶路间隔可调，剩余8～10秒最多再尝试一次，低于8秒停止。\n"
-                      "显示已同步的隐匿玩家头像和行军路线；自动挑战仍按节点驻留资格选敌。")
-        note.setWordWrap(True)
-        layout.addWidget(note)
-        self.enabled = QCheckBox("血月总开关（加速、挑战、隐匿标注、语音辅助）")
+        self.enabled = QCheckBox("血月总开关")
         self.enabled.setObjectName("bloodmoon.enabled")
         layout.addWidget(self.enabled)
-
-        self.master_note = QLabel("关闭总开关会暂停全部血月功能，并保留下方设置；开启后分别按加速、挑战与隐匿标注开关运行。\n"
-                                 "诊断和复位不受总开关控制。")
+        self.master_note = QLabel("手动选择目的地。关闭总开关会保留配置，录制独立运行。")
         self.master_note.setWordWrap(True)
         layout.addWidget(self.master_note)
         self.sub_switches = {}
         for key, title in self.SUB_SWITCHES:
             box = QCheckBox(title)
             box.setObjectName('bloodmoon.' + key + '.enabled')
-            box.toggled.connect(lambda on, key=key: self._patch({key: {'enabled': on}}))
+            box.toggled.connect(lambda on, key=key: self._toggle_action(key, on))
             self.sub_switches[key] = box
 
         self.record_box = self._build_record_box()
-        layout.addWidget(self.record_box)
 
         self.probe_box = QGroupBox("战旗与战力（被动读取，按阴司分组）")
         probe_layout = QVBoxLayout(self.probe_box)
@@ -838,17 +993,11 @@ class BloodmoonPanel(QWidget):
         self.probe_tree.setMinimumHeight(240)
         probe_layout.addWidget(self.probe_tree, 1)
         self.probe_box.setToolTip("仅使用战场同步数据和已打开的玩家资料，未下发的战力留空。")
-        layout.addWidget(self.probe_box)
 
-        self.speed_box = QGroupBox("自动赶路（UI触发：点游戏「加速行军」）")
+        self.speed_box = QGroupBox("行军加速")
         speed_layout = QVBoxLayout(self.speed_box)
         speed_layout.addWidget(self.sub_switches['speed_up'])
         speed_form = QFormLayout()
-        self.speed_times = QSpinBox()
-        self.speed_times.setRange(0, 99)
-        self.speed_times.setSuffix(" 次")
-        self.speed_times.setObjectName("bloodmoon.speed_up.max_times")
-        speed_form.addRow("单次行军最多加速", self.speed_times)
         self.speed_interval = QDoubleSpinBox()
         self.speed_interval.setDecimals(3)
         self.speed_interval.setSingleStep(0.1)
@@ -856,12 +1005,8 @@ class BloodmoonPanel(QWidget):
         self.speed_interval.setSuffix(" 秒")
         self.speed_interval.setObjectName("bloodmoon.speed_up.interval_seconds")
         self.speed_interval.setSpecialValueText("跟随游戏间隔")
-        self.speed_interval.setToolTip("0：读取游戏 MarchSpeedUpCD；正数：使用自定义秒数，支持三位小数（例如0.25秒）。8～10秒窗口内最多尝试一次，仍遵守请求间隔；低于8秒不发送。")
-        speed_form.addRow("赶路请求间隔（0跟随游戏）", self.speed_interval)
-        # UI触发只按游戏自己的加速冷却（MarchSpeedUpCD）点击，自定义间隔不再生效。
-        speed_form.setRowVisible(self.speed_interval, False)
-        speed_hint = QLabel("开始行军、行军刷新时自动打开目的地的建筑面板并点「加速行军」；冷却跟随游戏，"
-                            "剩余时间低于游戏下限或道具不足时不点。")
+        speed_form.addRow("加速间隔", self.speed_interval)
+        speed_hint = QLabel("自动加速会持续消耗道具，受游戏冷却和余额限制。")
         speed_hint.setWordWrap(True)
         speed_layout.addWidget(speed_hint)
         speed_layout.addLayout(speed_form)
@@ -879,9 +1024,26 @@ class BloodmoonPanel(QWidget):
         self.attack_limit.setRange(0, BLOODMOON_POWER_MAX / 10000)
         self.attack_limit.setSuffix(' 万')
         self.attack_limit.setSingleStep(100)
-        self.attack_limit.setSpecialValueText("不限制")
+        self.attack_limit.setSpecialValueText("等待读取自身战力")
         self.attack_limit.setObjectName("bloodmoon.attack.power_limit")
         attack_form.addRow("目标战力上限（万）", self.attack_limit)
+        strike_row = QHBoxLayout()
+        self.strike_label = QLabel(self.TARGET_HINT)
+        self.strike_label.setWordWrap(True)
+        self.strike_clear = QPushButton("取消目标")
+        self.strike_clear.setObjectName("bloodmoon.strike.clear")
+        self.strike_clear.setEnabled(False)
+        strike_row.addWidget(self.strike_label, 1)
+        strike_row.addWidget(self.strike_clear)
+        attack_form.addRow(strike_row)
+        self.attack_win_rate = QSpinBox()
+        self.attack_win_rate.setRange(0, 99)
+        self.attack_win_rate.setSuffix(" %")
+        self.attack_win_rate.setSpecialValueText("只比本体战力")
+        self.attack_win_rate.setObjectName("bloodmoon.attack.win_rate")
+        self.attack_win_rate.setToolTip("按胜率模型（本体战力、赛季伤害、耐力）估算我主动挑战的胜率，只挑胜率不低于此值的人。"
+                                        "95% 约等于等效战力高出对方 25%。0 = 旧规则：只挑本体战力低于自己的。")
+        attack_form.addRow("目标胜率", self.attack_win_rate)
         self.attack_lowest_first = QCheckBox("从最低战力开始攻击")
         self.attack_lowest_first.setObjectName("bloodmoon.attack.lowest_power_first")
         self.attack_lowest_first.setToolTip("开启：优先攻击符合条件中战力最低的玩家；关闭：优先攻击战力最高的玩家。切换后立即保存，下次选敌生效。")
@@ -890,23 +1052,39 @@ class BloodmoonPanel(QWidget):
         self.attack_mode.setObjectName("bloodmoon.attack.mode")
         self.attack_mode.addItem("UI触发", "event")
         self.attack_mode.addItem("提前量循环", "predictive")
-        self.attack_mode.setToolTip("UI触发：己方到达建筑、己方战斗结束、本节点玩家变化时，打开本节点的队列详情并点游戏的「攻击」按钮。提前量循环：插件直接发挑战请求。")
-        attack_form.addRow("攻击模式", self.attack_mode)
+        execution = QGroupBox("模式与全局设置")
+        form = QFormLayout(execution)
+        form.addRow("执行方式", self.attack_mode)
+        self.execution_hint = QLabel()
+        self.execution_hint.setWordWrap(True)
+        form.addRow(self.execution_hint)
+        self.timing = QWidget()
+        timing = QFormLayout(self.timing)
+        timing.setContentsMargins(0, 0, 0, 0)
+        form.addRow(self.timing)
+        self.profile = QComboBox()
+        self.profile.setObjectName("bloodmoon.profile")
+        self.profile.addItem("半自动模式", "semi")
+        self.profile.addItem("刨地模式", "farm")
+        self.profile.addItem("全自动模式", "auto")
+        form.addRow("运行模式", self.profile)
+        layout.insertWidget(layout.indexOf(self.speed_box), execution)
         self.attack_lead = QSpinBox()
         self.attack_lead.setRange(0, 10000)
         self.attack_lead.setSingleStep(100)
         self.attack_lead.setSuffix(" 毫秒")
         self.attack_lead.setSpecialValueText("关闭提前尝试")
         self.attack_lead.setObjectName("bloodmoon.attack.lead_ms")
-        self.attack_lead.setToolTip("开启动态提前量且有样本时，使用近10秒攻击接口平均RTT的一半（向上取整至毫秒，最多10000ms）；关闭动态提前量或无样本时使用此配置。0始终关闭提前尝试。自己抵达、战斗结束、目标抵达共用实际提前量。")
-        attack_form.addRow("攻击提前量 x", self.attack_lead)
+        self.attack_lead.setToolTip("开启落地延迟校准时，这是还没有回执样本时使用的落地延迟（发出到服务器处理，按游戏时钟）；"
+                                    "关闭校准时就是固定提前量。0 始终关闭提前尝试。")
+        timing.addRow("提前量（无样本时）", self.attack_lead)
         self.attack_interval = QSpinBox()
         self.attack_interval.setRange(1, 10000)
         self.attack_interval.setSingleStep(10)
         self.attack_interval.setSuffix(" 毫秒")
         self.attack_interval.setObjectName("bloodmoon.attack.interval_ms")
-        self.attack_interval.setToolTip("每轮重新选择合法目标并发送挑战的间隔，默认200ms；不等待任何旧包回执。")
-        attack_form.addRow("循环间隔 y", self.attack_interval)
+        self.attack_interval.setToolTip("提前量模式下尝试下一次操作的间隔。加速仍受游戏冷却和自定义间隔限制。")
+        timing.addRow("循环间隔", self.attack_interval)
         self.attack_dynamic_lead = QCheckBox("启用动态提前量")
         self.attack_dynamic_lead.setObjectName("bloodmoon.attack.dynamic_lead")
         self.attack_dynamic_lead.setToolTip("开启时使用近10秒平均RTT/2；无样本时使用配置值。关闭时始终使用配置值。切换后立即保存，下次扫描生效。")
@@ -915,8 +1093,57 @@ class BloodmoonPanel(QWidget):
         self.attack_latency_status = QLabel("RTT/2：暂无回包样本")
         self.attack_latency_status.setWordWrap(True)
         dynamic_row.addWidget(self.attack_latency_status, 1)
-        attack_form.addRow(dynamic_row)
-        attack_hint = QLabel("只攻击战力低于我方、且低于此上限的玩家；0 表示只按我方战力筛选。提前量循环：每隔 y 毫秒选敌并挑战，允许在提前窗口尝试即将到达的目标，不等待旧包回执。UI触发：己方到达建筑、己方战斗结束、本节点玩家变化时，自动打开本节点的队列详情，从游戏显示「攻击」按钮的玩家里选一个并点击（与手点相同）；不使用提前量和循环间隔。有合法目标才打开界面；被拒绝或接受后3秒未开战的目标，等它状态变化后再试，其他合法目标立即尝试。紧急撤离也改为点击目标己方节点的「行军」按钮：待命时立即点，行军或战斗中等到达或战斗结束再点。")
+        timing.addRow(dynamic_row)
+        self.attack_calibrate = QCheckBox("按服务器回执校准落地延迟，每个可预测事件发两发（推荐）")
+        self.attack_calibrate.setObjectName("bloodmoon.attack.calibrate")
+        self.attack_calibrate.setToolTip("用挑战受理的开战时刻、加速后的新到达时刻、行军出发时刻测量'发出→服务器处理'的耗时，"
+                                         "取最近样本的 10%/90% 分位。第一发在'事件时刻+门槛−低端'发出，第二发隔一个间隔补上上行抖动。"
+                                         "开启后上面的 RTT/2 动态提前量不再使用。")
+        timing.addRow(self.attack_calibrate)
+        self.attack_shot_gap = QSpinBox()
+        self.attack_shot_gap.setRange(0, 1000)
+        self.attack_shot_gap.setSuffix(" 毫秒")
+        self.attack_shot_gap.setSpecialValueText("自动")
+        self.attack_shot_gap.setObjectName("bloodmoon.attack.shot_gap_ms")
+        self.attack_shot_gap.setToolTip("两发之间的间隔。自动 = 落地延迟高端 − 低端 + 5ms，至少 10ms。")
+        timing.addRow("两发间隔", self.attack_shot_gap)
+        barrier_row = QHBoxLayout()
+        self.attack_barriers = {}
+        for key, title, tip in (("barrier_arrival_ms", "到达", "对方或自己到达后多少毫秒服务器开始受理挑战（实测约 0）"),
+                                ("barrier_battle_ms", "对战结束", "对战结束后多少毫秒服务器开始受理挑战（实测约 0）"),
+                                ("barrier_guard_ms", "守卫结束", "守卫战结束后多少毫秒服务器开始受理挑战（实际结束比标称晚 1～8ms，默认 10）")):
+            box = QSpinBox()
+            box.setRange(0, 1000)
+            box.setSuffix(" ms")
+            box.setObjectName(f"bloodmoon.attack.{key}")
+            box.setToolTip(tip)
+            barrier_row.addWidget(QLabel(title))
+            barrier_row.addWidget(box)
+            self.attack_barriers[key] = box
+        timing.addRow("服务器门槛", barrier_row)
+        self.attack_auto_tune = QCheckBox("按挑战记录自动校准门槛（实验，默认关闭）")
+        self.attack_auto_tune.setObjectName("bloodmoon.attack.auto_tune")
+        self.attack_auto_tune.setToolTip("同一事件第一发被拒、第二发被受理时，该类门槛自动 +5ms；第一发连续 10 次中 9 次以上被受理则 −2ms。偏移范围 0～50ms，只在本场有效。")
+        timing.addRow(self.attack_auto_tune)
+        self.attack_adaptive_shots = QCheckBox("双发试验后自动改单发（实验，默认关闭）")
+        self.attack_adaptive_shots.setObjectName("bloodmoon.attack.adaptive_shots")
+        self.attack_adaptive_shots.setToolTip("每类事件先双发 12 次（只算至少一发被受理的）：第一发受理 ≥90% 改为只发早的一发，"
+                                              "≤30% 改为只发晚的一发，其余继续双发。单发连续 3 次被拒或满 5 分钟就回到双发重新试验。")
+        timing.addRow(self.attack_adaptive_shots)
+        spam_row = QHBoxLayout()
+        self.attack_revive_spam = QCheckBox("复活进场连发（实验，默认关闭）")
+        self.attack_revive_spam.setObjectName("bloodmoon.attack.revive_spam")
+        self.attack_revive_spam.setToolTip("只在我站在某阴司实测的复活进场节点上、且该阴司有能打过的人处于复活待进场时，按间隔连续挑战，每次最多 15 秒。"
+                                           "大量被拒请求是否有后果尚未实测。")
+        self.attack_revive_spam_ms = QSpinBox()
+        self.attack_revive_spam_ms.setRange(10, 1000)
+        self.attack_revive_spam_ms.setSuffix(" 毫秒")
+        self.attack_revive_spam_ms.setObjectName("bloodmoon.attack.revive_spam_ms")
+        spam_row.addWidget(self.attack_revive_spam)
+        spam_row.addWidget(QLabel("间隔"))
+        spam_row.addWidget(self.attack_revive_spam_ms)
+        timing.addRow(spam_row)
+        attack_hint = QLabel("首次读取自身战力后填入固定上限，可手动修改。仅挑战低于上限且弱于自己的玩家。")
         attack_hint.setWordWrap(True)
         attack_layout.addWidget(attack_hint)
         attack_layout.addLayout(attack_form)
@@ -924,6 +1151,123 @@ class BloodmoonPanel(QWidget):
         self.attack_status.setWordWrap(True)
         attack_layout.addWidget(self.attack_status)
         layout.addWidget(self.attack_box)
+        self.auto_box = QGroupBox("全自动")
+        auto_layout = QFormLayout(self.auto_box)
+        auto_hint = QLabel("自动寻敌、避战、复活；攻击使用上面的自动攻击设置（全自动下总是开启）。加速遵守全局黄金保留线。")
+        auto_hint.setWordWrap(True)
+        auto_layout.addRow(auto_hint)
+        self.auto_switches = {}
+        for key, title in (("seek", "自动寻敌（按期望击杀÷用时选鼎）"), ("avoid", "自动避战（有打不过的人就撤）"),
+                           ("revive", "自动复活（优先等免费倒计时）")):
+            box = QCheckBox(title)
+            box.setObjectName(f"bloodmoon.auto.{key}")
+            box.toggled.connect(lambda value, k=key: self._patch({"auto": {k: value}}))
+            self.auto_switches[key] = box
+            auto_layout.addRow(box)
+        self.auto_pill_limit = QSpinBox()
+        self.auto_pill_limit.setRange(0, 999)
+        self.auto_pill_limit.setSuffix(" 颗")
+        self.auto_pill_limit.setObjectName("bloodmoon.auto.pill_limit")
+        self.auto_pill_limit.setToolTip("本场血月最多自动吃几颗复活丹（手动吃的也算）。到达上限后转为手动，悬浮窗会出现「+10丹」按钮。")
+        auto_layout.addRow("复活丹上限", self.auto_pill_limit)
+        self.auto_min_energy = QSpinBox()
+        self.auto_min_energy.setRange(0, 100)
+        self.auto_min_energy.setSpecialValueText("不处理")
+        self.auto_min_energy.setObjectName("bloodmoon.auto.min_energy")
+        self.auto_min_energy.setToolTip("耐力低于这个值、又找不到能打过的人时，立即执行兜底。\n"
+                                        "开着自动寻敌时，耐力低于 50 且连续 20 秒找不到能打过的人也会执行兜底；50 以上只提示。")
+        auto_layout.addRow("最低耐力", self.auto_min_energy)
+        self.auto_low_energy = QComboBox()
+        self.auto_low_energy.setObjectName("bloodmoon.auto.low_energy")
+        self.auto_low_energy.addItem("主动复活", "rebirth")
+        self.auto_low_energy.addItem("撞死（2 步内没有强敌时改为主动复活）", "crash")
+        self.auto_low_energy.currentIndexChanged.connect(lambda _i: self._patch({"auto": {"low_energy": self.auto_low_energy.currentData()}}))
+        auto_layout.addRow("低耐力兜底", self.auto_low_energy)
+        for box, key in ((self.auto_pill_limit, "pill_limit"), (self.auto_min_energy, "min_energy")):
+            box.setKeyboardTracking(False)
+            box.valueChanged.connect(lambda value, k=key: self._patch({"auto": {k: int(value)}}))
+        self.auto_status = QLabel("未启用")
+        self.auto_status.setWordWrap(True)
+        auto_layout.addRow("状态", self.auto_status)
+        layout.addWidget(self.auto_box)
+        self.relations_box = QGroupBox("阴司关系")
+        relations_layout = QVBoxLayout(self.relations_box)
+        relations_hint = QLabel("优先打敌对，其次中立；友方只在低于刨地战力线、且正在刨我方鼎时才打。阴司列表在进入血月后自动填入。")
+        relations_hint.setWordWrap(True)
+        relations_layout.addWidget(relations_hint)
+        self.relations_tree = QTreeWidget()
+        self.relations_tree.setObjectName("bloodmoon.relations.legions")
+        self.relations_tree.setHeaderLabels(["阴司", "人数", "关系"])
+        self.relations_tree.setRootIsDecorated(False)
+        self.relations_tree.setMinimumHeight(120)
+        relations_layout.addWidget(self.relations_tree)
+        self._relation_combos = {}
+        self._legion_rows = {}
+        relations_form = QFormLayout()
+        self.relation_default = QComboBox()
+        self.relation_default.setObjectName("bloodmoon.relations.default")
+        self.relation_default.addItem("敌对", "enemy")
+        self.relation_default.addItem("中立", "neutral")
+        relations_form.addRow("未设置的阴司", self.relation_default)
+        self.relation_priority = QComboBox()
+        self.relation_priority.setObjectName("bloodmoon.relations.priority")
+        self.relation_priority.addItem("加权（中立按权重计）", "weighted")
+        self.relation_priority.addItem("严格（先敌对，没有再中立）", "strict")
+        relations_form.addRow("敌对与中立", self.relation_priority)
+        self.relation_neutral_weight = QSpinBox()
+        self.relation_neutral_weight.setRange(0, 100)
+        self.relation_neutral_weight.setSuffix(" %")
+        self.relation_neutral_weight.setObjectName("bloodmoon.relations.neutral_weight")
+        relations_form.addRow("中立权重", self.relation_neutral_weight)
+        self.relation_farm_line = QDoubleSpinBox()
+        self.relation_farm_line.setDecimals(1)
+        self.relation_farm_line.setRange(0, BLOODMOON_POWER_MAX / 10000)
+        self.relation_farm_line.setSuffix(" 万")
+        self.relation_farm_line.setSingleStep(100)
+        self.relation_farm_line.setSpecialValueText("不打友方")
+        self.relation_farm_line.setObjectName("bloodmoon.relations.ally_farm_line_wan")
+        relations_form.addRow("友方刨地战力线", self.relation_farm_line)
+        self.relation_farm_rule = QComboBox()
+        self.relation_farm_rule.setObjectName("bloodmoon.relations.ally_farm_rule")
+        self.relation_farm_rule.addItem("正在刨我方鼎时才打", "digging")
+        self.relation_farm_rule.addItem("刨过我方鼎就一直可打（本场）", "grudge")
+        relations_form.addRow("友方刨地者", self.relation_farm_rule)
+        self.relation_ally_threat = QCheckBox("友方强者也算威胁（避战）")
+        self.relation_ally_threat.setObjectName("bloodmoon.relations.ally_threat")
+        relations_form.addRow(self.relation_ally_threat)
+        self.relation_ally_cover = QCheckBox("友方已在场的节点降低寻敌优先级")
+        self.relation_ally_cover.setObjectName("bloodmoon.relations.ally_cover")
+        relations_form.addRow(self.relation_ally_cover)
+        relations_layout.addLayout(relations_form)
+        layout.addWidget(self.relations_box)
+        self.farm_box = QGroupBox("刨地与撤离")
+        farm_form = QFormLayout(self.farm_box)
+        self.farm_switches = {}
+        for key, title in (("enabled", "自动刨地"), ("escape", "自动撤离"), ("mark", "边界鼎安全标注")):
+            switch = QCheckBox(title)
+            switch.setObjectName("bloodmoon.farm." + key)
+            switch.toggled.connect(lambda on, k=key: self._patch({"farm": {k: on}}))
+            self.farm_switches[key] = switch
+            farm_form.addRow(switch)
+        self.reserve = QSpinBox()
+        self.reserve.setRange(0, 60000)
+        self.reserve.setSuffix(" 毫秒")
+        self.reserve.setKeyboardTracking(False)
+        self.reserve.setObjectName("bloodmoon.farm.reserve_ms")
+        self.reserve.valueChanged.connect(lambda v: self._patch({"farm": {"reserve_ms": v}}))
+        farm_form.addRow("撤离预留时间", self.reserve)
+        hint = QLabel("仅攻击守卫。遇敌驻守或来不及再打一场时撤离，关闭自撤则暂停。边界标注只按敌我战力判断。")
+        hint.setWordWrap(True)
+        farm_form.addRow(hint)
+        self.farm_status = QLabel()
+        self.farm_status.setWordWrap(True)
+        farm_form.addRow(self.farm_status)
+        layout.addWidget(self.farm_box)
+        self.profile.currentIndexChanged.connect(lambda _: self._patch({"profile": self.profile.currentData()}))
+        self.tools_toggle = QCheckBox("展开通用设置、探测与录制")
+        layout.addWidget(self.tools_toggle)
+        layout.addWidget(self.record_box)
+        layout.addWidget(self.probe_box)
 
         self.mark_box = QGroupBox("隐匿玩家头像与行军路线")
         mark_layout = QVBoxLayout(self.mark_box)
@@ -933,6 +1277,9 @@ class BloodmoonPanel(QWidget):
         mark_note.setWordWrap(True)
         mark_layout.addWidget(mark_note)
         layout.addWidget(self.mark_box)
+        for group in (self.mark_box, self.record_box, self.probe_box):
+            group.hide()
+            self.tools_toggle.toggled.connect(group.setVisible)
 
         self.voice_box = QGroupBox("语音辅助")
         voice_layout = QVBoxLayout(self.voice_box)
@@ -956,16 +1303,31 @@ class BloodmoonPanel(QWidget):
         self.enabled.toggled.connect(lambda value: self._patch({"enabled": value}))
         self.attack_mode.currentIndexChanged.connect(lambda _index: self._patch({"attack": {"mode": self.attack_mode.currentData()}}))
         self.attack_dynamic_lead.toggled.connect(lambda value: self._patch({"attack": {"dynamic_lead": value}}))
+        self.attack_calibrate.toggled.connect(lambda value: self._patch({"attack": {"calibrate": value}}))
+        self.attack_auto_tune.toggled.connect(lambda value: self._patch({"attack": {"auto_tune": value}}))
+        self.attack_adaptive_shots.toggled.connect(lambda value: self._patch({"attack": {"adaptive_shots": value}}))
+        self.attack_revive_spam.toggled.connect(lambda value: self._patch({"attack": {"revive_spam": value}}))
+        for combo, key in ((self.relation_default, "default"), (self.relation_priority, "priority"),
+                           (self.relation_farm_rule, "ally_farm_rule")):
+            combo.currentIndexChanged.connect(lambda _i, c=combo, k=key: self._patch({"relations": {k: c.currentData()}}))
+        self.relation_ally_threat.toggled.connect(lambda value: self._patch({"relations": {"ally_threat": value}}))
+        self.relation_ally_cover.toggled.connect(lambda value: self._patch({"relations": {"ally_cover": value}}))
+        for box, key in ((self.relation_neutral_weight, "neutral_weight"), (self.relation_farm_line, "ally_farm_line_wan")):
+            box.setKeyboardTracking(False)
+            box.valueChanged.connect(lambda value, k=key: self._patch({"relations": {k: value if k != "neutral_weight" else int(value)}}))
         self.attack_lowest_first.toggled.connect(lambda value: self._patch({"attack": {"lowest_power_first": value}}))
         self.probe_start.clicked.connect(lambda: self.probe_requested.emit(True))
         self.probe_stop.clicked.connect(lambda: self.probe_requested.emit(False))
         self.diagnose_button.clicked.connect(self.diagnose_requested.emit)
+        self.strike_clear.clicked.connect(self.target_clear_requested.emit)
         self.reset_button.clicked.connect(self.reset_requested.emit)
         # 参数即改即存：数值框只在回车、方向键或失焦时提交，避免输入中途的半截数字被保存。
         for widget, patch in ((self.probe_refresh, self._probe_patch), (self.probe_top, self._probe_patch),
-                              (self.speed_times, self._speed_patch), (self.speed_interval, self._speed_patch),
+                              (self.speed_interval, self._speed_patch),
                               (self.attack_limit, self._attack_patch), (self.attack_lead, self._attack_patch),
-                              (self.attack_interval, self._attack_patch)):
+                              (self.attack_interval, self._attack_patch), (self.attack_shot_gap, self._attack_patch),
+                              (self.attack_win_rate, self._attack_patch), (self.attack_revive_spam_ms, self._attack_patch),
+                              *((box, self._attack_patch) for box in self.attack_barriers.values())):
             widget.setKeyboardTracking(False)
             widget.valueChanged.connect(lambda _value, fn=patch: self._save(fn))
         store.changed.connect(self.sync)
@@ -1102,9 +1464,15 @@ class BloodmoonPanel(QWidget):
     def _probe_patch(self) -> dict:
         return {"flag_probe": {"refresh_seconds": self.probe_refresh.value(), "top_members": self.probe_top.value()}}
 
+    def _toggle_action(self, key, on):
+        if key == "speed_up" and self.profile.currentData() == "farm":
+            self._patch({"farm": {"march": on}})
+        else:
+            self._patch({key: {"enabled": on}})
+
     def _speed_patch(self) -> dict:
-        return {"speed_up": {"max_times": self.speed_times.value(),
-                             "interval_seconds": self.speed_interval.value()}}
+        key = "farm" if self.profile.currentData() == "farm" else "speed_up"
+        return {key: {"interval_seconds": self.speed_interval.value()}}
 
     def _attack_patch(self) -> dict:
         return {"attack": {"power_ratio": 100, "power_limit": min(BLOODMOON_POWER_MAX, int(Decimal(str(self.attack_limit.value())) * 10000)),
@@ -1113,24 +1481,142 @@ class BloodmoonPanel(QWidget):
                            "mode": self.attack_mode.currentData(),
                            "dynamic_lead": self.attack_dynamic_lead.isChecked(),
                            "interval_ms": self.attack_interval.value(),
-                           "lead_ms": self.attack_lead.value()}}
+                           "lead_ms": self.attack_lead.value(),
+                           "calibrate": self.attack_calibrate.isChecked(),
+                           "win_rate": self.attack_win_rate.value(),
+                           "revive_spam": self.attack_revive_spam.isChecked(),
+                           "revive_spam_ms": self.attack_revive_spam_ms.value(),
+                           "auto_tune": self.attack_auto_tune.isChecked(),
+                           "adaptive_shots": self.attack_adaptive_shots.isChecked(),
+                           "shot_gap_ms": self.attack_shot_gap.value(),
+                           **{key: box.value() for key, box in self.attack_barriers.items()}}}
+
+    TARGET_HINT = "目标：未设置（地图上双击鼎设为下一个目标，再双击取消；设好后点鼎上的「设为强攻」）"
+
+    def set_targets(self, target, strike) -> None:
+        """显示双击设定的下一个目标，以及挂在它上面的强攻。"""
+        if target:
+            text = (f"目标：({target.get('x')},{target.get('y')})"
+                    + ("，★强攻中（点鼎上「取消强攻」只取消强攻）" if strike else "（点鼎上「设为强攻」可强攻）"))
+        else:
+            text = self.TARGET_HINT
+        if self.strike_label.text() != text:
+            self.strike_label.setText(text)
+        self.strike_clear.setEnabled(bool(target or strike))
+
+    RELATION_NAMES = (("敌对", "enemy"), ("中立", "neutral"), ("友方", "ally"))
+
+    def set_legions(self, legions) -> None:
+        """进入血月后由游戏端上报地图上的阴司（id、名称、人数），合并进关系表。"""
+        changed = False
+        for row in legions or []:
+            lid = str(int(row.get("id") or 0))
+            if lid == "0":
+                continue
+            info = (str(row.get("name") or ""), int(row.get("members") or 0))
+            if self._legion_rows.get(lid) != info:
+                self._legion_rows[lid] = info
+                changed = True
+        if changed:
+            self._sync_relations((self._status_config or {}).get("relations") or {})
+
+    def _relation_changed(self, lid: str, combo) -> None:
+        relations = dict((self._status_config or {}).get("relations") or {})
+        legions = dict(relations.get("legions") or {})
+        value = combo.currentData()
+        if value == relations.get("default", "enemy"):
+            legions.pop(lid, None)
+        else:
+            legions[lid] = value
+        self._patch({"relations": {"legions": legions}})
+
+    def _sync_relations(self, relations: dict) -> None:
+        legions = relations.get("legions") or {}
+        default = relations.get("default", "enemy")
+        for combo, key, fallback in ((self.relation_default, "default", "enemy"), (self.relation_priority, "priority", "weighted"),
+                                     (self.relation_farm_rule, "ally_farm_rule", "digging")):
+            with QSignalBlocker(combo):
+                combo.setCurrentIndex(max(0, combo.findData(relations.get(key, fallback))))
+        set_checked(self.relation_ally_threat, bool(relations.get("ally_threat", False)))
+        set_checked(self.relation_ally_cover, bool(relations.get("ally_cover", True)))
+        for box, value in ((self.relation_neutral_weight, relations.get("neutral_weight", 50)),
+                           (self.relation_farm_line, relations.get("ally_farm_line_wan", 0))):
+            if box.value() != value:
+                with QSignalBlocker(box):
+                    box.setValue(value)
+        ids = sorted(set(self._legion_rows) | set(legions), key=int)
+        for lid in ids:
+            name, members = self._legion_rows.get(lid, ("", 0))
+            combo = self._relation_combos.get(lid)
+            if combo is None:
+                item = QTreeWidgetItem(["", "", ""])
+                self.relations_tree.addTopLevelItem(item)
+                combo = QComboBox()
+                for title, value in self.RELATION_NAMES:
+                    combo.addItem(title, value)
+                combo.setObjectName(f"bloodmoon.relations.legion.{lid}")
+                self.relations_tree.setItemWidget(item, 2, combo)
+                combo.currentIndexChanged.connect(lambda _i, k=lid, c=combo: self._relation_changed(k, c))
+                combo.item = item
+                self._relation_combos[lid] = combo
+            combo.item.setText(0, name or f"阴司#{lid}")
+            combo.item.setText(1, str(members) if members else "")
+            with QSignalBlocker(combo):
+                combo.setCurrentIndex(max(0, combo.findData(legions.get(lid, default))))
 
     def sync(self, state):
         bloodmoon = state.get("bloodmoon") or {}
         self._status_config = bloodmoon
         set_checked(self.record_enabled, bool((bloodmoon.get('recording') or {}).get('enabled')))
+        farm = bloodmoon.get("farm") or {}
+        farming = bloodmoon.get("profile") == "farm"
+        with QSignalBlocker(self.profile):
+            self.profile.setCurrentIndex(max(0, self.profile.findData(bloodmoon.get("profile", "semi"))))
+        auto = bloodmoon.get("auto") or {}
+        self.auto_box.setVisible(bloodmoon.get("profile") == "auto")
+        for key, box in self.auto_switches.items():
+            set_checked(box, bool(auto.get(key, True)))
+        for box, value in ((self.auto_pill_limit, auto.get("pill_limit", 10)), (self.auto_min_energy, auto.get("min_energy", 30))):
+            if box.value() != value:
+                with QSignalBlocker(box):
+                    box.setValue(int(value))
+        with QSignalBlocker(self.auto_low_energy):
+            self.auto_low_energy.setCurrentIndex(max(0, self.auto_low_energy.findData(auto.get("low_energy", "rebirth"))))
+        self.attack_box.setVisible(not farming)
+        self.farm_box.setVisible(farming)
+        for key, switch in self.farm_switches.items():
+            set_checked(switch, bool(farm.get(key)))
+        with QSignalBlocker(self.reserve):
+            self.reserve.setValue(farm.get("reserve_ms", 1000))
         for key, box in self.sub_switches.items():
+            if farming and key == "speed_up":
+                set_checked(box, bool(farm.get("march")))
+                continue
             set_checked(box, bool((bloodmoon.get(key) or {}).get('enabled')))
         probe = bloodmoon.get("flag_probe") or {}
-        speed = bloodmoon.get("speed_up") or {}
+        speed = farm if farming else bloodmoon.get("speed_up") or {}
         attack = bloodmoon.get("attack") or {}
         blocker = QSignalBlocker(self.attack_mode)
         self.attack_mode.setCurrentIndex(max(0, self.attack_mode.findData(attack.get("mode", "event"))))
         del blocker
         event_mode = self.attack_mode.currentData() == "event"
-        for widget in (self.attack_lead, self.attack_dynamic_lead, self.attack_interval):
+        self.timing.setVisible(not event_mode)
+        self.execution_hint.setText("监听游戏事件，通过界面点击执行行军、挑战、刨地和撤离。" if event_mode else
+                                    "预判抵达、冷却和战斗结束时间，按间隔直接请求。")
+        calibrate = bool(attack.get("calibrate", True))
+        for widget in (self.attack_lead, self.attack_interval, self.attack_calibrate):
             widget.setEnabled(not event_mode)
+        self.attack_dynamic_lead.setEnabled(not event_mode and not calibrate)
+        for widget in (self.attack_shot_gap, *self.attack_barriers.values()):
+            widget.setEnabled(not event_mode and calibrate)
         set_checked(self.attack_dynamic_lead, bool(attack.get("dynamic_lead", False)))
+        set_checked(self.attack_calibrate, calibrate)
+        set_checked(self.attack_auto_tune, bool(attack.get("auto_tune", False)))
+        set_checked(self.attack_adaptive_shots, bool(attack.get("adaptive_shots", False)))
+        set_checked(self.attack_revive_spam, bool(attack.get("revive_spam", False)))
+        for widget in (self.attack_auto_tune, self.attack_adaptive_shots, self.attack_revive_spam, self.attack_revive_spam_ms):
+            widget.setEnabled(not event_mode and calibrate)
+        self._sync_relations(bloodmoon.get("relations") or {})
         set_checked(self.attack_lowest_first, bool(attack.get("lowest_power_first", False)))
         set_checked(self.enabled, bool(bloodmoon.get("enabled")))
         interval = float(speed.get("interval_seconds", 0))
@@ -1145,9 +1631,13 @@ class BloodmoonPanel(QWidget):
             del blocker
         for widget, value in ((self.probe_refresh, probe.get("refresh_seconds", 5)),
                               (self.probe_top, probe.get("top_members", 3)),
-                              (self.speed_times, speed.get("max_times", 15)),
-                              (self.attack_lead, attack.get("lead_ms", 200)),
-                              (self.attack_interval, attack.get("interval_ms", 200))):
+                              (self.attack_lead, attack.get("lead_ms", 150)),
+                              (self.attack_interval, attack.get("interval_ms", 200)),
+                              (self.attack_shot_gap, attack.get("shot_gap_ms", 0)),
+                              (self.attack_win_rate, attack.get("win_rate", 95)),
+                              (self.attack_revive_spam_ms, attack.get("revive_spam_ms", 30)),
+                              *((box, attack.get(key, 10 if key == "barrier_guard_ms" else 0))
+                                for key, box in self.attack_barriers.items())):
             if widget.value() != value:
                 blocker = QSignalBlocker(widget)
                 widget.setValue(int(value))
@@ -1173,6 +1663,9 @@ class BloodmoonPanel(QWidget):
         names = {'speed_up': '赶路', 'attack': '挑战', 'stealth_mark': '隐匿标注', 'voice_assist': '语音'}
         running = [names[key] for key, _title in self.SUB_SWITCHES
                    if key != 'voice_assist' and (bloodmoon.get(key) or {}).get('enabled')]
+        if bloodmoon.get("profile") == "farm":
+            running = [title for k, title in (("march", "行军"), ("enabled", "刨地"), ("escape", "自撤"), ("mark", "边界标注"))
+                       if bloodmoon["farm"].get(k)] + [v for v in running if v == "隐匿标注"]
         if getattr(self, '_probe_running', False):
             running.insert(0, '战旗探测')
         if not master:
@@ -1231,6 +1724,7 @@ class BloodmoonPanel(QWidget):
 
     def set_attack_status(self, text: str) -> None:
         self.attack_status.setText(text)
+        self.farm_status.setText(text)
 
     def set_message(self, text: str) -> None:
         self.message.setText(text)

@@ -39,6 +39,13 @@ function createFriendSimulation(g) {
     };
   }
 
+  // Batch timing in milliseconds, summed over rounds. Single watched simulations do not record it.
+  function lap(run, key, since) {
+    const now = Date.now();
+    if (run.timing) run.timing[key] += now - since;
+    return now;
+  }
+
   function roundSeed(first, index) {
     const value = first + index * 104729;
     if (!Number.isSafeInteger(value) || value < 0) throw Error('随机种子超出可用范围');
@@ -646,17 +653,23 @@ function createFriendSimulation(g) {
 
   async function batch(run, defs, helper, cfg, args, ui, manager) {
     run.rounds = [];
+    run.timing = {rounds:0, prepare:0, load:0, build:0, ready:0, forward:0, cleanup:0, idle:0, slowest:0};
     let wins = 0;
     const firstSeed = args.seed ?? Math.floor(Math.random() * 2147483646);
     for (let i = 0; i < args.count; i++) {
+      const started = Date.now();
       await new Promise(resolve => setTimeout(resolve, 0));
+      let at = lap(run, 'idle', started);
       if (run.done) return;
       if (manager.inBattle() || Date.now() >= run.expires) throw Error('已进入战斗或模拟超时');
       run.message = '正在快速模拟 ' + (i + 1) + '/' + args.count + '，已胜 ' + wins + ' 局';
       const data = prepare(args, defs, cfg);
       if (!args.replaySeed) data.randomSeed = roundSeed(firstSeed, i);
+      lap(run, 'prepare', at);
       const result = await simulate(run, data, defs, helper, cfg, args, ui, manager);
       run.rounds.push(result);
+      run.timing.rounds++;
+      run.timing.slowest = Math.max(run.timing.slowest, Date.now() - started);
       if (result.win) wins++;
     }
     finish(run, args.count + ' 局完成，' + wins + ' 胜 ' + (args.count - wins) +
@@ -666,6 +679,7 @@ function createFriendSimulation(g) {
   // Mount only the native world layers. Never enter start(), which clears the
   // lobby, plays music and opens the transition and battle screens.
   async function fastRound(run, battle, data, type, stageId, view, manager, result) {
+    let at = Date.now();
     const root = battle._nodeRoot = await view.viewHelper.createArenaBattleWorld();
     root.active = false;
     function check() {
@@ -687,6 +701,7 @@ function createFriendSimulation(g) {
     battle._deferOther.resolve(true);
     battle.fightIng = true;
     battle.setTimeScale(1);
+    at = lap(run, 'build', at);
     // Let the engine initialize both teams and dispatch Ready on its own frames.
     const until = Date.now() + 15000;
     while (!battle._startStateTriggered) {
@@ -696,16 +711,20 @@ function createFriendSimulation(g) {
       await new Promise(resolve => setTimeout(resolve, 16));
     }
     check();
+    at = lap(run, 'ready', at);
     advanceWorlds(battle, manager, worlds, run.frameLag || 0, run.rules[3]);
+    lap(run, 'forward', at);
     if (typeof outcome !== 'boolean') throw Error('快进未产生胜负');
     return result(outcome);
   }
 
   async function simulate(run, data, defs, helper, cfg, args, ui, manager) {
+    const loading = Date.now();
     const [dual, view, cards, uiModule] = await Promise.all([
       load('dual-score-pvp-battle-manager'), load('view-helper'), load('system-mine-special-card-logic'),
       load('ui-manager')
     ]);
+    if (manager) lap(run, 'load', loading);
     const mode=args.mode || 'season';
     if (!['season','goodFriend','arena'].includes(mode)) throw Error('未知对战规则');
     const type = defs.EBattleType[mode];
@@ -822,8 +841,10 @@ function createFriendSimulation(g) {
       try {
         return await fastRound(run, battle, data, type, stageId, view, manager, result);
       } finally {
+        const cleaning = Date.now();
         manager.detachBattleWorlds([battle.selfBattleWorld, battle.otherBattleWorld]);
         cleanup();
+        lap(run, 'cleanup', cleaning);
       }
     }
     // start() may replace the internal handler, so wrap the stable endFight entry.
@@ -880,9 +901,47 @@ function createFriendSimulation(g) {
     if (owner() !== role || !friend) throw Error('好友模块未就绪');
     const list = friend.getFriendListCache().filter(row => row && String(row.id) !== role);
     if (args.op === 'friends') {
-      const friends=new Set(list.map(row=>String(row.id)));
-      return {role, version:battleVersion(), profiles:passiveFormations(cfg,args.known,friends),
-        rows:list.map(row => ({id:String(row.id), name:row.name, server:row.sName, power:row.fightPower}))};
+      let opened = false;
+      if (args.open && !ui.findOpen(ids.FriendUI) && ui.findOpen(ids.MainUI) && !active() &&
+          !friend.competitionStarting && !BattleManager.ins.inBattle()) {
+        // Same entry as the lobby friend button. The list arrives after FriendUI requests it.
+        await ui.openAwaitLoad(ids.FriendUI);
+        opened = true;
+        for (let i = 0; i < 30 && !friend.getFriendListCache().length; i++)
+          await new Promise(resolve => setTimeout(resolve, 100));
+      }
+      const rows = opened ? friend.getFriendListCache().filter(row => row && String(row.id) !== role) : list;
+      const friends=new Set(rows.map(row=>String(row.id)));
+      return {role, version:battleVersion(), opened, profiles:passiveFormations(cfg,args.known,friends),
+        rows:rows.map(row => ({id:String(row.id), name:row.name, server:row.sName, power:row.fightPower}))};
+    }
+    if (args.op === 'preview') {
+      // Open the same detail page the game opens when the friend's avatar is clicked
+      // (head-icon addClickDetail -> Setting(false, id)). The page sends its own request;
+      // the passive hook keeps a copy, and we close the page once that copy arrives.
+      const row = list.find(item => String(item.id) === args.target);
+      if (!row) throw Error('好友已变化，请重新打开好友列表');
+      if (!ui.findOpen(ids.FriendUI)) throw Error('请在游戏中打开好友列表');
+      const store = g.__e0e1Passive;
+      if (!store?.replies || !ids.Setting) return {profile:null, message:'被动截获未就绪，未读取鬼仆配置'};
+      if (ui.findOpen(ids.Setting)) return {profile:null, message:'游戏内已打开玩家详情，未读取鬼仆配置'};
+      const account = role + ':' + Number(g.ROLE.legion?.legionId || 0);
+      const started = Date.now();
+      const captured = () => Array.from(store.replies.values()).reverse().find(entry =>
+        entry.cmd === 'game_getrolepreviewinfo' && entry.account === account && entry.at >= started &&
+        String(entry.params?.targetId) === args.target);
+      await ui.openAwaitLoad(ids.Setting, false, row.id);
+      let entry = captured();
+      for (let i = 0; i < 50 && !entry; i++) {
+        await new Promise(resolve => setTimeout(resolve, 100));
+        entry = captured();
+      }
+      try { ui.close(ids.Setting); } catch (_) {}
+      if (owner() !== role) throw Error('角色已切换');
+      const preview = entry?.data?.preview;
+      if (String(preview?.id) !== args.target) return {profile:null, message:'未截获好友详情'};
+      const profile = previewFormation(preview, cfg, entry.at);
+      return {profile, message:profile ? '已读取鬼仆配置' : '好友隐藏了鬼仆阵法或阵位不完整'};
     }
     const target = args.target;
     const row = list.find(item => String(item.id) === target);

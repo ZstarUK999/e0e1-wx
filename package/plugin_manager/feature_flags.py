@@ -74,7 +74,8 @@ def reset_cache() -> None:
 def task_enabled(task_id: str) -> bool:
     if task_id in AUCTION_TASKS:
         from .build_info import current as current_build
-        if current_build().is_release or not panel_enabled('daily_auctions') or not panel_enabled(AUCTION_TASKS[task_id]):
+        # 发行版只开放酆都拍卖准备，鬼门关拍卖助手仍为调试版专用。
+        if (current_build().is_release and task_id != 'fengdu_auction_prepare') or not panel_enabled('daily_auctions') or not panel_enabled(AUCTION_TASKS[task_id]):
             return False
     return current().task_enabled(task_id)
 

@@ -3,6 +3,7 @@ import ast
 import json
 import os
 from pathlib import Path
+from types import SimpleNamespace
 os.environ.setdefault('QT_QPA_PLATFORM','offscreen')
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
@@ -100,8 +101,11 @@ def test_daily_prepares_both_auction_tabs_at_one_minute(tmp_path):
     remaining = {'war': 61, 'theater': 62}
 
     def snapshot(kind, visible=False):
+        plan = dict(levels=[dict(id=1, name='初级战场', lots=[7], tiers=[])],
+                    items={'7': dict(name='测试商品', price=8)}, myLevel=1, myPoints=0)
         return dict(visible=visible, now=1000, nextOpen=1000+1000*remaining[kind], rows=[],
-                    catalog=[dict(key='7:0', name='测试商品', price=8)])
+                    catalog=[dict(key='7:0', name='测试商品', price=8)],
+                    **({'plan': plan} if kind == 'theater' else {}))
 
     async def prepare(op, payload, *, kind):
         calls.append((op, kind))
@@ -136,20 +140,23 @@ def test_release_hidden(tmp_path,monkeypatch):
     monkeypatch.setattr(build_info,'_CACHED',build_info.BuildInfo('release', 'test'))
     w=PluginWindow(PluginConfigStore(tmp_path/'config.json'))
     assert 'auction' not in w.pages and 'auction' not in w.items
-    assert 'fengdu_auction' not in w.pages and 'fengdu_auction' not in w.items
+    # 发行版保留酆都拍卖，拍卖助手根节点缺失时提升为顶层。
+    assert 'fengdu_auction' in w.pages and w.items['fengdu_auction'].parent() is None
     w.deleteLater();app.processEvents()
     class Dummy:pass
     try:asyncio.run(PluginTransport.auction_call(Dummy(),'status'))
     except RuntimeError as exc:assert '发行版' in str(exc)
-    else:raise AssertionError('release transport must reject auction calls')
+    else:raise AssertionError('release transport must reject war auction calls')
+    assert asyncio.run(PluginTransport.auction_call(SimpleNamespace(connected=False,context_id=None),'status',kind='theater')) is None
+    from package.plugin_manager import feature_flags
+    assert feature_flags.task_enabled('fengdu_auction_prepare') and not feature_flags.task_enabled('auction_prepare')
 
 
 def test_build_excludes_release_script(tmp_path):
     for mode in ('release','debug'):
         info=tmp_path/'build.json';info.write_text(json.dumps({'mode':mode}),encoding='utf-8')
         command=build_exe.build_command(windowed=True,onefile=False,exclude_frida=True,keep_cryptography=True,features_file=None,build_file=info,release=mode=='release')
-        included=any('auction_runtime.js' in part for part in command)
-        assert included==(mode=='debug')
+        assert any('auction_runtime.js' in part for part in command)
 
 
 def test_modified_python_syntax():
@@ -214,5 +221,50 @@ def test_fengdu_douyin_transport_routes_kind_and_rejects_invalid_operations(monk
         assert calls==[('auction-call',{'op':'arm','keys':['7:0'],'kind':'theater'})]
         with pytest.raises(ValueError):await DouyinTransport.auction_call(fake,'other',kind='theater')
         monkeypatch.setattr(build_info,'_CACHED',build_info.BuildInfo('release', 'test'))
-        with pytest.raises(RuntimeError,match='发行版'):await DouyinTransport.auction_call(fake,'status',kind='theater')
+        with pytest.raises(RuntimeError,match='发行版'):await DouyinTransport.auction_call(fake,'status',kind='war')
+        await DouyinTransport.auction_call(fake,'status',kind='theater')
+        assert calls[-1]==('auction-call',{'op':'status','keys':[],'kind':'theater'})
     asyncio.run(run())
+
+
+PLAN = dict(levels=[dict(id=1, name='初级战场', lots=[3001, 3002], tiers=[dict(num=10000, lots=[4004, 4006, 4006]), dict(num=20000, lots=[4006, 4007])]),
+                    dict(id=4, name='王者战场', lots=[3001, 3002, 3002], tiers=[dict(num=10000, lots=[4005])])],
+            items={str(i): dict(name=f'拍品{i}', price=1000 + i) for i in (3001, 3002, 4004, 4005, 4006, 4007)},
+            myLevel=1, myPoints=25000)
+
+
+def test_theater_catalog_is_cumulative_by_points_and_level(tmp_path):
+    from package.plugin_manager.auction import theater_catalog
+    app = QApplication.instance() or QApplication([])
+    store = PluginConfigStore(tmp_path / 'config.json')
+    panel = AuctionPanel(store, kind='theater')
+    panel.show_status(dict(visible=False, now=0, rows=[], plan=PLAN))
+    # 自动：初级战场 + 累计25000 → 战场拍品 + 1万档 + 2万档（同 cfgId 按序号展开）
+    assert list(panel.catalog) == ['3001:0', '3002:0', '4004:0', '4006:0', '4006:1', '4006:2', '4007:0']
+    assert panel.level_combo.currentText() == '自动（初级战场）' and panel.points_combo.currentText() == '自动（累计25000）'
+    panel.points_combo.setCurrentIndex(panel.points_combo.findData(10000))
+    assert list(panel.catalog) == ['3001:0', '3002:0', '4004:0', '4006:0', '4006:1']
+    panel.level_combo.setCurrentIndex(panel.level_combo.findData(4))
+    assert list(panel.catalog) == ['3001:0', '3002:0', '3002:1', '4005:0']
+    assert panel.table.rowCount() == 4
+    # 选择与目录持久化；重开面板直接恢复
+    saved = store.snapshot()['auction']['theater']
+    assert saved['plan']['level'] == 4 and saved['plan']['points'] == 10000 and list(saved['catalog']) == list(panel.catalog)
+    again = AuctionPanel(store, kind='theater')
+    assert list(again.catalog) == list(panel.catalog) and again.level_combo.currentData() == 4
+    assert theater_catalog({**saved['plan'], 'points': 0}) == {'3001:0': {'name': '拍品3001', 'price': '4001'},
+                                                               '3002:0': {'name': '拍品3002', 'price': '4002'},
+                                                               '3002:1': {'name': '拍品3002', 'price': '4002'}}
+    panel.deleteLater(); again.deleteLater(); app.processEvents()
+
+
+def test_theater_catalog_selection_reserves_before_listing(tmp_path):
+    app = QApplication.instance() or QApplication([])
+    panel = AuctionPanel(PluginConfigStore(tmp_path / 'config.json'), kind='theater')
+    panel.show_status(dict(visible=False, now=0, rows=[], plan=PLAN))
+    sent = []
+    panel.requested.connect(lambda op, args: sent.append((op, args)))
+    panel.checked = {'4006:1'}
+    panel._start()
+    assert sent == [('arm', {'keys': [dict(key='4006:1', name='拍品4006', price='5006')]})]
+    panel.deleteLater(); app.processEvents()

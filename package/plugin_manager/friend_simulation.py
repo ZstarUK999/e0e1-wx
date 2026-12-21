@@ -3,6 +3,7 @@
 import asyncio
 import hashlib
 import json
+import logging
 import time
 import secrets
 import sqlite3
@@ -21,6 +22,7 @@ from PySide6.QtWidgets import (
 
 
 from .duel_editor import Side, button, summarize
+from .transport import CommandPending
 
 
 def replay_frame_lag(rows):
@@ -68,6 +70,32 @@ def save_snapshot(path, record):
         raise OSError(output.errorString())
 
 
+# 好友详情在这段时间内读过就不再重复请求；更早的可能已换阵。
+PROFILE_FRESH_MS = 10 * 60 * 1000
+# 进度查询遇到命令文件被占用时最多连续跳过的次数（每次本身已重试约 2 秒）。
+STATUS_LOCK_RETRIES = 10
+
+
+LOG = logging.getLogger('plugin_manager.friend_simulation')
+TIMING_STEPS = [('build', '搭战场'), ('ready', '等入场'), ('forward', '快进战斗'), ('cleanup', '清理'),
+                ('prepare', '准备数据'), ('idle', '让出主线程')]
+
+
+def timing_text(timing):
+    """批量模拟的分段计时（游戏内毫秒累计值）转成一行说明；没有数据时返回空串。"""
+    rounds = timing.get('rounds') if isinstance(timing, dict) else 0
+    if not rounds:
+        return ''
+    measured = sum(timing.get(key, 0) for key, _ in TIMING_STEPS)
+    parts = [f'{label} {timing.get(key, 0) / rounds / 1000:.2f}' for key, label in TIMING_STEPS
+             if timing.get(key, 0) / rounds >= 5]
+    text = f'每局约 {measured / rounds / 1000:.2f} 秒（' + ' · '.join(parts) + '）'
+    text += f"，最慢一局 {timing.get('slowest', 0) / 1000:.2f} 秒"
+    if timing.get('load', 0) >= 50:
+        text += f"，加载模块共 {timing['load'] / 1000:.2f} 秒"
+    return text
+
+
 def sync_pet_profiles(folder, updates):
     path = folder / 'profiles' / 'pets.json'
     profiles = json.loads(path.read_text(encoding='utf-8')) if path.exists() else {}
@@ -86,6 +114,7 @@ class FriendSimulationPanel(QWidget):
         self.role = self.record = self.task = None
         self.version = ''
         self.refresh_pending = False
+        self.open_pending = False
         layout = QVBoxLayout(self)
         self.plans = {}
         self.data = None
@@ -203,7 +232,7 @@ class FriendSimulationPanel(QWidget):
         self.simulate.setProperty('variant', 'primary')
         self.simulate.setToolTip('单次模拟自动生成双方 PVP 伤害分析，多次模拟仅统计结果。')
         layout.addLayout(actions)
-        self.message=QLabel('打开游戏好友列表。发起切磋会使用当前布阵并正常结算。')
+        self.message=QLabel('进入本页会自动打开游戏好友列表。发起切磋会使用当前布阵并正常结算。')
         self.message.setWordWrap(True)
         self.message.setTextFormat(Qt.TextFormat.PlainText)
         layout.addWidget(self.message)
@@ -532,14 +561,57 @@ class FriendSimulationPanel(QWidget):
 
     def showEvent(self, event):
         super().showEvent(event)
+        # Restoring a minimized window is spontaneous; only entering this page opens the list.
         if self.transport and self.state.installed:
-            self.sync_friends()
+            self.sync_friends(open_list=not event.spontaneous())
 
-    def sync_friends(self):
+    def sync_friends(self, open_list=False):
+        self.open_pending = self.open_pending or open_list
         if self.task and not self.task.done():
             self.refresh_pending = True
             return
         self.request('friends')
+
+    def update_friend_label(self, target):
+        index = self.friends.findData(target)
+        label = self.friends.itemText(index) if index >= 0 else ''
+        if label and not label.endswith(' · 已读鬼仆') and target in self.profiles:
+            self.friends.setItemText(index, label + ' · 已读鬼仆')
+
+    async def poll_status(self, rpc, token, strikes):
+        """查询进度可以重复发送。命令文件偶尔被占用，或游戏忙于批量模拟导致回执超时时，
+        跳过这一拍再查，连续失败多次才算真的出错，避免一次失败就中断整局模拟或切磋。"""
+        try:
+            info = await rpc('status', id=token, role=self.role)
+        except (PermissionError, CommandPending, asyncio.TimeoutError) as exc:
+            strikes[0] += 1
+            LOG.warning('斗法进度查询跳过一次（连续第 %s/%s 次）：%s: %s',
+                        strikes[0], STATUS_LOCK_RETRIES, type(exc).__name__, exc)
+            if strikes[0] >= STATUS_LOCK_RETRIES:
+                raise
+            return None
+        strikes[0] = 0
+        return info
+
+    async def ensure_profile(self, rpc, target):
+        """切磋前补读好友鬼仆配置，用于「好友 vs 好友」时按阵法和生辰八字重算。
+
+        游戏内打开该好友的详情页，由详情页自己发请求，被动截获回包后关闭详情页。
+        """
+        profile = self.profiles.get(target)
+        if profile and time.time() * 1000 - profile.get('at', 0) < PROFILE_FRESH_MS:
+            return ''
+        try:
+            info = await rpc('preview', role=self.role, target=target)
+        except Exception as exc:
+            LOG.warning('切磋前读取好友鬼仆配置失败：target=%s %s: %s', target, type(exc).__name__, exc)
+            return f'鬼仆配置读取失败：{exc}'
+        if not info.get('profile'):
+            LOG.info('切磋前未取得好友鬼仆配置：target=%s %s', target, info.get('message'))
+        if info.get('profile'):
+            self.profiles = sync_pet_profiles(self.snapshot_dir / self.role, {target: info['profile']})
+            self.update_friend_label(target)
+        return info.get('message') or ''
 
     def controls(self, busy):
         self.friends.setEnabled(not busy)
@@ -694,6 +766,7 @@ class FriendSimulationPanel(QWidget):
             async def play():
                 await rpc('simulate',**params)
                 limit=time.monotonic()+360+10*count
+                strikes=[0]
                 while True:
                     await asyncio.sleep(0.5)
                     if self.state.closing or session!=self.state.installed:
@@ -702,7 +775,9 @@ class FriendSimulationPanel(QWidget):
                         await rpc('cancel',role=self.role,id=token)
                         self.message.setText('模拟已停止或超时，未完成的方案不参与比较')
                         return
-                    info=await rpc('status',id=token,role=self.role)
+                    info=await self.poll_status(rpc,token,strikes)
+                    if info is None:
+                        continue
                     self.message.setText(name+' · '+info['message'])
                     if info['done']:
                         return info
@@ -732,6 +807,11 @@ class FriendSimulationPanel(QWidget):
                 self.report('好友切磋 · 实战复现', rounds, info['rules'])
             else:
                 self.report(self.mode.currentText()+' · '+name,rounds,info['rules'],params)
+            timing = timing_text(info.get('timing'))
+            if timing:
+                LOG.info('斗法批量模拟耗时：%s · %s 局 · %s · 原始=%s', name, count, timing,
+                         json.dumps(info['timing'], ensure_ascii=False))
+                self.message.setText(self.message.text() + ' · ' + timing)
             try:
                 self.save_history('实战复现' if replay else self.mode.currentText()+' · '+name,rounds,info['rules'],params)
             except (OSError,sqlite3.Error,ValueError,TypeError) as exc:
@@ -746,7 +826,8 @@ class FriendSimulationPanel(QWidget):
             rpc = self.transport.friend_simulation
             if op == 'friends':
                 previous = self.friends.currentData()
-                data = await rpc('friends',known={uid:p['at'] for uid,p in self.profiles.items()})
+                open_list, self.open_pending = self.open_pending, False
+                data = await rpc('friends',known={uid:p['at'] for uid,p in self.profiles.items()},open=open_list)
                 if self.state.closing or session != self.state.installed:
                     return
                 same = self.role == data['role'] and self.version == (data.get('version') or '')
@@ -814,17 +895,24 @@ class FriendSimulationPanel(QWidget):
             if op in ('simulate','compare','replay'):
                 await self.simulate_plans(rpc,target,session,op=='compare',op=='replay')
                 return
+            profile_note = ''
+            if op == 'capture':
+                self.message.setText('正在检查好友鬼仆配置')
+                profile_note = await self.ensure_profile(rpc, target)
             token = uuid.uuid4().hex
             params = dict(role=self.role, target=target, id=token)
             started = await rpc(op, **params)
             self.message.setText(started['message'])
             deadline = time.monotonic() + 360
+            strikes = [0]
             while time.monotonic() < deadline:
                 await asyncio.sleep(1)
                 if self.state.closing or session != self.state.installed:
                     self.message.setText('游戏连接已变化，请重新打开好友列表')
                     return
-                info = await rpc('status', id=token, role=self.role)
+                info = await self.poll_status(rpc, token, strikes)
+                if info is None:
+                    continue
                 self.message.setText(info['message'])
                 if not info['done']:
                     continue
@@ -834,10 +922,14 @@ class FriendSimulationPanel(QWidget):
                                              saved=datetime.now().strftime('%Y-%m-%d %H:%M')))
                     self.refresh_pair_choices(sorted(path.parent.glob('*.json'), key=lambda p:p.stat().st_mtime, reverse=True))
                     await self.select(path, target)
-                    self.message.setText(info['message'])
+                    self.message.setText(info['message'] + (' · ' + profile_note if profile_note else ''))
                 return
             self.message.setText('等待对局超时，请确认游戏状态')
         except Exception as exc:
+            # 界面上只显示一行，完整堆栈和当时的设置写进日志，方便玩家发日志定位。
+            LOG.exception('斗法模拟器操作失败：op=%s 对手=%s 规则=%s 次数=%s 角色=%s 好友=%s',
+                          op, self.opponent.currentText(), self.mode.currentData(), self.count.value(),
+                          self.role, self.friends.currentData())
             self.message.setText(f'操作失败：{exc}')
         finally:
             self.controls(False)

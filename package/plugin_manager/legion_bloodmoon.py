@@ -9,15 +9,59 @@ from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QFileDialog, QHBoxLayout,
     QHeaderView, QLabel, QPushButton, QTableWidget, QVBoxLayout, QWidget)
 
 COLUMNS = [('rank', '积分排名'), ('id', '玩家ID'), ('name', '名字'), ('sName', '服务器'),
-           ('killRoleNum', '杀敌次数'), ('killGuardNum', '攻城次数'), ('score', '总积分'), ('dieNum', '死亡次数')]
+           ('killRoleNum', '杀敌次数'), ('killGuardNum', '攻城次数'), ('score', '总积分'), ('dieNum', '死亡次数'),
+           ('attendance', '出勤')]
+
+
+def today_roster(snapshot, legion_id, account):
+    """仅使用本阴司当天的完整 UI 快照，排除探测名单和历史预览。"""
+    if not snapshot or not snapshot.get('own') or str(snapshot.get('id')) != str(legion_id):
+        return None
+    members = snapshot.get('members')
+    if not isinstance(members, list) or not members:
+        return None
+    try:
+        if datetime.fromisoformat(snapshot['saved_at']).date() != datetime.now().date():
+            return None
+        if int(snapshot.get('memberNum', len(members))) != len(members):
+            return None
+        ids = {str(m['id']) for m in members}
+    except (KeyError, ValueError, TypeError, OverflowError):
+        return None
+    if len(ids) != len(members) or any(not i.isascii() or not i.isdecimal() or i.startswith('0') for i in ids):
+        return None
+    parts = str(account).split(':')
+    if len(parts) >= 2 and parts[-2].isdigit():
+        if parts[-1] != str(legion_id) or parts[-2] not in ids:
+            return None
+    if snapshot.get('roster_platform') and len(parts) >= 3 and parts[0] != snapshot['roster_platform']:
+        return None
+    return snapshot
+
+
+def compare_attendance(data, roster):
+    """按玩家 ID 合并展示，原始战绩始终单独缓存。"""
+    if not roster:
+        return data
+    current = {str(m['id']): m for m in roster['members']}
+    seen = {str(r['id']) for r in data['rows']}
+    rows = [dict(r, attendance='出勤' if str(r['id']) in current else '参战 · 非现成员')
+            for r in data['rows']]
+    for pid, member in current.items():
+        if pid not in seen:
+            rows.append(dict(id=pid, name=member.get('name'), sName=member.get('sName'), attendance='缺席'))
+    return dict(data, rows=rows, roster_at=roster['saved_at'], present=len(seen & current.keys()),
+                absent=len(current.keys() - seen), former=len(seen - current.keys()))
 
 
 def ranked_rows(rows):
-    ordered = sorted(rows, key=lambda r: (r.get('score') is None, -(r.get('score') or 0), int(r['id'])))
+    ordered = sorted(rows, key=lambda r: (r.get('attendance') == '缺席', r.get('score') is None,
+                                         -(r.get('score') or 0), int(r['id'])))
     return [dict(row, rank=i+1 if row.get('score') is not None else None) for i, row in enumerate(ordered)]
 
 
@@ -29,18 +73,21 @@ def export_statistics(path, data):
         return '' if value is None else value
     with open(path, 'w', encoding='utf-8-sig', newline='') as stream:
         writer = csv.writer(stream)
-        writer.writerow(['战场ID', '战场名称', '阴司ID', '查询时间'] + [label for _, label in COLUMNS])
+        columns = COLUMNS[:3] + COLUMNS[-1:] + COLUMNS[3:-1]
+        writer.writerow(['战场ID', '战场名称', '阴司ID', '查询时间'] + [label for _, label in columns])
         for row in ranked_rows(data['rows']):
             writer.writerow([safe(data.get(k)) for k in ('warId', 'name', 'legionId', 'fetchedAt')]
-                            + [safe(row.get(k)) for k, _ in COLUMNS])
+                            + [safe(row.get(k)) for k, _ in columns])
 
 
 class LegionBloodmoonPanel(QWidget):
     requested = Signal(str, dict)
 
-    def __init__(self, cache_path=None):
+    def __init__(self, cache_path=None, roster_lookup=None):
         super().__init__()
         self.data = None
+        self.raw_data = None
+        self.roster_lookup = roster_lookup
         self.cache_path = Path(cache_path) if cache_path else None
         self.cache = {'accounts': {}, 'selected': None}
         self.account = None
@@ -76,6 +123,8 @@ class LegionBloodmoonPanel(QWidget):
             layout.addWidget(label)
         self.table = QTableWidget(0, len(COLUMNS))
         self.table.setHorizontalHeaderLabels([title for _, title in COLUMNS])
+        self.table.horizontalHeader().moveSection(len(COLUMNS)-1, 3)
+        self.table.setColumnWidth(len(COLUMNS)-1, 145)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setAlternatingRowColors(True)
@@ -133,11 +182,14 @@ class LegionBloodmoonPanel(QWidget):
         cached = bucket.get('results', {}).get(str(war['warId'])) if war else None
         if cached:
             self.accept(cached, save=False)
+            if self.isVisible():
+                self.ensure_roster()
         else:
             self.message.setText('本场尚无缓存，点击查看统计首次拉取。')
 
     def clear(self, *_):
         self.data = None
+        self.raw_data = None
         self.table.setRowCount(0)
         self.export.setEnabled(False)
         self.summary.setText('选择的战场已变更，请拉取成员统计。')
@@ -147,6 +199,7 @@ class LegionBloodmoonPanel(QWidget):
         self.selector.setEnabled(not value)
         self.fetch.setEnabled(not value and self.selector.count() > 0)
         self.refresh.setEnabled(not value and self.selector.count() > 0)
+        self.export.setEnabled(not value and self.data is not None)
 
     def accept_history(self, data):
         self.account = data.get('account', 'unknown')
@@ -163,8 +216,32 @@ class LegionBloodmoonPanel(QWidget):
             cached = self.cache['accounts'].get(self.account, {}).get('results', {}).get(str(war['warId']))
             if cached and not force:
                 self.accept(cached, save=False)
+                self.ensure_roster()
                 return
             self.requested.emit('statistics', dict(war, cacheAccount=self.account, open_view=force))
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.ensure_roster()
+
+    def roster(self):
+        if self.raw_data is None or not self.roster_lookup:
+            return None
+        lid = str(self.raw_data['legionId'])
+        return today_roster(self.roster_lookup(lid), lid, self.account)
+
+    def refresh_attendance(self):
+        if self.raw_data is not None:
+            self.accept(self.raw_data, save=False)
+
+    def ensure_roster(self):
+        if self.raw_data is None or not self.roster_lookup:
+            return
+        roster = self.roster()
+        if self.data.get('roster_at') != (roster or {}).get('saved_at'):
+            self.refresh_attendance()
+        if not roster and self.fetch.isEnabled():
+            self.requested.emit('roster', dict(cacheAccount=self.account, warId=self.raw_data['warId']))
 
     def accept(self, data, *, save=True):
         war = self.selector.currentData()
@@ -173,8 +250,9 @@ class LegionBloodmoonPanel(QWidget):
         if data.get('cacheAccount', self.account) != self.account:
             return
         from .legion import NumericItem
-        self.data = data
-        rows = ranked_rows(data['rows'])
+        self.raw_data = data
+        self.data = compare_attendance(data, self.roster())
+        rows = ranked_rows(self.data['rows'])
         self.table.setSortingEnabled(False)
         self.table.setRowCount(len(rows))
         for i, row in enumerate(rows):
@@ -182,11 +260,22 @@ class LegionBloodmoonPanel(QWidget):
                 value = row.get(key)
                 item = NumericItem('—' if value is None else str(value))
                 item.setData(Qt.ItemDataRole.UserRole, value)
+                if row.get('attendance') == '缺席':
+                    item.setForeground(QColor('#dc5151'))
+                    item.setToolTip('当前阴司成员，本场战绩名单中没有该玩家 ID')
                 self.table.setItem(i, j, item)
         self.table.setSortingEnabled(True)
         self.table.sortItems(0, Qt.SortOrder.AscendingOrder)
-        self.summary.setText(f"{data['name']} · 战场 {data['warId']} · 阴司 {data['legionId']} · 战绩成员 {len(rows)} 人\n查询时间：{data['fetchedAt']}")
-        self.message.setText(('已显示本地缓存；需要更新请点击“重新拉取本场”。\n' if not save else '查询结果已缓存。\n') + data['note'])
+        summary = f"{data['name']} · 战场 {data['warId']} · 阴司 {data['legionId']} · 战绩成员 {len(data['rows'])} 人"
+        if 'roster_at' in self.data:
+            result = self.data
+            summary += (f"\n现有成员 {result['present'] + result['absent']} 人 · 出勤 {result['present']} 人"
+                        f" · 缺席 {result['absent']} 人 · 参战但非现成员 {result['former']} 人"
+                        f"\n名单时间：{result['roster_at']}　战绩时间：{data['fetchedAt']}")
+        else:
+            summary += f"\n战绩时间：{data['fetchedAt']} · 当天成员名单未核实，暂不判定缺席"
+        self.summary.setText(summary)
+        self.message.setText(('已显示本地缓存，需要更新请点击“重新读取本场”。\n' if not save else '查询结果已缓存。\n') + data['note'])
         self.export.setEnabled(True)
         if save and self.account:
             self.cache['accounts'][self.account]['results'][str(data['warId'])] = data
@@ -197,6 +286,9 @@ class LegionBloodmoonPanel(QWidget):
 
     def export_csv(self):
         if self.data is None:
+            return
+        if self.data.get('roster_at') and not self.roster():
+            self.ensure_roster()
             return
         path, _ = QFileDialog.getSaveFileName(self, '导出血月统计',
             f"血月统计_{datetime.now():%Y%m%d_%H%M%S}.csv", 'CSV 文件 (*.csv)')

@@ -18,6 +18,8 @@ MODE_RELEASE = "release"
 class BuildInfo:
     mode: str
     version: str
+    built: str = ""   # 打包时间，排查玩家用的是哪一次打的包
+    commit: str = ""  # 打包时的 git 提交；带 +dirty 表示含未提交改动
 
     @property
     def is_release(self) -> bool:
@@ -44,6 +46,8 @@ def load() -> BuildInfo:
     return BuildInfo(
         mode=mode if mode in (MODE_DEBUG, MODE_RELEASE) else MODE_DEBUG,
         version=str(raw.get("version") or "0.0.0"),
+        built=str(raw.get("built") or ""),
+        commit=str(raw.get("commit") or ""),
     )
 
 

@@ -69,8 +69,44 @@ async function createAuctionAssistant(g,kind='war') {
     }
     return rows(list,false);
   }
+  // 酆都拍品 = 战场段位的战场拍品 + 本阴司累计魂魄达到的各档阴司拍品（TheaterAuctionCfg 按 group/num 分档）。
+  // 只读本地配置和已缓存的战场数据，不发请求；目录由面板按所选段位与档位拼出。
+  function theaterPlan(){
+    try{
+      const ids=v=>(Array.isArray(v)?v:[v]).map(Number).filter(n=>Number.isSafeInteger(n) && n>0);
+      const tiers=configs.TheaterAuctionCfg?.list || [];
+      const levels=(configs.TheaterCfg?.list || []).map(t=>({id:Number(t.id),name:String(t.name || t.id),lots:ids(t.theaterAuction),
+        tiers:tiers.filter(c=>c.group===t.auctionReward).map(c=>({num:Number(c.num) || 0,lots:ids(c.auctionId)})).sort((a,b)=>a.num-b.num)}))
+        .filter(l=>Number.isSafeInteger(l.id) && l.id>0);
+      const items={};
+      for(const l of levels)for(const id of [...l.lots,...l.tiers.flatMap(t=>t.lots)]){
+        const c=configs.AuctionCfg.getById(id);if(c)items[id]={name:String(c.name || id),price:Number(c.finalPrize) || 0};
+      }
+      // 与游戏拍卖奖励页一致：战场进行中读本地战场数据；结算清空后用上次查询到的结算段位与魂魄。
+      const m=theaterModule(),level=Number(m?.battleField?.level) || 0,field=level>0?m?.getMyLegionField?.():null;
+      return {levels,items,myLevel:level || settled.level || 0,
+        myPoints:field?Math.max(0,Math.floor(Number(field.auctionPoints) || 0)):settled.points};
+    }catch(e){return {error:String(e.message || e)};}
+  }
+  const theaterModule=()=>mods.GET_MODULE(base.ModuleLocalType.LEGION_THEATER);
+  const settled={level:0,points:null};
+  // 只在手动读取或进场时查询一次结算段位与累计魂魄（游戏奖励页同款请求），轮询不发请求。
+  async function querySettled(){
+    try{
+      const m=theaterModule();if(!m || Number(m.battleField?.level)>0)return;
+      if(!m.myBfId && typeof m.reqBattleFieldInfo==='function')await m.reqBattleFieldInfo();
+      const bfId=m.myBfId;if(!bfId)return;
+      const call=(api,args)=>services.ServiceManager.ins.service(api,args,false);
+      const [info,rank]=await Promise.all([call(defs.BattlefieldService.getSimpleInfo,{bfId}),
+        call(defs.BattlefieldService.getBattlefieldLegionRank,{bfId,type:defs.EMBattlefieldRankType.week})]);
+      if(!info?.err && info?.resp)settled.points=Math.max(0,Math.floor(Number(info.resp.auctionPoints) || 0));
+      if(!rank?.err && Number(rank?.resp?.level)>0)settled.level=Number(rank.resp.level);
+      record('theater-settled',{level:settled.level,points:settled.points});
+    }catch(e){record('theater-settled-error',{error:String(e.message || e)});}
+  }
   async function prepare(expectedGeneration=generation){
     if(!legion()?.hasLegion)throw Error('加入阴司后才能打开拍卖行');
+    if(theater)await querySettled();
     if(!isOpen(page())){
       const opened=await ui.OPEN_UI(cfg.CommonUICfgId.LegionAuctionUI);
       await opened?.waitAfterOpen;
@@ -94,7 +130,7 @@ async function createAuctionAssistant(g,kind='war') {
   function finish(){if([...jobs.values()].every(j=>j.done)){if(timer!==null){record('complete',{jobs:[...jobs.values()].map(j=>({key:j.key,id:j.id,sent:j.sent,status:j.status}))});g.clearInterval(timer);}timer=null;}}
   function status(){
     const now=clock(),openTime=nextOpen(now),current=rows();
-    return {visible:visible(),now,nextOpen:openTime,catalog:catalog(current,openTime),rows:visible()?(fixed || current):[],jobs:[...jobs.values()].map(j=>({key:j.key,status:j.status,attempts:j.attempts,done:j.done,id:j.id || null,sent:j.sent || 0,lastError:j.lastError || null})),audit:audit.slice(),waiting,running:timer!==null && !waiting};
+    return {...(theater?{plan:theaterPlan()}:{}),visible:visible(),now,nextOpen:openTime,catalog:catalog(current,openTime),rows:visible()?(fixed || current):[],jobs:[...jobs.values()].map(j=>({key:j.key,status:j.status,attempts:j.attempts,done:j.done,id:j.id || null,sent:j.sent || 0,lastError:j.lastError || null})),audit:audit.slice(),waiting,running:timer!==null && !waiting};
   }
   function bindReal(real){
     fixed=real;
@@ -109,6 +145,8 @@ async function createAuctionAssistant(g,kind='war') {
       if(a.limited){j.done=true;j.status='已达限购';record('skip',{key:j.key,id:a.id,reason:j.status});continue;}
       // activeTime is not the locally computed preview countdown. Preserve the
       // armed deadline; never reject a real auction ID just because times differ.
+      // 酆都各拍品自带开拍/结束时间，按真实时间触发与停止。
+      if(theater){if(a.start>0)j.start=a.start;j.end=a.end;}
       j.id=a.id;j.status='已取得真实ID';
       record('matched',{key:j.key,id:j.id,cfgId:j.cfgId,previewStart:j.start,activeTime:a.start});
     }
@@ -205,7 +243,8 @@ async function createAuctionAssistant(g,kind='war') {
           if(preview)event.start=Number(preview.finalTime);
         }
       }
-      if(event.start)void enterSale(generation,event.start);
+      // 开拍前1分钟才进入拍卖页签（与日常“定时拍卖准备”一致），提前预约不会一直占住界面。
+      if(event.start && now>=event.start-60000)void enterSale(generation,event.start);
       return;
     }
     if(!valid()){stop('界面关闭或连接中断，已停止');return;}
@@ -214,7 +253,9 @@ async function createAuctionAssistant(g,kind='war') {
       if(event.reserved && now>event.start+60000)return stop('本场未取得真实拍品，已停止');
       const due=[...jobs.values()].some(j=>!j.done && now>=j.start-lead);
       if(!due)return;
-      const real=legion()?._isRealAuctionData===true ? rows().filter(a=>!a.preview && a.id>0) : [];
+      // 酆都列表总是真实ID；只认未结束的拍品，避免误绑上一场的缓存。
+      const real=theater ? rows().filter(a=>a.id>0 && a.end>now)
+        : legion()?._isRealAuctionData===true ? rows().filter(a=>!a.preview && a.id>0) : [];
       if(real.length)bindReal(real);
       else {
         // 只在未收到真实拍品时补查，最多每秒两次，上一轮未返回时不叠发。
@@ -231,12 +272,12 @@ async function createAuctionAssistant(g,kind='war') {
     finish();
   }
   return {
-    revision:7,
+    revision:8,
     prepare:()=>prepare(),
     status(){if(timer!==null && !connected())stop('连接中断或角色已切换');
       lease=Date.now()+5000;if(!waiting && !visible()){if(timer!==null)stop('已离开拍卖行');fixed=null;starts.clear();}return status();},
     arm(keys){
-      if(!theater && keys.length && typeof keys[0]==='object'){
+      if(keys.length && typeof keys[0]==='object'){
         if(timer!==null)throw Error('已有拍卖任务，请先停止');
         const role=Number(data.ROLE.id),legionId=Number(data.ROLE.legion.legionId);
         if(!(role>0 && legionId>0))throw Error('请先连接角色并加入阴司');
@@ -277,7 +318,7 @@ async function createAuctionAssistant(g,kind='war') {
 async function auctionCommand(g,op,keys=[],kind='war'){
   if(!['war','theater'].includes(kind) || !['status','prepare','arm','stop'].includes(op))throw Error('未知拍卖操作');
   const key=kind==='theater'?'__e0e1FengduAuctionAssistant':'__e0e1AuctionAssistant';
-  if(g[key] && g[key].revision!==7){g[key].destroy();g[key]=null;}
+  if(g[key] && g[key].revision!==8){g[key].destroy();g[key]=null;}
   if(!g[key])g[key]=await createAuctionAssistant(g,kind);
   return g[key][op](keys);
 }
