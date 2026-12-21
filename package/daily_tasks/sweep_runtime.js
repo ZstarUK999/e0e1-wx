@@ -70,7 +70,10 @@ function createEnergyRuntime(g, timing) {
   }
   // 扩展节点会打开的功能页：和 normalPages 一样能正常关闭，任何任务回大厅时都顺手关掉，不判为阻挡。
   const ROUTINE_PAGES=['Shop','PrivilegeListUI','DungeonStageUI','DungeonComfireUI','SkipAtkUI','DungeonUpUI','ChallengeStageUI',
-    'WorldBossUI','WorldBossCrossServerUI','NationalFestivalUI','LegionUI','LegionMainUI','LegionPaidUI','LegionShippingUI','LegionCanteenUI','LegionBattleUI','LegionBattleEditUI','LegionConditionTipUI'];
+    'WorldBossUI','WorldBossCrossServerUI','NationalFestivalUI','LegionUI','LegionMainUI','LegionPaidUI','LegionShippingUI','LegionCanteenUI','LegionBattleUI','LegionBattleEditUI','LegionConditionTipUI',
+    // 堵门玩法日常：结算后游戏会自己回到这些页面（钟馗伏魔页、深渊地图、鬼门关页），返回大厅时要能关掉。
+    'LegionBattleStartUI','LegionBattleRewardUI','LegionBattleRankUI','HyakkiUI','HyakkiNewBuffUI',
+    'SeasonMainGatherUI','SeasonStageUI','SeasonStagePreviewUI','SeasonStageSweepUI'];
   // 确认类弹窗与巅峰斗法页只在扩展节点操作期间当普通页；其他任务遇到仍按阻挡处理（不打断巅峰会话）。
   const ROUTINE_DIALOGS=['CommonConfirmTwiceUI','CommonConfirm','PrivilegeRenewConfirm','CrossArenaUI','CrossArenaChallengeUI'];
   let extraPagesActive=false;
@@ -1386,7 +1389,7 @@ function createEnergyRuntime(g, timing) {
   return {async dispatch(op, args) {
     args=args || {};
     const overlay=g.__e0e1AutomationOverlay;
-    const stopAllowed=['routine_boss_stop','routine_boss_loadout','inspect','identity','capture','home','restore','player_information','reward_info','tomb_state','arena_state','free_summon_state','pet_hatch_state','pet_fodder_state',
+    const stopAllowed=['routine_boss_stop','routine_boss_loadout','routine_pve_stop','routine_pve_state','inspect','identity','capture','home','restore','player_information','reward_info','tomb_state','arena_state','free_summon_state','pet_hatch_state','pet_fodder_state',
       'routine_clock','market_state','market_pool','privilege_state','black_fog_state'];
     if(overlay && overlay.shouldStop() && !stopAllowed.includes(op))
       return {status:'unavailable',message:'已请求退出托管，未发起新的游戏操作'};
@@ -1394,7 +1397,7 @@ function createEnergyRuntime(g, timing) {
       const names={home:'返回主界面',pet_fodder_merge:'鬼仆狗粮合成',free_summon:'免费召唤',pet_hatch_start:'解封阴契',pet_hatch_claim:'领取解封结果',tomb_state:'读取墓藏状态',tomb_targets:'扫描墓藏目标',tomb_fill:'为目标填土',tomb_raid:'盗掠并等待战斗结算',tomb_collect:'收取墓藏',tomb_start:'重新开启墓藏',tomb_recruit:'发布墓藏招募',sweep:'体力扫荡',reward_claim:'领取挂机收益',arena_challenge:'斗法并等待战斗结算',restore:'恢复原方案'};
       if(names[op])overlay.setOperation(names[op]);
     }
-    const readOnly=(op==='player_information' && !args.target_id) || ['routine_boss_loadout','inspect','capture','reward_info','desire_bag_stats','desire_compose_probe','identity','pet_fodder_state',
+    const readOnly=(op==='player_information' && !args.target_id) || ['routine_boss_loadout','routine_pve_state','inspect','capture','reward_info','desire_bag_stats','desire_compose_probe','identity','pet_fodder_state',
       'routine_clock','market_state','market_pool','privilege_state','black_fog_state'].includes(op);
     if (guard.busy && !readOnly) return {status:'uncertain',message:'已有正常UI操作未完成'};
     if (guard.uncertain && !readOnly) return {status:'uncertain',message:'前次操作结果未知，需核对恢复记录'};
@@ -1451,7 +1454,8 @@ function createEnergyRuntime(g, timing) {
       else if (op==='reward_info') value=await rewardInfo();
       else if (op==='pet_fodder_state') value=await extraRuntime().dispatch(op,args);
       else if (op==='home') value=await home();
-      else if (op==='routine_boss_poll' || op==='routine_boss_stop' || op==='routine_boss_loadout') {
+      else if (op==='routine_boss_poll' || op==='routine_boss_stop' || op==='routine_boss_loadout' ||
+               op==='routine_pve_poll' || op==='routine_pve_stop' || op==='routine_pve_state') {
         // 战场没有 MainUI，仅已绑定本局的轮询与停止可以在此分支执行。
         const runtime=await routineRuntime();
         value=await runtime.dispatch(op,args);

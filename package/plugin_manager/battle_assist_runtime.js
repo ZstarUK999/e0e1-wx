@@ -266,7 +266,7 @@ function createBattleAssistRuntime(g, allowLanternAssist=false) {
     if(number(card.cd)>0)return '卡牌冷却中';
     return '';
   }
-  const autoGate=b=>config.gate_auto===true && [6,27].includes(b.world.options.battleData.type);
+  const autoGate=b=>config.gate_auto===true && [6,27,10].includes(b.world.options.battleData.type);
   function success(b,skillId,start,end,manual,bookId,uid) {
     if(autoGate(b)){modules.gate?.confirm(b,bookId,uid);return;}
     if(g.__e0e1BossDaily?.owns(b.world))return;
@@ -465,10 +465,13 @@ function createBattleAssistRuntime(g, allowLanternAssist=false) {
   }
   function tick(b,dt) {
     if(destroyed || !config.enabled || !running(b) || g.__e0e1BossDaily?.owns(b.world))return;
+    // 堵门接管时同场只有这一条决策路径：控制链、十绝循环、提灯和开发版提前退出都不跑。
     if(autoGate(b)){
+      if(b.gateFailed)return;
       try{modules.gate?.tick(b);}
       catch(e){
-        (b.gate??={}).stopped=true;
+        b.gateFailed=true;
+        try{modules.gate?.close(b,'异常：'+e.message);}catch(_){}
         console.error('[自动堵门] 本场已停止，请手动接管',e);
       }
       return;
@@ -553,6 +556,7 @@ function createBattleAssistRuntime(g, allowLanternAssist=false) {
   }
   function unbind(b) {
     diagnostic('battle-unbind',b);
+    try{modules.gate?.close(b,'战斗结束或解绑');}catch(e){console.error('[自动堵门]',e);}
     if(b.system.onTick===b.wrapper)b.system.onTick=b.original;
     try{b.world.battleSignal.battleUseSkill.off(b.onSuccess,b);}catch(_){}
     if(b.onWaitDie)try{b.world.battleSignal.showBossWaitDieLine?.off?.(b.onWaitDie,b);}catch(_){}
@@ -684,9 +688,12 @@ function createBattleAssistRuntime(g, allowLanternAssist=false) {
       await load();if(destroyed || !config.enabled)return;
       if(!cc)cc=await g.System.import('cc');
       if(config.gate_auto && !modules.gate){
-        const line=await g.System.import('chunks:///_virtual/boos-line-cut.ts');
+        const [line,hero]=await Promise.all(['boos-line-cut.ts','comp-hero.ts'].map(n=>g.System.import('chunks:///_virtual/'+n)));
+        modules.energy=hero?.CompSkillEnergy;
         modules.gate=createGateRuntime(g,modules,cc,line.BossLineCut);
       }
+      // 关掉自动堵门时丢弃各场的堵门状态；重新打开从新状态开始，不沿用旧的待确认或斩杀引用。
+      if(!config.gate_auto && modules.gate)for(const b of bindings.values()){modules.gate.close(b,'关闭自动堵门');b.gateFailed=false;}
       if(config.auto_speed && !modules.speedUi)modules.speedUi=await g.System.import('chunks:///_virtual/ui-battle-base.ts');
       if(typeof createPveAssistOverlay==='function' && !modules.context) {
         const [context,subdue]=await Promise.all(['comp-battle-context.ts','ui-subdue-battle.ts'].map(n=>g.System.import('chunks:///_virtual/'+n)));
@@ -707,6 +714,13 @@ function createBattleAssistRuntime(g, allowLanternAssist=false) {
     },
     resourceStatus(){const o=pveOverlay && pveOverlay.snapshot();return {worlds:bindings.size,chains:[...bindings.values()].reduce((n,b)=>n+b.chains.size,0),timer:timer!==null,speedWorlds:speedViews.size,overlayNodes:o?o.nodeCount:0};},
     pveStatus(){return pveOverlay?pveOverlay.readStatus():null;},
+    gateStatus(world){
+      const b=world?bindings.get(world):[...bindings.values()].find(x=>x.gate);
+      return b && modules?.gate?{enabled:config.enabled && config.gate_auto===true,failed:!!b.gateFailed,...(modules.gate.status(b)||{})}:null;
+    },
+    gateConfigured(){return config.enabled===true && config.gate_auto===true;},
+    // 「解锁3倍速按钮」打开且该战斗类型可加速（鬼门关、诡道深渊等）。
+    speedAllowed(world){return !!(modules && config.enabled && config.auto_speed && speedEligible(world));},
     timingPreview(){
       if(!modules || destroyed)return [];
       const result=[];

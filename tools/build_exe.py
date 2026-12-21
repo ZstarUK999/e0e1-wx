@@ -41,12 +41,12 @@ MODE_DEBUG = "debug"
 # 没写到的项在运行时一律视为开启，所以老产物和源码运行不受影响。
 KNOWN_TASKS: tuple[str, ...] = (
     "sanshi_tombs", "artifact_tombs", "sanshi_raid", "artifact_raid",
-    "sanshi_fill", "artifact_fill", "energy", "offline_reward", "boss_daily", "arena", "free_summon", "pet_hatch", "pet_fodder",
+    "sanshi_fill", "artifact_fill", "energy", "offline_reward", "boss_daily", "pve_daily", "arena", "free_summon", "pet_hatch", "pet_fodder",
     "auction_prepare", "fengdu_auction_prepare",
 )
 KNOWN_PANELS: tuple[str, ...] = (
     "global", "daily", "bloodmoon", "voice", "flag_upgrade", "player", "treasure", "damage", "debug",
-    "energy", "mines", "arena", "boss_daily", "pet_hatch", "daily_auctions",
+    "energy", "mines", "arena", "boss_daily", "pve_daily", "pet_hatch", "daily_auctions",
 )
 
 # 运行时按 __file__ 相对定位读取的资源：源码在 package/ 下，冻结后落在
@@ -57,6 +57,9 @@ RESOURCES: tuple[tuple[str, str], ...] = (
     ("package/daily_tasks/routine_runtime.js", "package/daily_tasks"),
     ("package/daily_tasks/boss_training.js", "package/daily_tasks"),
     ("package/daily_tasks/boss_runtime.js", "package/daily_tasks"),
+    ("package/daily_tasks/gate_drill.js", "package/daily_tasks"),
+    ("package/daily_tasks/pve_daily.js", "package/daily_tasks"),
+    ("package/plugin_manager/pve_hand.js", "package/plugin_manager"),
     ("package/plugin_manager/boss_timing.js", "package/plugin_manager"),
     ("package/plugin_manager/pve_ui.js", "package/plugin_manager"),
     ("package/plugin_manager/gate_runtime.js", "package/plugin_manager"),

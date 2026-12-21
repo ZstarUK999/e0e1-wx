@@ -1033,6 +1033,25 @@ function createRoutineRuntime(g, h) {
       }
       return g.__e0e1BossDaily.dispatch(op,args);
     }
+    if(op.startsWith('routine_pve_')){
+      await modules();
+      const factory=g.__e0e1PluginRuntime?.features?.pve_daily;
+      if(!factory)throw fail('堵门日常脚本未加载');
+      if(!g.__e0e1PveDaily || g.__e0e1PveDaily.owner!==h){
+        g.__e0e1PveDaily?.stop();
+        g.__e0e1PveDaily=factory(g,h,{mod,bound,active,legionHall,legionBuild,closePage,settleRewards});
+      }
+      return g.__e0e1PveDaily.dispatch(op,args||{});
+    }
+    if(op.startsWith('routine_gate_')){
+      const factory=g.__e0e1PluginRuntime?.features?.gate_drill;
+      if(!factory)throw fail('堵门演练脚本未加载');
+      if(!g.__e0e1GateDrillRuntime || g.__e0e1GateDrillRuntime.owner!==h){
+        g.__e0e1GateDrillRuntime?.stop();
+        g.__e0e1GateDrillRuntime=factory(g,h);
+      }
+      return g.__e0e1GateDrillRuntime.dispatch(op,args);
+    }
     if (!Object.prototype.hasOwnProperty.call(OPS,op)) throw fail('未知日常扩展操作：'+op);
     return await OPS[op](args||{});
   }};

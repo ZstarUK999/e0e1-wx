@@ -16,6 +16,8 @@ from package.daily_tasks.challenge_training import LOCAL_CHALLENGES, run_trainin
 from package.daily_tasks.config import parse_config
 from package.daily_tasks.energy import EnergyTask
 from package.daily_tasks.boss_daily import BossDailyTask
+from package.daily_tasks.pve_daily import PveDailyTask
+from package.daily_tasks.gate_drill import GateDrillTask
 from package.daily_tasks.scheduler import BEIJING, ExecutionUncertain, RetryableTaskError, TaskContext
 from package.daily_tasks.offline_reward import OfflineRewardTask
 from package.daily_tasks.free_summon import FreeSummonTask
@@ -61,6 +63,7 @@ class AutomationScheduler:
         candidates = {
             'energy': lambda: EnergyTask(game, None),
             'boss_daily': lambda: BossDailyTask(game, progress_path.parent / 'boss-daily'),
+            'pve_daily': lambda: PveDailyTask(game, progress_path.parent / 'pve-daily'),
             # 日常扩展节点共用一份按天缓存的完成记录。
             'routine_market': lambda: RoutineTask(game, 'market', progress_path),
             'routine_fixed': lambda: RoutineTask(game, 'fixed', progress_path),
@@ -360,7 +363,7 @@ class AutomationScheduler:
             self.stopping = False
             current_task = self.daily_config().tasks.get(task_id)
             interrupted = self.state.stop_operation and not self.state.blocked
-            if not (manual and (task_id in LOCAL_CHALLENGES or task_id == "boss_daily")):
+            if not (manual and (task_id in LOCAL_CHALLENGES or task_id in ("boss_daily", "pve_daily"))):
                 self._task_due[task_id] = (0.0 if interrupted or current_task != context.task
                                            else time.monotonic() + delay)
             self.view.task_panels[task_id].runtime_message.setText(message or '任务已收尾')
@@ -370,6 +373,34 @@ class AutomationScheduler:
                 self.view.finish_test(task_id, '托管已结束，已返回游戏主界面' if returned_home else message or '测试已收尾')
             else:
                 self.view.action_label.setText('托管已结束，已返回游戏主界面' if returned_home else message or '任务已收尾')
+
+    # ── 堵门本地演练（PVE辅助页的测试按钮）──
+
+    def begin_gate_drill(self, kind: str) -> None:
+        if self.state.closing or not self.state.installed or self.state.blocked or self.busy:
+            self.view.finish_gate_drill('无法演练：当前会话不允许操作或已有操作正在进行')
+            return
+        if any(self._handlers[key].panel.running for key in AUCTION_TASKS if key in self._handlers):
+            self.view.finish_gate_drill('当前正在拍卖，请等待拍卖结束')
+            return
+        self.state.stop_operation = False
+        self.view.set_operation_running(True)
+        self.operation = asyncio.create_task(self._run_gate_drill(kind))
+
+    async def _run_gate_drill(self, kind: str) -> None:
+        LOG.info('堵门本地演练开始：%s', kind)
+        message = ''
+        try:
+            task = GateDrillTask(ResidentGame(self.transport), self.view.store.path.parent)
+            stop = lambda: self.state.closing or self.state.stop_operation or not self.state.installed
+            message = await task.run(kind, stop)
+            LOG.info('堵门本地演练结束：%s', message)
+        except Exception as exc:
+            message = '本地演练失败：' + (str(exc) or type(exc).__name__)
+            LOG.warning('堵门本地演练失败：%s', exc)
+        finally:
+            self.view.set_operation_running(False)
+            self.view.finish_gate_drill(message or '演练已收尾')
 
     async def wait_operation(self) -> None:
         if self.operation:

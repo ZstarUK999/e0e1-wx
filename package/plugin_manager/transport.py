@@ -124,7 +124,10 @@ class PluginTransport:
             text=' '.join(str(value) for value in values[1:])
             if values[0]=='[plugin.exception]': self._script_error(text[:16000])
             elif values[0]=='[plugin.error]': LOG.error('%s',text)
-            elif values[0]=='[plugin.diagnostic]': LOG.info('战斗诊断：%s', text[:8000])
+            elif values[0]=='[plugin.diagnostic]':
+                LOG.info('战斗诊断：%s', text[:8000])
+                from .gate_log import record
+                record(text)
             else: LOG.info('%s',text)
         elif params.get('type') in ('error', 'assert'):
             self._script_error(' '.join(self._remote_text(arg) for arg in args) +
@@ -376,14 +379,15 @@ return {{resident_id:id,capabilities:['lazy-v1']}};
                           + json.dumps(op) + ', ' + json.dumps(payload or {}, ensure_ascii=False, allow_nan=False)
                           + ') : {status:"uncertain", message:"会话身份已改变"})')
             # 开始只在排查卡死时有用，放到 debug；完成那行带上结果，一次操作一行日志。
-            LOG.debug('UI操作开始：%s %s',op,{k:v for k,v in (payload or {}).items() if k!='snapshot'} if op=='routine_boss_train' else payload or {})
+            LOG.debug('UI操作开始：%s %s',op,{k:v for k,v in (payload or {}).items() if k not in ('snapshot','fallback')} if op in ('routine_boss_train','routine_gate_train') else payload or {})
             self._inflight = {'id': self.session_id, 'context': self.context_id}
             # 盗掠扫描包含多轮列表刷新，与战斗同属长操作。
             # 三尸合成要等 spine 动画 + 确认框 + 奖励弹窗，30 秒会被误判成超时。
             if op in ('tomb_raid','tomb_targets','arena_challenge','free_summon'):
                 timeout=150000
             # 日常扩展节点的单次操作可能连着扫荡/挑战很多轮，按长操作处理。
-            elif op in ('routine_boss_prepare','routine_boss_train','routine_boss_poll','five_prison_run','black_fog_run','tomb_quick_run','cross_arena_run','ghost_gate_run',
+            elif op in ('routine_boss_prepare','routine_boss_train','routine_boss_poll','routine_gate_train','routine_gate_poll',
+                        'routine_pve_start','routine_pve_poll','routine_pve_reward','five_prison_run','black_fog_run','tomb_quick_run','cross_arena_run','ghost_gate_run',
                         'legion_bargain_act','market_buy','privilege_claim','market_refresh','market_lucky','market_week_free',
                         'legion_sign','legion_salary','legion_shipping','legion_free_shop','cross_arena_members','cross_arena_sign_up'):
                 timeout=150000

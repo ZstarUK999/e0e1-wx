@@ -79,7 +79,7 @@ def validate_battle_assist(raw):
 
 def create_battle_assist_panel(store, *, root=False):
     from PySide6.QtCore import QSignalBlocker
-    from PySide6.QtWidgets import QCheckBox, QFormLayout, QFrame, QHBoxLayout, QLabel, QScrollArea, QPushButton, QSpinBox, QDoubleSpinBox, QVBoxLayout, QWidget
+    from PySide6.QtWidgets import QCheckBox, QComboBox, QFormLayout, QFrame, QHBoxLayout, QLabel, QScrollArea, QPushButton, QSpinBox, QDoubleSpinBox, QVBoxLayout, QWidget
     from .build_info import current as build_info
 
     panel = QWidget()
@@ -98,10 +98,37 @@ def create_battle_assist_panel(store, *, root=False):
         layout.addWidget(auto_speed)
     gate_auto = None
     if root:
-        gate_auto = QCheckBox("自动堵门（鬼门关、诡道深渊）")
+        gate_auto = QCheckBox("自动堵门（鬼门关、诡道深渊、钟馗伏魔普通25关）")
         gate_auto.setObjectName("battle_assist.gate_auto")
         gate_auto.setToolTip("手动进场后在出怪口轮放天书、打符腾位。鬼门关自动斩杀，等待正常结算。优先于控制链和提前退出。")
         layout.addWidget(gate_auto)
+        gate_note = QLabel("自动堵门：需同时勾选「启用PVE辅助」，由你手动进入鬼门关、诡道深渊或钟馗伏魔普通版（进阶无尽版不接管），插件不进场、不换装、不追残怪。\n"
+                           "在出怪口轮放全部合法可付的天书（放得少的先放），火土富余时复放铜钱鬼剑、断佛手；"
+                           "满手前只打必要的散牌，保留对子与即将三合一的牌；接管阵眼鬼仆。\n"
+                           "鬼门关出现斩杀线时斩杀一次并等待正常结算；原生已自动斩杀则不接管。"
+                           "人工拖牌、弹窗时让出控制；关闭开关立即停手。每场摘要写入插件日志（战斗诊断 gate-summary）。")
+        gate_note.setWordWrap(True)
+        layout.addWidget(gate_note)
+        drill = QWidget()
+        drill_line = QHBoxLayout(drill)
+        drill_line.setContentsMargins(0, 0, 0, 0)
+        drill_kind = QComboBox()
+        drill_kind.setObjectName("battle_assist.gate_drill.kind")
+        drill_kind.addItem("鬼门关", "gate")
+        drill_kind.addItem("诡道深渊", "abyss")
+        drill_kind.addItem("钟馗伏魔普通版", "zhongkui")
+        drill_button = QPushButton("测试自动堵门（本地演练）")
+        drill_button.setObjectName("battle_assist.gate_drill")
+        drill_button.setToolTip("用实战时保存的本角色阵容在本地战场跑一局，不进正式入口、不消耗次数、不上报成绩。"
+                                "没打过对应关卡时借用首领演练阵容、用默认关卡。")
+        drill_button.setEnabled(False)
+        drill_line.addWidget(drill_kind)
+        drill_line.addWidget(drill_button, 1)
+        layout.addWidget(drill)
+        drill_status = QLabel("")
+        drill_status.setObjectName("battle_assist.gate_drill.status")
+        drill_status.setWordWrap(True)
+        layout.addWidget(drill_status)
     ghost_gate = None
     if root and not build_info().is_release:
         # 仅开发版：发行版既不显示开关，运行时也不会执行（见 battle_assist_runtime.js）。
@@ -260,6 +287,10 @@ def create_battle_assist_panel(store, *, root=False):
     scroll.setFrameShape(QFrame.Shape.NoFrame)
     scroll.setWidget(panel)
     scroll.set_timing_preview = set_timing_preview
+    if root:
+        scroll.gate_drill_button = drill_button
+        scroll.gate_drill_kind = drill_kind
+        scroll.gate_drill_status = drill_status
     return scroll
 
 

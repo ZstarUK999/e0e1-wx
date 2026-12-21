@@ -31,7 +31,7 @@ RATIO_MIN = 0.01
 # 构建期开关关掉的任务不进配置（见 default_config）。
 TASK_IDS = ("energy", "offline_reward", "sanshi_tombs", "artifact_tombs",
             "sanshi_raid", "artifact_raid", "sanshi_fill", "artifact_fill", "arena", "free_summon", "pet_hatch", "pet_fodder",
-            "routine_market", "routine_fixed", "routine_legion", "boss_daily", *AUCTION_TASKS)
+            "routine_market", "routine_fixed", "routine_legion", "boss_daily", "pve_daily", *AUCTION_TASKS)
 
 
 def _check_seconds(value, label):
@@ -98,6 +98,11 @@ def default_config() -> dict:
         "name": "首领对战", "enabled": False, "priority": 18, "timeout_seconds": 480, "retry_seconds": 600,
         "schedule": {"kind": "interval", "interval_seconds": 1800},
         "params": {"ship": True, "spider": True, "dragon": True, "loadouts": {}},
+    }
+    tasks["pve_daily"] = {
+        "name": "堵门玩法", "enabled": False, "priority": 19, "timeout_seconds": 1080, "retry_seconds": 600,
+        "schedule": {"kind": "interval", "interval_seconds": 1800},
+        "params": {"legion": True, "abyss": True, "zhongkui": True, "abyss_paid_sweeps": 0, "gold_reserve": 8000},
     }
     tasks["routine_legion"] = {
         "name": "阴司日常", "enabled": False, "priority": 17, "timeout_seconds": 1800, "retry_seconds": 900,
@@ -279,6 +284,17 @@ def validate_config(raw: dict) -> dict:
     for task_id, task in daily.tasks.items():
         if task_id == 'boss_daily':
             validate_boss_params(task.params)
+        if task_id == 'pve_daily':
+            switches = {'legion', 'abyss', 'zhongkui'}
+            if not switches <= set(task.params) <= switches | {'abyss_paid_sweeps', 'gold_reserve'} or \
+                    any(type(task.params[k]) is not bool for k in switches):
+                raise ValueError('堵门玩法只接受鬼门关、诡道深渊、钟馗伏魔三个开关和扫荡设置')
+            paid = task.params.get('abyss_paid_sweeps', 0)
+            reserve = task.params.get('gold_reserve', 8000)
+            if type(paid) is not int or not 0 <= paid <= 3:
+                raise ValueError('金币扫荡次数必须是0至3的整数')
+            if type(reserve) is not int or not 0 <= reserve <= 999999999:
+                raise ValueError('黄金保留线必须是0至999999999的整数')
         if task_id == 'pet_hatch':
             ids = task.params.get('item_ids', [])
             if (set(task.params) - {'item_ids'} or not isinstance(ids, list) or

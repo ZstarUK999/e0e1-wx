@@ -115,6 +115,17 @@ publish.bat [版本号]                      # 构建 + 上传 + 发布（调用
 ```
 
 - 改了 JS 运行时，跑对应的 `tools/test_*.cjs`；改了 Python 侧功能，跑对应的 `tools/test_*.py`。只跑相关测试即可，全量很慢。
+- ⚠ **跑测试的教训（2026-12 堵门日常，干等了约半小时）**：
+  - 别串行跑整个 `tools/`，也别设几百秒、几十秒的超时干等。离线测试单个文件正常几秒内跑完，最慢的 `test_plugin_gui.py` 和 `test_plugin_runtime.py` 也就 15～20 秒。按文件跑，每个文件给十几秒上限，卡住就记下来跳过；要跑全量就按文件并行。
+  - 改动前就失败或卡住、与日常改动无关的文件（HEAD `5100457` 时）：
+    - `test_arena_task.py`：大量失败且很慢
+    - `test_voice_runtime.py`：2 个失败
+    - `test_voice_connection_cleanup.py`：Proactor 报错
+    
+    先标出来跳过，别为它们干等。
+  - **不要用 `git stash` 对比新旧代码**：中途卡住时，用户的改动会一直藏在 stash 里。要对比改动前的行为，用 `git worktree add --detach <临时目录> HEAD` 另开一个目录跑，用完 `git worktree remove`。
+  - 新增日常任务后，`test_plugin_gui.py` 里任务数、导航列表、复选框数量的断言要跟着改。
+  - 离线测试和游戏里的只读检查（读状态、核对页面名和接口名）**覆盖不到**真实点击进场、整局战斗和结算返回。没在游戏里实际跑过的流程，交付时要明确告诉用户“未实测”，不能拿“测试全过”当已验证。
 - 新增运行时资源文件（js/png/ps1 等按 `__file__` 读取的）必须加进 `tools/build_exe.py` 的 `RESOURCES`，否则冻结后静默读不到。
 - 新增可开关的任务/面板要登记到 `build_exe.py` 的 `KNOWN_TASKS` / `KNOWN_PANELS`；`features.json` 里没写的项一律视为开启。
 - ⚠ `publish.bat`（已 gitignore）和 `publish.bat.temp`（**已入库**）里写着后台管理员密码，不要在输出、日志或提交中复制这些值；新增凭据走环境变量或 `.env`（`server/backend/.env.example`）。

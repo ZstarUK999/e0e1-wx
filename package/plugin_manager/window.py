@@ -40,6 +40,7 @@ PAGE_TASKS = {
     "routine_fixed": ("routine_fixed",),
     "routine_legion": ("routine_legion",),
     "boss_daily": ("boss_daily",),
+    "pve_daily": ("pve_daily",),
 }
 
 
@@ -72,6 +73,8 @@ class PluginWindow(QMainWindow):
     TARGET_APPID = "wx6d5e82c174635a48"
     configuration_changed = Signal(dict)
     test_requested = Signal(str, dict)
+    # 堵门本地演练：演练类型 gate（鬼门关）或 abyss（诡道深渊）。
+    gate_drill_requested = Signal(str)
     stock_requested = Signal(str)
     loadout_requested = Signal(str)
     # 斗法名单拉取：(任务ID, arena=普通斗法排行 / cross=巅峰分组)
@@ -138,11 +141,12 @@ class PluginWindow(QMainWindow):
         self._add_page("daily", DailyPanel(self.store))
         for key, title in (("energy", "日常扫荡与领取"), ("pet_hatch", "鬼仆：阴契解封与狗粮合成"), ("mines", "阴墟墓葬"),
                            ("routine_market", "黄泉集市"), ("routine_fixed", "固定玩法"), ("routine_legion", "阴司日常"), ("boss_daily", "首领对战"),
-                           ("arena", "定时斗法"), ("daily_auctions", "定时拍卖准备")):
+                           ("pve_daily", "堵门玩法"), ("arena", "定时斗法"), ("daily_auctions", "定时拍卖准备")):
             if not panel_enabled(key) or not visible_tasks(key):
                 continue
             self._add_page(key, self._task_page(key, title))
         self._add_page("battle_assist", create_battle_assist_panel(self.store, root=True))
+        self.pages["battle_assist"].gate_drill_button.clicked.connect(lambda: self.request_gate_drill())
         self._add_page("control_chain", create_battle_assist_panel(self.store))
         self._add_page("zhongkui", create_zhongkui_panel(self.store))
         self._add_page("bloodmoon", BloodmoonPanel(self.store))
@@ -165,7 +169,7 @@ class PluginWindow(QMainWindow):
         from .polling_controls import install_switches
         install_switches(self.pages, self.store)
         # 相关功能折叠到同一根节点下；根节点本身也是一个页面。
-        daily_children = tuple((key, title) for key, title in (("energy", "日常扫荡"), ("pet_hatch", "鬼仆"), ("mines", "阴墟墓葬"), ("routine_market", "黄泉集市"), ("routine_fixed", "固定玩法"), ("routine_legion", "阴司日常"), ("boss_daily", "首领对战"), ("arena", "定时斗法"), ("daily_auctions", "定时拍卖准备")) if visible_tasks(key))
+        daily_children = tuple((key, title) for key, title in (("energy", "日常扫荡"), ("pet_hatch", "鬼仆"), ("mines", "阴墟墓葬"), ("routine_market", "黄泉集市"), ("routine_fixed", "固定玩法"), ("routine_legion", "阴司日常"), ("boss_daily", "首领对战"), ("pve_daily", "堵门玩法"), ("arena", "定时斗法"), ("daily_auctions", "定时拍卖准备")) if visible_tasks(key))
         tree_layout = (
             ("global", "全局设置", ()),
             ("daily", "日常自动化", daily_children),
@@ -453,6 +457,9 @@ class PluginWindow(QMainWindow):
             if action.toolTip() != tooltip:
                 action.setToolTip(tooltip)
                 button.setToolTip(tooltip)
+        drill = getattr(self.pages.get("battle_assist"), "gate_drill_button", None)
+        if drill is not None and drill.isEnabled() != available:
+            drill.setEnabled(available)
 
     def test_actions_for(self, page_key):
         self._update_test_actions()
@@ -479,6 +486,7 @@ class PluginWindow(QMainWindow):
             name = self.store.snapshot()["daily"]["tasks"][task_id]["name"]
             from package.daily_tasks.challenge_training import LOCAL_CHALLENGES
             detail = (f'用本地快照演练{selected.split("、")[0]}，不消耗挑战次数，不上报成绩，不领取奖励。' if task_id == 'boss_daily' else
+                      '只读取鬼门关、诡道深渊、钟馗伏魔的当前状态并说明本轮会做什么，不进场、不领奖。' if task_id == 'pve_daily' else
                       '仅用本地样例运行挑战流程，不实际对战，不消耗次数或资源，不领取奖励。' if task_id in LOCAL_CHALLENGES else
                       '将打开对应拍卖页签，保留已勾选的商品。' if task_id in AUCTION_TASKS else
                       '会跳过自动触发阈值或时间窗，可能消耗现有体力／次数或发送正常招募。\n仍保留游戏限制和安全检查，不购买额外资源。')
@@ -494,6 +502,45 @@ class PluginWindow(QMainWindow):
             self.action_label.setText(f"已请求测试：{self.store.snapshot()['daily']['tasks'][task_id]['name']}，等待运行服务回执")
             self._update_test_actions()
             self.test_requested.emit(task_id, {"force_trigger": True})
+
+    def request_gate_drill(self, kind: str | None = None, *, confirmed: bool | None = None):
+        panel = self.pages["battle_assist"]
+        self._update_test_actions()
+        if not panel.gate_drill_button.isEnabled():
+            panel.gate_drill_status.setText("无法演练：游戏或插件未就绪，或已有操作正在进行")
+            return
+        kind = kind or panel.gate_drill_kind.currentData()
+        name = panel.gate_drill_kind.itemText(panel.gate_drill_kind.findData(kind)) or kind
+        assist = self.store.snapshot()["battle_assist"]
+        if not (assist.get("enabled") and assist.get("gate_auto")):
+            panel.gate_drill_status.setText("请先勾选「启用PVE辅助」和「自动堵门」")
+            return
+        if confirmed is None:
+            choice = QMessageBox.question(self, "确认本地演练",
+                                          f"用本地阵容演练{name}自动堵门？\n不进正式入口，不消耗次数，不上报成绩，不领取奖励。\n"
+                                          "优先用打过的本模式阵容，没有时借用首领演练阵容；都没有只提示，不会改打实战。",
+                                          QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                                          QMessageBox.StandardButton.No)
+            confirmed = choice == QMessageBox.StandardButton.Yes
+        if not confirmed:
+            return
+        self._update_test_actions()
+        if not panel.gate_drill_button.isEnabled():
+            panel.gate_drill_status.setText("演练已取消：确认期间游戏连接或运行状态发生变化")
+            return
+        self._busy_task = "gate_drill"
+        panel.gate_drill_status.setText(f"已请求{name}本地演练，等待运行服务回执")
+        self._update_test_actions()
+        self.gate_drill_requested.emit(kind)
+
+    def finish_gate_drill(self, message: str):
+        if self._busy_task == "gate_drill":
+            self._busy_task = None
+        self.pages["battle_assist"].gate_drill_status.setText(message)
+        self.action_label.setText(message)
+        self._update_test_actions()
+        if self._closing:
+            self.close()
 
     def finish_test(self, task_id: str, message: str):
         if self._busy_task != task_id:

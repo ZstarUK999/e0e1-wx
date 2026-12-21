@@ -12,7 +12,7 @@ const gate = {type:6,mode:'gate'};
 const card = {uid:1,id:21000,quality:1,element:1,mergeable:true,ready:true,triggersSurge:true,point};
 const cards = [card,{...card,uid:2},{...card,id:31000,uid:3,element:2}];
 for (const type of [1,2,10,11,14,17,24,26,29]) {
-  for (const mode of ['gate','boss']) assert.equal(step({mode,type}).reason,'范围外');
+  for (const mode of ['gate','boss']) if (!(mode==='gate' && type===10)) assert.equal(step({mode,type}).reason,'范围外');
 }
 const dragon = {type:9,source:'world-boss-cross-server',activity:6005,monster:4005};
 assert.equal(step(dragon).id,ten.id);
@@ -212,3 +212,73 @@ assert.equal(step({books:cycleBooks,energy:[100,0,30,0]}).id,110100);
 assert.equal(step({books:cycleBooks,energy:[40,0,80,0]}).id,110200);
 assert.equal(step({books:cycleBooks,energy:[39,0,39,0]}).action,'wait');
 assert.equal(step({books:[cooling,pool,palm],energy:[0,0,49,0]}).action,'wait');
+
+// ── 堵门（鬼门关 6、诡道深渊 27）：共用留牌评分，模式只给各系需求 ──
+{
+  const g = patch => plan({type:6,mode:'gate',localPve:true,running:true,targetable:true,capacity:10,occupied:4,drawIn:5,
+    actionSeconds:0.13,drawMargin:0.3,energy:[40,40,40,40],books:[],cards:[],...patch});
+  const book = (id,element,cost,extra={}) => ({id,element,cost,point,used:0,ready:true,cd:0,...extra});
+  const fireB=book(110100,1,[20,0,0,0]), earthB=book(110200,3,[0,0,20,0]), waterB=book(110300,2,[0,25,0,0]);
+  const windB=book(111200,4,[0,0,0,25]), newB=book(119900,4,[0,0,0,10]);
+  // 8/10 手牌，下一张能成三，暂无爆手风险：不拆对子、不清手，天书照放。
+  const pairs=[mk(1,1,1),mk(2,1,1),mk(3,2,1),mk(4,2,1),mk(5,3,2),mk(6,3,2),mk(7,4,1),mk(8,4,1)];
+  assert.equal(g({occupied:8,cards:pairs,preview:21100,books:[fireB]}).id,110100,'8/10 有书就放');
+  assert.equal(g({occupied:8,cards:pairs,preview:21100,books:[]}).action,'wait','8/10 不主动清手');
+  assert.equal(g({occupied:10,cards:pairs,drawIn:5,books:[]}).action,'wait','满手但下一抽还远，不提前拆');
+  // 10/10 有对子和散牌，下一抽临近：只打一张散牌，保住预览可合成的组。
+  const full=[...pairs,mk(9,2,2),mk(10,4,3)];
+  const r10=g({occupied:10,cards:full,drawIn:0.2,preview:21100});
+  assert.equal(r10.reason,'抽牌前腾位');
+  assert.ok([9,10].includes(r10.uid),'只打散牌');
+  assert.ok(![1,2].includes(g({occupied:10,cards:pairs.concat(mk(11,2,1)),drawIn:0.2,preview:21100}).uid),'全是对子时保护下一张能合成的组');
+  // 宽裕系的散牌先出：火已足够、水是缺口时，留水打火。
+  const tiltCase={occupied:10,drawIn:0.2,books:[{...waterB,ready:false}],energy:[90,5,40,40],cards:[mk(1,1,2),mk(2,2,2)]};
+  assert.equal(g(tiltCase).uid,1,'缺水时先打火');
+  // 三张可合成：等原生合成，不动三张里任何一张；停滞后恢复腾位且不重复用三张的 UID 以外的牌。
+  const tri=[mk(1,1,1),{...mk(2,1,1)},{...mk(3,1,1)},mk(4,2,1)].map((c,i)=>({...c,id:i<3?21100:31100}));
+  assert.equal(g({occupied:10,cards:tri,drawIn:0.1}).action,'wait','合成动画期间不拆牌');
+  assert.equal(g({occupied:10,cards:tri,drawIn:0.1,mergeStalled:true}).uid,4,'合成停滞才腾位，打三张以外的牌');
+  assert.equal(g({occupied:10,cards:tri,drawIn:0.1,books:[fireB]}).id,110100,'等合成不是全场停机：书照放');
+  // 更鬼连携、双抽：只提前留所需格数；倍速只改检查间隔。
+  const geng={id:407,ready:true,used:0,links:[],drawReduction:4,fastInterval:3};
+  const loose=[mk(1,1,1),mk(2,2,1),mk(3,3,1)];
+  assert.equal(g({occupied:9,cards:loose,drawIn:6,lead:geng}).action,'pet','还空一格，更鬼直接放');
+  assert.equal(g({occupied:10,cards:loose,drawIn:6,lead:geng}).reason,'加速抽牌前腾位','满手先腾一格再加速');
+  assert.equal(g({occupied:9,cards:loose,drawIn:6,pendingDrawBoost:{drawReduction:4,fastInterval:0.1,delay:0}}).action,'wait','双抽间隔够再动手不多留');
+  assert.equal(g({occupied:9,cards:loose,drawIn:0.1,pendingDrawBoost:{drawReduction:4,fastInterval:0.1,delay:0}}).reason,'抽牌前腾位','连抽来不及再腾位时空两格');
+  assert.equal(g({occupied:9,cards:loose,drawIn:0.1,actionSeconds:0.39,drawMargin:0.8,pendingDrawBoost:{drawReduction:4,fastInterval:1.2,delay:0}}).reason,'抽牌前腾位','3 倍速检查间隔变长，按实测间隔留格');
+  assert.equal(g({occupied:9,cards:loose,drawIn:0.1,pendingDrawBoost:{drawReduction:4,fastInterval:1.2,delay:0}}).action,'wait','1 倍速来得及再腾');
+  assert.equal(g({occupied:10,cards:loose,drawIn:NaN}).reason,'抽牌前腾位','计时未知保守留一格');
+  // 玄冥寒羽未结束不重放；牵魂缚影、其他阵眼就绪就放；场上没怪不放。
+  assert.equal(g({lead:{id:412,ready:true,coldFeatherLeft:5,links:[]}}).action,'wait');
+  assert.equal(g({lead:{id:412,ready:true,coldFeatherLeft:0,links:[]}}).action,'pet');
+  assert.equal(g({lead:{id:410,ready:true,links:[]}}).id,410);
+  assert.equal(g({lead:{id:410,ready:true,links:[]},monsters:0}).action,'wait','场上没怪不放鬼仆');
+  // 无十绝、单系、未知新书、部分书被禁放：所有合法可付的书都会轮到，未知书排在表内书之后。
+  assert.equal(g({books:[newB,windB]}).id,111200,'表内书先放');
+  assert.equal(g({books:[newB,{...windB,used:1}]}).id,119900,'没放过的新书也轮到');
+  assert.equal(g({books:[{...windB,point:null},newB]}).id,119900,'禁放的书跳过，不阻塞');
+  assert.equal(g({books:[{...windB,ready:false,cd:12},newB]}).id,119900,'冷却中的书不阻塞');
+  assert.equal(g({books:[book(110100,1,[30,0,0,0]),book(110500,1,[30,0,0,0],{used:1})],energy:[40,0,0,0]}).id,110100,'单系阵容按次数轮放');
+  // 火土溢出：两本资源书可以复放；花费不动即将轮到、次数更少的书的符能。
+  assert.equal(g({books:[{...fireB,used:3},{...waterB,used:1}],energy:[80,40,0,0]}).id,110300,'次数少的先放');
+  assert.equal(g({books:[{...fireB,used:3},{...waterB,used:1,ready:false,cd:9}],energy:[80,40,0,0]}).reason,'资源书复放','火多可复放铜钱鬼剑');
+  assert.equal(g({books:[{...earthB,used:2},{...waterB,used:0,ready:false}],energy:[0,10,80,0]}).reason,'资源书复放','土多复放断佛手，不碰缺口的水');
+  const tenB=book(111100,1,[30,10,10,10],{ready:false});
+  assert.equal(g({books:[{...fireB,used:2},tenB],energy:[40,5,20,20]}).action,'wait','复放会吃掉即将轮到的十绝的火');
+  assert.equal(g({books:[{...fireB,used:2},tenB],energy:[60,5,20,20]}).id,110100,'火足够两本时复放');
+  assert.equal(g({books:[{...fireB,used:2},{...tenB,waiting:20}],energy:[40,5,20,20]}).id,110100,'等太久的书不再挡路');
+  assert.equal(g({books:[{...fireB,used:2},{...tenB,ready:false,cd:2,cost:[30,0,0,0]}],energy:[40,0,0,0]}).action,'wait','冷却 3 秒内的书也预留');
+  // 落点不合法（不缺能）的书不预留符能。
+  assert.equal(g({books:[{...fireB,used:2},{...tenB,cost:[10,0,0,0]}],energy:[40,20,20,20]}).id,110100);
+  // 没书时：返能橙符、借势；普通牌继续蓄。
+  const orange={...mk(1,1,4),mergeable:false,orangeReturn:true};
+  assert.equal(g({cards:[orange,mk(2,2,1)]}).uid,1,'返能橙符');
+  assert.equal(g({cards:[{...orange,orangeReturn:false,extraDraws:3},mk(2,2,1)],occupied:9}).reason,'借势前腾位');
+  // 鬼门关待斩杀：swipe 优先；深渊同样只走一般输出。
+  assert.equal(g({cutLine:[1,2]}).action,'swipe');
+  assert.equal(g({type:27,books:[fireB]}).id,110100);
+  assert.equal(g({type:10,books:[fireB]}).id,110100,'钟馗普通版接管');
+  assert.equal(g({type:11,books:[fireB]}).reason,'范围外','钟馗无尽版不接');
+  console.log('通过：堵门留牌、合成让位、连抽留格、鬼仆、轮放、资源书复放与预留');
+}

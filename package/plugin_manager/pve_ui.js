@@ -33,10 +33,12 @@ function createPveUi(){
   function send(j,comp,action,cards,books,modules,point){
     const normal=action.action==='card', w=j.world;
     const c=normal?cards.find(x=>x.uid===action.uid):books.find(x=>x.id===action.id);
-    if(!c?.ready || !c.skill || w.options.isReplay || ![4,6,9,12,27].includes(j.type) ||
+    if(!c?.ready || !c.skill || w.options.isReplay || ![4,6,9,10,12,27].includes(j.type) ||
        modules.helper.isFrameSyncType?.(j.type) || modules.helper.isServerResultPvpType?.(j.type))return false;
     const logic=comp.cardLogic, sig=w.battleSignal, uid=normal?c.uid:0;
-    const end=modules.helper.battleSkillViewIndicatorFixBattlePos(new modules.vector.Vector2(point.x,point.y),c.skill);
+    // 每张牌按读取时选定的落点施放（堵门换过候选点的书用自己的点）。
+    const at=c.point||point;
+    const end=modules.helper.battleSkillViewIndicatorFixBattlePos(new modules.vector.Vector2(at.x,at.y),c.skill);
     if(!Number.isFinite(end?.x)||!Number.isFinite(end?.y))return false;
     if(normal){
       if(!logic.cardList.some(x=>x.uid===uid && x.cardId===c.id))return false;

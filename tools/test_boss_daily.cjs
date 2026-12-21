@@ -1,7 +1,7 @@
 // 假 Cocos UI 测试。只模拟按钮、页面与本地战场，不连接游戏。
 const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict');
 let tick;
-const src=['plugin_manager/boss_timing','plugin_manager/pve_strategy','plugin_manager/pve_ui','daily_tasks/boss_training','daily_tasks/boss_runtime']
+const src=['plugin_manager/pve_hand','plugin_manager/boss_timing','plugin_manager/pve_strategy','plugin_manager/pve_ui','daily_tasks/boss_training','daily_tasks/boss_runtime']
  .map(x=>fs.readFileSync('package/'+x+'.js','utf8')).join('\n');
 const make=vm.runInNewContext(src+';createBossDailyRuntime',{setInterval:fn=>(tick=fn,1),clearInterval:()=>{}});
 async function run(kind,type,source,stage,monster){

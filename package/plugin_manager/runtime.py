@@ -151,6 +151,9 @@ class PluginRuntime(QObject):
             offset_signal.connect(self.window.set_offset_detecting)
         window.configuration_changed.connect(self._on_config)
         window.test_requested.connect(self._on_test)
+        drill_signal = getattr(window, "gate_drill_requested", None)
+        if drill_signal is not None:
+            drill_signal.connect(self._on_gate_drill)
         # 老测试替身没有这两个信号；真实窗口一定有，缺了就跳过接线。
         for name, handler in (("stock_requested", self._on_stock_requested),
                               ("exclude_requested", self._on_exclude_requested),
@@ -648,6 +651,12 @@ class PluginRuntime(QObject):
         except Exception as exc:
             LOG.exception('读取驿站今日在售失败')
             panel.message.setText(f'读取失败：{exc}')
+
+    def _on_gate_drill(self, kind):
+        if self.state.closing or not self.state.installed or self.state.blocked or self.automation.busy:
+            self.window.finish_gate_drill('无法演练：当前会话不允许操作或已有操作正在进行')
+            return
+        self.automation.begin_gate_drill(kind)
 
     def _on_test(self, task_id, options):
         if self.state.closing or self.automation.handle(task_id) is None or not self.state.installed or self.state.blocked or self.automation.busy:

@@ -230,33 +230,7 @@ function createBossDailyRuntime(g,h,{mod,bound,active,base}) {
     return {ready:true,attempt:state.used+1,limit:state.limit};
   }
   const ui=createPveUi();
-  function forecast(j,logic,data){
-    const r=logic.cardDrawRuntime, w=j.world, next=r?.forceCardId;
-    if(!next?.length)return [];
-    try{
-      const rng=w._cardRandom || w.cardRandom;
-      if(!Number.isFinite(rng?._seed) || typeof rng.randomIndexByWeight!=='function')return [next[0]];
-      const hand=logic.cardList.map(c=>c.cardId);
-      const key=[rng.times,...next,'/',...hand].join(',');
-      if(key===j.forecastKey)return j.forecast;
-      const draw=data.HandDrawCfg.getById(1), stage=data.DrawRateCfg.getById(j.stage);
-      const deck=Array.from(modules.helper.getCanUseCommonCard(w,j.hero).keys(),id=>{
-        const row=data.SkillBookCfg.getById(id);
-        return {id,quality:row.quality,element:row.elementalType};
-      });
-      const random=new rng.constructor(rng._seed);
-      if(random===rng || random._seed!==rng._seed)return [next[0]];
-      j.forecast=forecastBossCards({queue:next,hand,deck,random,crit:logic.mergeCardCirt,capacity:logic.cardMaxCount,
-        rates:stage && r.roleLevel>=stage.level?stage.Rates:draw.Rates,qualities:draw.quality,
-        bonus:r.cardSameRateAdd,pity:r.guarantTime??draw.guarantTime[0],reset:draw.guarantTime[0],
-        orange:r.orangeCardMax,history:deck.map(c=>[c.id,r.drawCardLog.get(c.id)||0])});
-      j.forecastKey=key;
-      return j.forecast;
-    }catch(e){
-      if(!j.forecastError){j.forecastError=String(e);j.trace.push({kind:'forecast_error',error:j.forecastError});}
-      return [next[0]];
-    }
-  }
+  const hand=createPveHand();
   function bind(j,page){
     const w=page.battleWorld, st=w.options.stageConfig, type=w.options.battleData.type;
     const monster=Array.isArray(st.monster)?st.monster[0]:st.monster;
@@ -290,24 +264,7 @@ function createBossDailyRuntime(g,h,{mod,bound,active,base}) {
       if(j.pending && (j.pending.uid!=null?j.pending.uid===uid:j.pending.id===id))j.pending=null;
     };
     w.battleSignal.battleUseSkill.on(j.onUse,j);
-    const sig=w.battleSignal.cardAddSync;
-    j.accuracy=Array.from({length:BOSS_FORECAST_DEPTH},()=>({hits:0,n:0}));
-    j.predictions=[];
-    const added=(hi,c,source)=>{
-      if(hi!==j.hero || !c)return;
-      const entry={kind:'draw',t:w.battleTime.battleTime,id:c.cardId,uid:c.uid,source};
-      if(source===(h.configuration().defs?.ECardAddType?.time??2)){
-        entry.expected=j.predictions.map((p,i)=>p[i]??null);
-        entry.expected.forEach((id,i)=>{
-          if(id==null)return;
-          j.accuracy[i].n++;
-          if(id===c.cardId)j.accuracy[i].hits++;
-        });
-        j.predictions=[[],...j.predictions.slice(0,BOSS_FORECAST_DEPTH-1)];
-      }
-      j.trace.push(entry);
-    };
-    sig?.on?.(added,j);
+    const offDraw=hand.track(j,w,h.configuration().defs?.ECardAddType?.time??2);
     const system=modules.card && w.systemManager.getSystem(modules.card);
     const original=system?.onTick;
     // 只在第二潭目标帧唤醒决策，其余时间保留普通轮询，避免每帧遍历手牌。
@@ -321,14 +278,13 @@ function createBossDailyRuntime(g,h,{mod,bound,active,base}) {
     j.fixedTick=typeof original==='function';
     if(j.fixedTick)system.onTick=wrapper;
     j.unhook=()=>{
-      sig?.off?.(added,j);
+      offDraw();
       if(system?.onTick===wrapper)system.onTick=original;
     };
     j.trace.push({kind:'bind',fixedTick:j.fixedTick,stage:j.stage,seed:w.options.battleData.randomSeed,
       version:w.options.battleData.version});
   }
-  const findBuff=(entity,first,last)=>entity?.compBuffAssistant?.buffs?.find(x=>
-    !x.isFinish && x.cfg.id>=first && x.cfg.id<=last);
+  const findBuff=hand.findBuff;
   // 每本天书在场的召唤数量。找不到召唤分组时返回 null，策略不做数量限制。
   function summonCounts(j,w,data){
     if(j.summonGroup===undefined){
@@ -373,35 +329,21 @@ function createBossDailyRuntime(g,h,{mod,bound,active,base}) {
     const point={x:Math.min(1000,Math.max(30,pos.x)),y:Math.min(380,Math.max(100,pos.y))};
     const battlePoint=skill=>helper.battleSkillViewIndicatorFixBattlePos(new cc.Vec2(point.x,point.y),skill);
     const combo=w.systemManager.getSystem(modules.combo)?.cardCombData?.find(x=>x.heroIndex===j.hero);
-    const pet=w.getPetByHeroIndex?.(j.hero), petCfg=pet?.compPet;
+    const pet=w.getPetByHeroIndex?.(j.hero);
     const attached=id=>[pet,hero].some(e=>e?.compSkillAssistant?.allSkills?.has(id) ||
       Array.from(e?.compPassiveAssistant?.passiveEffects?.values?.()||[]).some(effect=>
         effect.skillContext?.shareData?.skillCfg?.id===id || effect.cfg?.id===id));
     const {books,cards}=ui.read(j,comp,modules,data,point,battlePoint,enemy,attached);
     const ten=books.find(x=>x.id===111100);
     if(!ten)fail('当前出战方案缺少十绝阵，请手动接管');
-    const recipe=pet?.compSkillAssistant?.typeSkills?.get(data.SkillType?.ENERGY)?.[0];
-    const petId=petCfg?.config?.id;
-    const energy=pet?.getComponent(modules.energy);
-    // 出生动画中按钮已亮，但魂丝还没有可锁定目标。先铺十绝，再让鬼仆命中首轮光束。
-    const petReady=now>=(j.kind==='spider'?4:2) && !j.petPending && !j.petDisabled && !energy?.active && !energy?.auto && energy?.checkCanUseEnergy() &&
-      recipe && !recipe.executing && !(recipe.cd>0 && recipe.cdTimer<recipe.cd) &&
-      !comp.petSkillButton?.isInComboFlow?.();
+    const {lead,energy,id:petId}=hand.pet(j,{w,comp,logic,data,energyType:modules.energy,hero,now,
+      minTime:j.kind==='spider'?4:2});
     const hasRange=id=>Array.from({length:10},(_,n)=>id+n).some(attached);
     const surge=findBuff(hero,3405200,3405209);
     const weave=findBuff(enemy,3409220,3409229);
     const layers=findBuff(enemy,3409230,3409239);
-    const cold=findBuff(hero,342000,342000);
-    const reduction=id=>2+Math.floor((id-340600)/2)*0.5;
-    const links=(petCfg?.linkedEnergySkills||[]).map((id,i)=>({
-      id:id>=340600&&id<=340609?407:0,order:i+1,drawReduction:reduction(id),
-      fastInterval:Math.max(1,logic.cardCountDownFixed-reduction(id))}));
-    const reduce=petId===407 && comp.petSkillId>=340600 && comp.petSkillId<=340609?reduction(comp.petSkillId):0;
-    const lead={id:petId,ready:petReady && !(comp.inAuto && comp.autoUseTypes?.includes(5)),links,
-      used:j.petUses,coldFeatherLeft:cold?cold.cfg.duration-cold.time:0,drawReduction:reduce,
-      fastInterval:Math.max(1,logic.cardCountDownFixed-reduce)};
     const step=0.1*(w.battleTime.timeScale||1);
-    const near=Math.max(step,j.period||step);
+    const near=hand.near(j,w.battleTime.timeScale);
     const beams=j.casts.map(({t,skill})=>({start:t+(skill>=111120?1.8:0),length:skill<=111101?5:10,period:20}));
     j.tenCooldown=Math.max(j.tenCooldown||0,ten.cd);
     const phases=beams.map(b=>now-b.start);
@@ -432,19 +374,7 @@ function createBossDailyRuntime(g,h,{mod,bound,active,base}) {
     const poisonLeft=poison?Math.max(0,poison.cfg.duration-poison.time):0;
     if(poison)j.poisonSeen=now;
     const poisonGap=j.poisonSeen==null?Infinity:now-j.poisonSeen;
-    // 原生三合一只在新牌入场动画结束后触发；三张已齐却没合成时调用原生合成，超过 2 秒仍未合成就不再等。
-    const same=new Map();
-    for(const item of comp.cardList||[]){
-      const c=item?.cardData;
-      if(c?.cardState===modules.types.CardItemState.Common)same.set(c.cardId,(same.get(c.cardId)||0)+1);
-    }
-    const triple=[...same].some(([id,n])=>n>=3 && helper.getMergeTargetId(id,w,j.hero));
-    if(!triple)j.tripleSince=null;
-    else{
-      if(j.tripleSince==null)j.tripleSince=now;
-      if(j.mergeKick==null || now-j.mergeKick>=1){j.mergeKick=now;comp.tryMergeCard?.();}
-    }
-    const mergeStalled=triple && now-j.tripleSince>2;
+    const mergeStalled=hand.merge(j,comp,now,modules.types,helper);
     const comboAvailable=combo?.combLevels?.get(110700)>0 &&
       [1,2,3,4].every(e=>books.filter(x=>x.element===e).length>=2);
     const comboGoals=[];
@@ -455,20 +385,14 @@ function createBossDailyRuntime(g,h,{mod,bound,active,base}) {
           comboGoals.push({elements,need});
       }
     }
-    const prediction=forecast(j,logic,data);
-    if(j.boost && now>j.boost.at+step)j.boost=null;
-    j.predictions[0]=prediction;
+    const prediction=hand.forecast(j,logic,data,helper);
+    const pendingBoost=hand.boost(j,now,step);
     // 逐档核对，远期失准不影响已验证的近几张。
-    let depth=1;
-    while(depth<prediction.length){
-      const a=j.accuracy[depth];
-      if((!j.manual && a.n<12) || (a.n>=12 && a.hits/a.n<0.85))break;
-      depth++;
-    }
+    const depth=hand.depth(j,prediction,j.manual);
     const extended=depth>1;
     const snap={comboGoals,mode:'boss',localPve:true,running:true,targetable:true,source:j.source,type:j.type,
       lookahead:extended?prediction.slice(0,depth):undefined,
-      pendingDrawBoost:j.boost && {...j.boost,delay:Math.max(0,j.boost.at-now)},
+      pendingDrawBoost:pendingBoost,
       secondIn:j.poolCasts?.length===1?j.secondAt-now:undefined,drawMargin:near*2+1/32,
       stage:j.stage,monster:j.monster,activity:w.options.stageConfig.activityId,monsterUid:enemy.uuid,
       energy:[1,2,3,4].map(e=>logic.cardScore.get(e)||0),books,cards:cards.filter(x=>!x.artifact),
@@ -501,10 +425,7 @@ function createBossDailyRuntime(g,h,{mod,bound,active,base}) {
     if(action.action==='wait')return;
     if(action.action==='pet'){
       // 能量足够多次施放时，用实际扣能次数确认。
-      const link=lead.links.find(x=>x.id===407);
-      if(link)j.boost={...link,at:now+link.order};
-      j.petPending={at:Date.now(),count:energy.petEnergySkillCastCount,energy:energy.energy};
-      w.battleSignal.touchPetSkill.dispatch(j.hero);
+      hand.castPet(j,w,lead,energy,now);
       return;
     }
     ui.send(j,comp,action,cards,books,modules,point);
@@ -539,30 +460,13 @@ function createBossDailyRuntime(g,h,{mod,bound,active,base}) {
       w.battleTime.timeScale=j.speed;w.battleTime.baseTimeScale=j.speed;
     }
     const now=j.lastTime=w.battleTime.battleTime;
-    if(!phaseTick){
-      const dt=now-j.lastPoll;
-      if(dt>0 && dt<1.5)j.period=Math.max(dt,(j.period||dt)*0.9);
-      j.lastPoll=now;
-    }
+    if(!phaseTick)hand.measure(j,now);
     if(j.poolCasts?.length===1 && now-j.secondAt>(j.fixedTick?1/32:0.1*(w.battleTime.timeScale||1))+1e-7){
       j.trace.push({kind:'missed_pool',t:now,target:j.secondAt,reason:'未进入可操作帧'});
       j.secondAt=secondPoolDue(j.poolCasts[0],now);
     }
-    if(j.petPending){
-      const p=j.petPending;
-      const energy=w.getPetByHeroIndex(j.hero)?.getComponent(modules.energy);
-      if(energy && (energy.petEnergySkillCastCount>p.count || energy.energy<p.energy ||
-          comp.petSkillButton?.isInComboFlow?.())){
-        j.petUses++;
-        j.events.push([now,comp.petSkillId]);
-        j.petPending=null;
-      }else if(Date.now()-p.at>5000){
-        // 鬼仆与卡牌相互独立。不对同一笔未知结果重试，不阻塞后续出牌。
-        j.petDisabled=true;
-        j.petWarning='鬼仆技能 '+comp.petSkillId+' 未确认，已停用本局鬼仆自动释放';
-        j.petPending=null;
-      }
-    }
+    // 鬼仆与卡牌相互独立。不对同一笔未知结果重试，不阻塞后续出牌。
+    hand.petReceipt(j,comp,w,modules.energy,now);
     if(j.pending){
       const p=j.pending;
       if(Date.now()-p.at>5000){

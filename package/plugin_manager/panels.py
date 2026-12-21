@@ -52,7 +52,7 @@ class DailyPanel(QWidget):
         self.automation_state.setWordWrap(True)
         layout.addWidget(self.automation_state)
         self.automation_running = False
-        labels = {"energy": "体力扫荡", "offline_reward": "每小时挂机收益", "free_summon": "8小时免费召唤", "pet_hatch": "阴契自动解封", "pet_fodder": "狗粮自动合成", "sanshi_tombs": "三尸墓藏收取／重开", "artifact_tombs": "法器墓藏收取／重开", "sanshi_raid": "三尸盗掠", "artifact_raid": "法器盗掠", "sanshi_fill": "三尸填土", "artifact_fill": "法器填土", "arena": "定时斗法", "routine_market": "黄泉集市", "routine_fixed": "固定玩法", "routine_legion": "阴司日常", "boss_daily": "首领对战"}
+        labels = {"energy": "体力扫荡", "offline_reward": "每小时挂机收益", "free_summon": "8小时免费召唤", "pet_hatch": "阴契自动解封", "pet_fodder": "狗粮自动合成", "sanshi_tombs": "三尸墓藏收取／重开", "artifact_tombs": "法器墓藏收取／重开", "sanshi_raid": "三尸盗掠", "artifact_raid": "法器盗掠", "sanshi_fill": "三尸填土", "artifact_fill": "法器填土", "arena": "定时斗法", "routine_market": "黄泉集市", "routine_fixed": "固定玩法", "routine_legion": "阴司日常", "boss_daily": "首领对战", "pve_daily": "堵门玩法"}
         for task_id, task in store.snapshot()['daily']['tasks'].items():
             if task_id in AUCTION_TASKS:
                 labels[task_id] = task['name']
@@ -239,6 +239,26 @@ class TaskPanel(QGroupBox):
                           "启用黄泉货舫后，阴司日常不再进场即退出。\n"
                           "测试只用本地阵容快照演练首个勾选的首领，不消耗次数、不上报、不影响日常记录；"
                           "同时核对一次当前出战配置，结果写在测试回执里。")
+            note.setWordWrap(True)
+            layout.addWidget(note)
+        elif task_id == "pve_daily":
+            for key, name in (("legion", "鬼门关（开战当天最高难度打一次，20:00 后领奖）"), ("abyss", "诡道深渊（按 1→2→3 星顺序用完挑战券）"),
+                              ("zhongkui", "钟馗伏魔普通版（每期词条拉满打一次，领积分奖励）")):
+                self._bool("params." + key, name, params[key])
+            paid = QSpinBox()
+            paid.setRange(0, 3)
+            paid.setValue(int(params.get("abyss_paid_sweeps", 0)))
+            self._field("params.abyss_paid_sweeps", "诡道深渊金币扫荡次数（每天，0～3）", paid)
+            reserve = QSpinBox()
+            reserve.setRange(0, 999999999)
+            reserve.setSingleStep(1000)
+            reserve.setValue(int(params.get("gold_reserve", 8000)))
+            self._field("params.gold_reserve", "黄金保留线（低于不花黄金）", reserve)
+            note = QLabel("战斗里的出牌交给「PVE辅助 → 自动堵门」，没开就不进场。"
+                          "诡道深渊挑战打完后扫荡：先用完每天 3 次免费扫荡，再按上面的次数做金币扫荡"
+                          "（第 1/2/3 次分别 200/400/600 黄金），扣完低于保留线就不扫。"
+                          "鬼门关当天已打过（包括手动）不再打；诡道深渊输了当天就停，能打的关都通关后剩券留着；"
+                          "钟馗本期已有成绩就不再打。\n测试只读取三个玩法的当前状态，说明这一轮会做什么，不进场、不领奖。")
             note.setWordWrap(True)
             layout.addWidget(note)
         elif task_id == "offline_reward":
