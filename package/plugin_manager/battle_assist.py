@@ -20,7 +20,7 @@ DEFAULT_TIMING = {'110100': (8, 6), '110200': (16, 4), '110300': (20, 4), '11040
 
 
 def default_battle_assist():
-    return {"enabled": False, "shijue": False, "auto_speed": False, "gate_auto": False, "ghost_gate_finish": False,
+    return {"enabled": False, "shijue": False, "shijue_wanshi_sync": False, "auto_speed": False, "gate_auto": False, "ghost_gate_finish": False,
             "shijue_settings": {"count": 0, "interval": 0.0},
             "zhongkui": {"enabled": False, "show_monsters": True, "monster_count": 5, "unlock_speed": True, "lantern_auto_pet": False, "lantern_pet_lead": 0.5},
             "books": {str(key): {"enabled": False, "count": count, "interval": 0.0}
@@ -32,9 +32,9 @@ def validate_battle_assist(raw):
     if raw is None:
         return default
     if not isinstance(raw, dict) or set(raw) - set(default):
-        raise ValueError("battle_assist 只接受 enabled/shijue/shijue_settings/auto_speed/gate_auto/ghost_gate_finish/books/zhongkui")
+        raise ValueError("battle_assist 只接受 enabled/shijue/shijue_wanshi_sync/shijue_settings/auto_speed/gate_auto/ghost_gate_finish/books/zhongkui")
     result = copy.deepcopy(default)
-    for key in ("enabled", "shijue", "auto_speed", "gate_auto", "ghost_gate_finish"):
+    for key in ("enabled", "shijue", "shijue_wanshi_sync", "auto_speed", "gate_auto", "ghost_gate_finish"):
         value = raw.get(key, result[key])
         if type(value) is not bool:
             raise ValueError(f"battle_assist.{key} 必须是布尔开关")
@@ -183,6 +183,12 @@ def create_battle_assist_panel(store, *, root=False):
     shijue = QCheckBox("显示十绝阵悬浮开关（每场默认关闭）")
     shijue.setObjectName("battle_assist.shijue")
     layout.addWidget(shijue)
+    wanshi_sync = QCheckBox("十绝阵万尸水卡秒（每次都比万尸水晚0.1秒放）")
+    wanshi_sync.setObjectName("battle_assist.shijue_wanshi_sync")
+    wanshi_sync.setToolTip("适合只放一个万尸水（万尸瀑）：以本场第一个万尸水为准，它每轮出手后0.1战斗秒放十绝。\n"
+                           "还没放万尸水时十绝先等；没带万尸水时按原设置释放。释放间隔改作两次十绝的最短间隔。\n"
+                           "只影响悬浮开关打开后的自动释放，手动拖放不受影响。")
+    layout.addWidget(wanshi_sync)
     shijue_count = QSpinBox()
     shijue_count.setObjectName('battle_assist.shijue.count')
     shijue_count.setRange(0, 10000)
@@ -234,7 +240,7 @@ def create_battle_assist_panel(store, *, root=False):
 
     def sync(state):
         data = state["battle_assist"]
-        pairs = [(enabled, data["enabled"]), (shijue, data["shijue"]),
+        pairs = [(enabled, data["enabled"]), (shijue, data["shijue"]), (wanshi_sync, data["shijue_wanshi_sync"]),
                  (shijue_count, data['shijue_settings']['count']), (shijue_interval, data['shijue_settings']['interval'])]
         if auto_speed is not None:
             pairs.append((auto_speed, data["auto_speed"]))
@@ -251,7 +257,7 @@ def create_battle_assist_panel(store, *, root=False):
         refresh_previews()
 
     def save():
-        data = {"enabled": enabled.isChecked(), "shijue": shijue.isChecked(),
+        data = {"enabled": enabled.isChecked(), "shijue": shijue.isChecked(), "shijue_wanshi_sync": wanshi_sync.isChecked(),
                 "shijue_settings": {'count': shijue_count.value(), 'interval': shijue_interval.value()},
                 "auto_speed": auto_speed.isChecked() if auto_speed is not None else store.snapshot()["battle_assist"]["auto_speed"],
                 "gate_auto": gate_auto.isChecked() if gate_auto is not None else store.snapshot()["battle_assist"]["gate_auto"],
@@ -274,6 +280,7 @@ def create_battle_assist_panel(store, *, root=False):
     if ghost_gate is not None:
         ghost_gate.toggled.connect(save)
     shijue.toggled.connect(save)
+    wanshi_sync.toggled.connect(save)
     shijue_count.valueChanged.connect(save)
     shijue_interval.valueChanged.connect(save)
     for toggle, count, interval in fields.values():

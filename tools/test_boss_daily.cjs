@@ -5,7 +5,7 @@ const src=['plugin_manager/pve_hand','plugin_manager/boss_timing','plugin_manage
  .map(x=>fs.readFileSync('package/'+x+'.js','utf8')).join('\n');
 const make=vm.runInNewContext(src+';createBossDailyRuntime',{setInterval:fn=>(tick=fn,1),clearInterval:()=>{}});
 async function run(kind,type,source,stage,monster){
-  const cfg={MainUI:'home',WorldBossUI:'spider',LegionShippingUI:'ship',WorldBossCrossServerUI:'dragon'};
+  const cfg={MainUI:'home',WorldBossUI:'spider',LegionShippingUI:'ship',WorldBossCrossServerUI:'dragon',FashionDetail:'fashion'};
   const pages={}, entry={view:{button_fight:{},node_red:{active:true},node_typeRunning:{active:true}},
     worldBossId:1,worldBossInfo:{activity:{bossId:stage}}};
   const world={options:{stageConfig:{id:stage,monster:kind==='ship'?monster:[monster],activityId:6005},battleData:{type}},
@@ -38,7 +38,7 @@ async function run(kind,type,source,stage,monster){
   const activityHelper={getRunningWorldBoss:()=>({id:1,activityId:1003,dayTimes:3}),
     getRunningWorldBossCrossServer:()=>({id:1,chance:3,activityId:6005,monster:[4005]}),
     getWorldBossCrossServerActivityInfo:()=>state,getWorldBossActivityInfo:()=>state};
-  const ui={findOpen:k=>pages[k],openAwaitLoad:async k=>{pages[k]=entry}};
+  const ui={findOpen:k=>pages[k],openAwaitLoad:async(k,id)=>{pages[k]=k==='fashion'?{fashionId:id,view:{btn_equip:equip}}:entry}}, equip={};
   const cc={Vec3:class{},Vec2:class{constructor(x,y){this.x=x;this.y=y}},EventTouch:class{},
     Node:{EventType:{TOUCH_START:'start',TOUCH_MOVE:'move',TOUCH_CANCEL:'cancel'}}};
   // 橙符会在读取手牌时检查鬼仆的被动技能，不能延后初始化鬼仆。
@@ -54,6 +54,10 @@ async function run(kind,type,source,stage,monster){
     waitPage:async k=>pages[k],wait:async fn=>assert.ok(fn()),click:async btn=>{
       if(btn===entry.view.button_fight){pages.battle=battle;actions.push('fight');}
       else if(btn===result.view.btn_back){pages.home={};delete pages.result;actions.push('back');}
+      else if(btn===equip){
+        const id=pages.fashion.fashionId;
+        actions.push('wear'+id);g.ROLE.fashion.onUse.set(1,id);delete pages.fashion;
+      }
       else assert.fail('意外点击');
     }};
   const mod=()=>({isUnlock:()=>true,isRed:()=>true,getState:()=>1,worldBossInfo:entry.worldBossInfo,
@@ -82,14 +86,31 @@ async function run(kind,type,source,stage,monster){
     const bag=new Map([[7,{cfgId:410,mergerCount:6}],[8,{cfgId:407,mergerCount:3}],[9,{cfgId:408,mergerCount:0}]]);
     Object.assign(g.ROLE,{pet:{fightId:7,bag,formation:{planOnUsed:1,linkedSkill:new Map([[1,new Map([[2,9],[1,8]])]])}},
       desire:{planOnUsed:0,plan:new Map([[0,{}],[1,{}]])},magic:{onUseMagic:5,onUsePlan:2,plan:new Map([[1,{}],[2,{name:'贪财'}]])},
-      artifactDesire:{planOnUsed:1,plan:new Map([[1,{}]])},fashion:{onUse:new Map([[1,2003]])}});
-    const fashion={1003:{id:1003,name:'紫金翎'},2003:{id:2003,name:'斗战神'}};
+      artifactDesire:{planOnUsed:1,plan:new Map([[1,{}]])},fashion:{onUse:new Map([[1,1002]]),level:new Map()}});
+    const fashion={1002:{id:1002,partType:1,name:'恶鬼夜叉'},1003:{id:1003,partType:1,name:'紫金翎'},2003:{id:2003,partType:2,name:'斗战神'}};
     Object.assign(data,{PetCfg:{getById:id=>({name:{410:'缝影娘',407:'更鬼',408:'山花鬼'}[id]})},
       PetSamsaraCfg:{getById:id=>id>0?{id}:null},FashionCfg:{list:Object.values(fashion),getById:id=>fashion[id]}});
     args.loadout={eye:410,links:[407,null,null],sanshi:0,zijin:true};
     let m=(await call('prepare')).message;
-    assert.match(m,/出战配置与设置不符.*未穿戴紫金翎/);
-    assert.doesNotMatch(m,/阵眼|连携|三尸/);
+    assert.match(m,/未拥有紫金翎/);
+    g.ROLE.fashion.level.set(1003,4);
+    // 不能打时不换装；能打且只差紫金翎才返回要穿的部件，穿上后再准备。
+    entry.view.button_fight=null;
+    const closed=await call('prepare').catch(e=>e);
+    assert.ok(!closed.wear,'进不了场不换装');
+    entry.view.button_fight={};
+    const need=await call('prepare');
+    assert.equal(JSON.stringify(need),'{"wear":{"id":1003,"from":1002}}');
+    assert.deepEqual(actions,[]);
+    const wear=extra=>api.dispatch('routine_boss_wear',{role:'42',day:args.day,...extra});
+    assert.equal((await wear({id:1003})).done,true);
+    assert.equal((await wear({id:1003})).done,true);
+    assert.deepEqual(actions.splice(0),['wear1003'],'已穿着不再点');
+    assert.ok((await call('prepare')).ready);
+    assert.equal((await wear({id:1002,expect:1003})).name,'恶鬼夜叉');
+    assert.equal((await wear({id:1003,expect:1005})).changed,true,'玩家自己换过就不动');
+    assert.deepEqual(actions.splice(0),['wear1002']);
+    await assert.rejects(wear({id:1003,role:'43'}));
     g.ROLE.fashion.onUse.set(1,1003);
     args.loadout={...args.loadout,eye:407,sanshi:1,links:[408]};
     m=(await call('prepare')).message;
@@ -118,7 +139,14 @@ async function run(kind,type,source,stage,monster){
   }
   assert.equal((await call('start')).state,'running');
   await assert.rejects(call('start'));
+  // 进场时关掉游戏自带的自动用牌，只通知本场，不调用会保存设置的 refreshAuto。
+  const autos=[];
+  Object.assign(comp,{inAuto:true,autoUseTypes:[2],autoUseQuality:[1,2],autoUseArtifact:true,
+    node_ziDong:{active:true},node_shouDong:{active:false},refreshAuto:()=>assert.fail('不能改玩家保存的设置')});
+  world.battleSignal.autoUseSettingsChangedSignal={dispatch:(...a)=>autos.push(a)};
   tick();
+  assert.equal(JSON.stringify(autos),'[[[2],[1,2],false,true]]');
+  assert.deepEqual([comp.inAuto,comp.node_ziDong.active,comp.node_shouDong.active],[false,false,true]);
   assert.deepEqual(actions,['fight',111100,'refresh111100'],source);
   assert.equal((await call('poll')).books,1);
   assert.notEqual(system.onTick,originalTick);

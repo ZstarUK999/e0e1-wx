@@ -234,8 +234,8 @@ class TaskPanel(QGroupBox):
                 self._bool("params." + key, name, params[key])
             self._build_loadout(layout, params)
             note = QLabel("三个首领每天都把免费次数打满（游戏记最好成绩），已手动打过的次数照算。"
-                          "仅用免费次数，不自动换装。"
-                          "进场前按上面的出战配置核对当前鬼仆、三尸、法器和傀儡装，不符就跳过当天并提示。"
+                          "仅用免费次数。"
+                          "进场前核对上面的鬼仆、三尸和法器配置，不符就跳过并提示；没穿紫金翎会自动换上，每局打完换回原来的傀儡装。进战斗后会关掉本场的游戏自动用牌，不改你保存的自动设置。"
                           "启用黄泉货舫后，阴司日常不再进场即退出。\n"
                           "测试只用本地阵容快照演练首个勾选的首领，不消耗次数、不上报、不影响日常记录；"
                           "同时核对一次当前出战配置，结果写在测试回执里。")
@@ -489,7 +489,7 @@ class TaskPanel(QGroupBox):
             combo.setEnabled(False)
             form.addRow(title, combo)
             self.loadout_boxes[key] = combo
-        self.loadout_zijin = QCheckBox("必须穿戴傀儡装「紫金翎」")
+        self.loadout_zijin = QCheckBox("进场前自动穿上傀儡装「紫金翎」，打完换回")
         self.loadout_zijin.setObjectName("boss_daily.loadout.zijin")
         self.loadout_zijin.setChecked(True)
         self.loadout_zijin.setEnabled(False)
@@ -504,7 +504,7 @@ class TaskPanel(QGroupBox):
     def _saved_loadouts_text(self):
         roles = sorted(self.loadouts)
         if not roles:
-            return "尚未保存出战配置：正式挑战只检查是否穿戴紫金翎。点「读取当前出战配置」后可设置。"
+            return "尚未保存出战配置：正式挑战只要求紫金翎，没穿会自动换上。点「读取当前出战配置」后可设置。"
         return "已保存出战配置的角色：" + "、".join(roles) + "。读取后可查看或修改当前角色的配置。"
 
     @staticmethod

@@ -75,7 +75,7 @@ function createEnergyRuntime(g, timing) {
     'LegionBattleStartUI','LegionBattleRewardUI','LegionBattleRankUI','HyakkiUI','HyakkiNewBuffUI',
     'SeasonMainGatherUI','SeasonStageUI','SeasonStagePreviewUI','SeasonStageSweepUI'];
   // 确认类弹窗与巅峰斗法页只在扩展节点操作期间当普通页；其他任务遇到仍按阻挡处理（不打断巅峰会话）。
-  const ROUTINE_DIALOGS=['CommonConfirmTwiceUI','CommonConfirm','PrivilegeRenewConfirm','CrossArenaUI','CrossArenaChallengeUI'];
+  const ROUTINE_DIALOGS=['FashionDetail','CommonConfirmTwiceUI','CommonConfirm','PrivilegeRenewConfirm','CrossArenaUI','CrossArenaChallengeUI'];
   let extraPagesActive=false;
   function extraPages(){
     return [...ROUTINE_PAGES,...(extraPagesActive ? ROUTINE_DIALOGS : [])].map(key=>cfg[key]).filter(Boolean);

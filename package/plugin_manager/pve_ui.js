@@ -51,10 +51,21 @@ function createPveUi(){
     }
     return false;
   }
+  // 插件接管时关掉游戏自带的自动用牌（符咒、法器、鬼仆），否则两边抢牌，且自动用牌选中的牌插件不能用。
+  // 只通知本场战斗并更新按钮，不走 refreshAuto：那会把玩家保存的自动设置一起改掉。
+  function manual(w,comp){
+    if(!comp?.inAuto)return false;
+    comp.inAuto=false;
+    if(comp.node_ziDong)comp.node_ziDong.active=false;
+    if(comp.node_shouDong)comp.node_shouDong.active=true;
+    w.battleSignal.autoUseSettingsChangedSignal?.dispatch((comp.autoUseTypes||[]).slice(),
+      (comp.autoUseQuality||[]).slice(),false,!!comp.autoUseArtifact);
+    return true;
+  }
   function blocked(comp,manager,types){
     return comp.specialCardList?.some(x=>x?.isDragging) ||
       (types.CardItemState?.Draging!=null && comp.cardList?.some(x=>x?.cardData?.cardState===types.CardItemState.Draging)) ||
       ['dialog','popup'].some(k=>manager?.[k]?.children?.some(n=>n.active!==false && n.activeInHierarchy!==false));
   }
-  return {read,send,blocked};
+  return {read,send,blocked,manual};
 }

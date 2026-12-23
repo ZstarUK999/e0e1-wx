@@ -5,6 +5,8 @@ function createBattleAssistRuntime(g, allowLanternAssist=false) {
   // 鬼门关 = EBattleType.legionWar；最后一波Boss（饕餮）血量归零后进入 WAIT_DIE，出现原生斩杀线。
   const GHOST_GATE_TYPE=6;
   const SHIJUE=111100;
+  // 万尸水卡秒：十绝比万尸瀑每轮出手晚 0.1 战斗秒；到点后 0.5 秒内仍可补放，容忍帧取整和冷却尾差。
+  const WANSHI=111500, SYNC_LAG=.1, SYNC_WINDOW=.5;
   const LANTERN_SHOT=10006, LANTERN_PET_LEAD=.5, GENGGUI=407, WANXIANG=341500;
   const noPosition=new Set([110400,110800,110900,111000,111200]);
   const supported=new Set([110100,110200,110300,110400,110500,110600,110800,110900,111000,111200,111300,111400,111500,111600,111700]);
@@ -267,7 +269,29 @@ function createBattleAssistRuntime(g, allowLanternAssist=false) {
     return '';
   }
   const autoGate=b=>config.gate_auto===true && [6,27,10].includes(b.world.options.battleData.type);
+  // 潭放下后一直在场，按攻击冷却循环出手；锚点固定为本场第一个潭，后续再放不改相位。
+  function recordWanshi(b,skillId) {
+    if(b.wanshi)return;
+    const period=number(summonedSkill(row(modules.cfg.SkillCfg,skillId))?.cd);
+    b.wanshi={time:now(b.world),period:period>0?period:0};
+  }
+  // null=按原有间隔/冷却释放；waiting=等第一个万尸瀑；due=下一次卡秒时刻。
+  function shijueSync(b,time) {
+    if(config.shijue_wanshi_sync!==true)return null;
+    const cards=b.logic.specialCardList;
+    if(!b.wanshi)return cards.some(c=>c.cardId===WANSHI)?{waiting:true}:null;
+    if(!b.wanshi.period)return null;
+    const interval=Number((config.shijue_settings || {}).interval)||0;
+    const cd=number(cards.find(c=>c.cardId===SHIJUE)?.cd)||0;
+    let from=time+Math.max(0,cd)-SYNC_WINDOW;
+    // 补放窗口只给打开开关后才到的卡秒点；刚错过时点开，等下一轮，不立即放。
+    if(Number.isFinite(b.shijueOnAt))from=Math.max(from,b.shijueOnAt);
+    // 每轮只放一次；设置了释放间隔时，它是两次十绝的最短间隔。
+    if(b.shijueLast!==null)from=Math.max(from,b.shijueLast+.001,b.shijueLast+interval-SYNC_WINDOW);
+    return {due:phaseAtOrAfter(b.wanshi.time+SYNC_LAG,b.wanshi.period,from)};
+  }
   function success(b,skillId,start,end,manual,bookId,uid) {
+    if(Number(bookId)===WANSHI)recordWanshi(b,skillId);
     if(autoGate(b)){modules.gate?.confirm(b,bookId,uid);return;}
     if(g.__e0e1BossDaily?.owns(b.world))return;
     bookId=Number(bookId);
@@ -310,6 +334,7 @@ function createBattleAssistRuntime(g, allowLanternAssist=false) {
     // separately creates the top countdown and refreshes energy on this signal.
     // Do not send playerManualUseCard: it would cast a second time and toggle us off.
     if(accepted) {
+      if(state.bookId===WANSHI)recordWanshi(b,state.skillId); // Fallback for clients without the success signal.
       if(hero===undefined)signal.playerAutoUseCard.dispatch(state.bookId,undefined,end);
       else signal.playerAutoUseCard.dispatch(hero,state.bookId,0,end);
     }
@@ -317,7 +342,7 @@ function createBattleAssistRuntime(g, allowLanternAssist=false) {
   }
   function toggleShijue(b,value) {
     b.shijue=value;
-    if(value)b.shijueCount=0;
+    if(value){b.shijueCount=0;b.shijueOnAt=now(b.world);}
   }
   function recordShijue(b,time) {
     b.shijueLast=time;
@@ -506,7 +531,11 @@ function createBattleAssistRuntime(g, allowLanternAssist=false) {
     if(b.shijue && config.shijue) {
       const setting=config.shijue_settings || {},limit=Number(setting.count)||0,interval=Number(setting.interval)||0;
       if(limit>0 && b.shijueCount>=limit){b.shijue=false;return;}
-      if(interval>0 && b.shijueFirst!==null){
+      const sync=shijueSync(b,time);
+      if(sync){
+        b.shijuePeriod=0;b.shijueDue=sync.waiting?null:sync.due;
+        if(sync.waiting || time+1e-7<sync.due)return;
+      }else if(interval>0 && b.shijueFirst!==null){
         if(b.shijuePeriod!==interval || b.shijueDue===null){
           b.shijuePeriod=interval;
           b.shijueDue=phaseAtOrAfter(b.shijueFirst+interval,interval,time);
@@ -538,7 +567,7 @@ function createBattleAssistRuntime(g, allowLanternAssist=false) {
     if(current && current.system===system && current.logic===logic && current.heroIndex===heroIndex)return;
     if(current)unbind(current);
     if(typeof system?.onTick!=='function' || typeof logic?.canUseSpecialCard!=='function')return;
-    const b={world,system,logic,heroIndex,chains:new Map(),sending:false,shijue:false,shijueCount:0,shijueLast:null,shijueFirst:null,shijueDue:null,shijuePeriod:0,original:system.onTick,wrapper:null,lanternPetAttempts:new WeakSet()};
+    const b={world,system,logic,heroIndex,chains:new Map(),sending:false,shijue:false,shijueCount:0,shijueLast:null,shijueFirst:null,shijueDue:null,shijuePeriod:0,wanshi:null,original:system.onTick,wrapper:null,lanternPetAttempts:new WeakSet()};
     b.onSuccess=perHero?(sourceHero,...args)=>{if(sourceHero===heroIndex)success(b,...args);}
       :(...args)=>success(b,...args);
     b.wrapper=function(dt){b.original.call(this,dt);try{tick(b,dt);}catch(e){b.shijue=false;for(const s of b.chains.values())s.active=false;console.error('[对战辅助]',e);}};
@@ -568,7 +597,7 @@ function createBattleAssistRuntime(g, allowLanternAssist=false) {
     if(typeof createPveAssistOverlay==='function' && cc && modules) {
       if(!pveOverlay)pveOverlay=createPveAssistOverlay(g,cc,modules);
       const b=[...bindings.values()].find(b=>acceptable(b.world) && b.world.getFightHero && b.world.getFightHero());
-      pveOverlay.update(b,config,{running,now,blockedReason,toggleShijue,allowLanternAssist,lanternPetEnabled,toggleLanternPet,render:renderOverlay});return;
+      pveOverlay.update(b,config,{running,now,blockedReason,toggleShijue,shijueSync,allowLanternAssist,lanternPetEnabled,toggleLanternPet,render:renderOverlay});return;
     }
     const candidates=[...bindings.values()].filter(b=>acceptable(b.world));
     const b=candidates.find(b=>b.world.getFightHero && b.world.getFightHero());

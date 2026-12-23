@@ -201,6 +201,36 @@ function createBossDailyRuntime(g,h,{mod,bound,active,base}) {
       return {state:'running'};
     }catch(e){stop(e.message);return {state:'failed',message:'本地演练未启动：'+e.message};}
   }
+  const wornAt=part=>Number(g.ROLE.fashion?.onUse?.get?.(part))||0;
+  function zijinGear(){
+    const row=(h.configuration().data?.FashionCfg?.list||[]).find(x=>String(x.name).trim()===ZIJIN);
+    if(!row)return {message:'配置表中没有'+ZIJIN+'，未进场'};
+    if(!(Number(g.ROLE.fashion?.level?.get?.(row.id))>0))return {message:'未拥有'+ZIJIN+'，无法自动穿戴，未进场'};
+    return {id:Number(row.id),from:wornAt(row.partType)};
+  }
+  // 打开傀儡装详情页点「穿戴」，由游戏自己发请求，以 ROLE 里的穿戴结果为准。
+  // expect：换回原装时要求当前仍穿着它，玩家中途自己换过就不动。
+  async function wear(a){
+    if(current && !current.stopped && current.started)fail('上一局未结束');
+    await load();
+    if(!matches(a))fail('角色或日期不匹配');
+    const id=Number(a.id), {cfg,data}=h.configuration(), row=data?.FashionCfg?.getById?.(id);
+    if(!row || !cfg.FashionDetail)return {message:'客户端缺少傀儡装页面'};
+    const now=wornAt(row.partType);
+    if(now===id)return {done:true,name:row.name};
+    if(a.expect!=null && now!==Number(a.expect))return {done:true,changed:true,name:row.name};
+    await h.home();
+    await h.bounded(h.ui().openAwaitLoad(cfg.FashionDetail,id),'傀儡装页面加载超时');
+    const page=await h.waitPage(cfg.FashionDetail,'傀儡装页面未就绪',p=>p.fashionId===id && p.view.btn_equip);
+    if(!active(page.view.btn_equip)){
+      await h.home();
+      return {message:'傀儡装「'+row.name+'」当前不能穿戴'};
+    }
+    await h.click(page.view.btn_equip);
+    await h.wait(()=>wornAt(row.partType)===id,'傀儡装「'+row.name+'」穿戴未生效');
+    await h.home();
+    return {done:true,name:row.name};
+  }
   async function prepare(a){
     if(a.manual)fail('手动测试不能使用正式挑战入口');
     if(current && !current.stopped && current.started)fail('上一局未结束');
@@ -211,8 +241,11 @@ function createBossDailyRuntime(g,h,{mod,bound,active,base}) {
     if(reason)return {message:reason};
     const problem=bookProblem();
     if(problem)return {message:problem};
-    const wrong=loadoutProblems(a.loadout);
+    // 紫金翎可以自动穿上，留到确认能打之后再换；其余配置不自动改，不符就不进场。
+    const wrong=loadoutProblems({...a.loadout,zijin:false});
     if(wrong.length)return {message:'出战配置与设置不符，未进场：'+wrong.join('；')};
+    const gear=a.loadout?.zijin && !loadoutState().current.zijin?zijinGear():null;
+    if(gear?.message)return gear;
     const [entry,battle,result,type,source]=specs[a.kind];
     const cfg=h.configuration().cfg, b=await h.battleCfg();
     if(!cfg[entry] || !b[battle] || !b[result])return {message:'客户端缺少首领界面'};
@@ -224,6 +257,10 @@ function createBossDailyRuntime(g,h,{mod,bound,active,base}) {
     if(!eligible(a,page)){
       await h.home();
       return {message:'次数变化、准备中或未到挑战时间'};
+    }
+    if(gear){
+      await h.home();
+      return {wear:gear};
     }
     current={...a,page,entry:cfg[entry],battle:b[battle],result:b[result],type,source,
       attempts:inspect(a.kind).used,stage:inspect(a.kind).stage,casts:[],used:new Map(),petUses:0,books:0,cards:0};
@@ -450,6 +487,7 @@ function createBossDailyRuntime(g,h,{mod,bound,active,base}) {
     if(!j.world)bind(j,page);
     const w=j.world, comp=page.view?.cardComp;
     if(w!==page.battleWorld || w.options.isReplay)return stop('战斗已切换');
+    if(ui.manual(w,comp))j.trace.push({kind:'auto_off',t:w.battleTime.battleTime});
     if(!comp || ui.blocked(comp,h.ui(),modules.types) || w.battleTime.isSkipping || w.battleState.curState!==modules.types.BattleState.Running ||
         w.battleTime.battleTime===j.lastTime || comp.inChanging || comp.node_autoTips?.active ||
         page.magicWeaponCallPausing)return;
@@ -485,6 +523,7 @@ function createBossDailyRuntime(g,h,{mod,bound,active,base}) {
   async function dispatch(op,a){
     if(op==='routine_boss_train')return train(a);
     if(op==='routine_boss_prepare')return prepare(a);
+    if(op==='routine_boss_wear')return wear(a);
     if(op==='routine_boss_loadout')return {...loadoutState(),problems:loadoutProblems(a.expected ?? a.loadouts?.[String(g.ROLE.id)])};
     const j=current;
     if(!j || j.role!==a.role || j.day!==a.day || j.kind!==a.kind || j.manual!==a.manual)fail('首领会话不匹配');

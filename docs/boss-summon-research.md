@@ -50,9 +50,11 @@
 
 [决策代码](../package/plugin_manager/pve_strategy.js)只产生单步建议。lead 为阵眼，links 的 order 从 1 起。surge.equipped 和 weave.equipped 表示本场确有此效果。weave.target 绑定当前首领实例，符咒候选传 target、hits、hitDelay。时间模型独立，观察层要把预计首瀑时点转为 poolDueIn，传入十绝的 tenActive、tenIn 和阵眼计划 due。堵门只维持牌位和符能、可用天书轮放，保留鬼门关收尾。[首领执行器](../package/daily_tasks/boss_runtime.js)通过战斗信号施放并等待真实回执，不模拟拖牌。
 
-日常自动化 → 首领对战，默认关闭。正式自动化按角色、日期和首领登记，点击进场前写入记录，超时或中断不重打。启用货舫后阴司日常让出入口。不自动换三尸、鬼仆、法器或傀儡装。
+日常自动化 → 首领对战，默认关闭。正式自动化按角色、日期和首领登记，点击进场前写入记录，超时或中断不重打。启用货舫后阴司日常让出入口。不自动换三尸、鬼仆、法器；傀儡装只自动换紫金翎，打完换回。
 
-**出战配置核对**。面板「读取当前出战配置」只读 ROLE（`routine_boss_loadout`），不开界面：阵眼 `pet.fightId`，连携 `pet.formation.linkedSkill.get(planOnUsed)` 按键排序，三尸 `desire.planOnUsed`，法器 `magic.onUseMagic`，淬炼方案 `magic.onUsePlan`，法器三尸 `artifactDesire.planOnUsed`，傀儡装 `fashion.onUse`（部位 → FashionCfg）。按角色保存在 `params.loadouts`，鬼仆按种类（cfgId）比较，轮回阶数只显示；方案按编号比较；选「不检查」的项跳过。没给角色保存配置时只要求穿戴紫金翎。`routine_boss_prepare` 不符就返回原因、不登记当天记录；`routine_boss_start` 点击前再核对一次。本地演练用快照阵容，不受当前装备影响，只把核对结果写进回执。
+**出战配置核对**。面板「读取当前出战配置」只读 ROLE（`routine_boss_loadout`），不开界面：阵眼 `pet.fightId`，连携 `pet.formation.linkedSkill.get(planOnUsed)` 按键排序，三尸 `desire.planOnUsed`，法器 `magic.onUseMagic`，淬炼方案 `magic.onUsePlan`，法器三尸 `artifactDesire.planOnUsed`，傀儡装 `fashion.onUse`（部位 → FashionCfg）。按角色保存在 `params.loadouts`，鬼仆按种类（cfgId）比较，轮回阶数只显示；方案按编号比较；选「不检查」的项跳过。没给角色保存配置时只要求穿戴紫金翎。`routine_boss_prepare` 不符就返回原因、不登记当天记录；只差紫金翎时，确认首领能打后返回 `wear`，由 `routine_boss_wear` 打开傀儡装详情页点「穿戴」，以 `ROLE.fashion.onUse` 为准；原装先写进 `boss-daily/<角色>/gear.json`，每局打完换回，崩溃则下一轮换回，玩家中途自己换过就不动；`routine_boss_start` 点击前再核对一次。本地演练用快照阵容，不受当前装备影响，只把核对结果写进回执。
+
+**游戏自动用牌**。首领和自动堵门接管时关掉本场的 `inAuto`（符咒、法器、鬼仆）：自动用牌每 2 秒按玩家勾选的系别和品质出一张，会把留给合成和万尸瀑的牌打掉（2026-12-22 山蜘蛛第 1 局第 4、6 秒各打掉一张蓝水符）。只派发 `autoUseSettingsChangedSignal` 并更新按钮，不调 `refreshAuto`，玩家保存在 localStorage 的设置不变。
 
 ### 货舫手牌与返能
 

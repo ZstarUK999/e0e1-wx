@@ -116,6 +116,7 @@ function createGateRuntime(g,modules,cc,lineType){
     if(!page || page.magicWeaponCallPausing || pages.some(v=>v.loading || (v.showing &&
        v.ui!==page && !ignored.includes(v.cfg?.id))))return;
     const root=w.getLayerRoot(),comp=page.view.cardComp,logic=comp.cardLogic;
+    if(root && logic===b.logic && ui.manual(w,comp))j.trace.push({kind:'auto_off',t:now});
     if(!root || logic!==b.logic || ui.blocked(comp,g.UIManager.ins,modules.types) || comp.inChanging || comp.node_autoTips?.active)return;
     if(j.drill && g.__e0e1GateDrill.speed>0 && w.battleTime.timeScale!==g.__e0e1GateDrill.speed){
       w.battleTime.timeScale=g.__e0e1GateDrill.speed;w.battleTime.baseTimeScale=g.__e0e1GateDrill.speed;

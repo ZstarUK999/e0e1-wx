@@ -195,8 +195,9 @@ function createPveAssistOverlay(g,cc,modules) {
       const time=helpers.now(battle.world),period=Number(setting.interval)||0;
       const first=battle.shijueFirst;
       const due=period>0 && first!=null?(battle.shijueDue??(first+Math.max(1,Math.ceil((time-first)/period))*period)):time;
-      const left=Math.max(0,due-time);
-      rows.push(`十绝阵 ${count}/${setting.count || '持续'} · ${period?'首放后'+period+'秒×轮次':'按冷却'}${battle.shijue?(first==null?' · 等待首次释放':left>0?' · 下轮还需'+left.toFixed(1)+'秒':' · 等待冷却／能量'):' · 关闭'}`);
+      const left=Math.max(0,due-time),sync=helpers.shijueSync?.(battle,time);
+      if(sync)rows.push(`十绝阵 ${count}/${setting.count || '持续'} · 万尸水卡秒${!battle.shijue?' · 关闭':sync.waiting?' · 等待万尸瀑释放':sync.due>time?' · 下轮还需'+(sync.due-time).toFixed(1)+'秒':' · 等待能量'}`);
+      else rows.push(`十绝阵 ${count}/${setting.count || '持续'} · ${period?'首放后'+period+'秒×轮次':'按冷却'}${battle.shijue?(first==null?' · 等待首次释放':left>0?' · 下轮还需'+left.toFixed(1)+'秒':' · 等待冷却／能量'):' · 关闭'}`);
     }
     for(const [id,s] of battle.chains){
       const cfg=modules.cfg.SkillBookCfg.getById(id),name=cfg && cfg.name || id,progress=s.target?`${s.count}/${s.target}`:'';

@@ -34,6 +34,17 @@ def test_shijue_count_interval_settings(tmp_path):
     window.deleteLater();app.processEvents()
 
 
+def test_shijue_wanshi_sync_persists_and_defaults_off(tmp_path):
+    old=default_battle_assist();old.pop('shijue_wanshi_sync')
+    assert validate_battle_assist(old)['shijue_wanshi_sync'] is False
+    with pytest.raises(ValueError):validate_battle_assist({**old,'shijue_wanshi_sync':1})
+    app=QApplication.instance() or QApplication([]);store=PluginConfigStore(tmp_path/'sync.json');window=PluginWindow(store)
+    window.pages['control_chain'].findChild(QCheckBox,'battle_assist.shijue_wanshi_sync').setChecked(True)
+    assert PluginConfigStore(store.path).snapshot()['battle_assist']['shijue_wanshi_sync'] is True
+    assert window.pages['battle_assist'].findChild(QCheckBox,'battle_assist.shijue_wanshi_sync').isChecked()
+    window.deleteLater();app.processEvents()
+
+
 def test_catalog_matches_all_books_and_shijue():
     fixture = json.loads(Path(__file__).with_name("fixtures").joinpath("battle_books.json").read_text(encoding="utf8"))
     assert {key for key, _, _ in BOOKS} | {111100} == {b["id"] for b in fixture["catalog"]}

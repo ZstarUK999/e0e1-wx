@@ -6,13 +6,14 @@ import json
 import logging
 import time
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 
 from .progress import _today
-from .scheduler import ExecutionUncertain, TaskResult
+from .scheduler import ExecutionUncertain, RetryableTaskError, TaskResult
 
 BOSSES = {"ship": "黄泉货舫", "spider": "山蜘蛛", "dragon": "跨服真龙"}
-# 未给该角色设置出战配置时，只要求穿戴紫金翎。
+# 未给该角色设置出战配置时，只要求紫金翎（没穿会在进场前自动穿上，打完换回）。
 DEFAULT_LOADOUT = {"zijin": True}
 
 
@@ -79,6 +80,47 @@ class BossDailyTask:
         except (OSError, ValueError, TypeError):
             logging.getLogger("plugin_manager").warning("保存首领演练快照失败")
 
+    # ── 傀儡装：进场前换上紫金翎，打完换回。原装先落盘，崩溃后下一轮仍能换回 ──
+    def _gear_path(self, role):
+        return self.directory / str(role) / "gear.json"
+
+    async def _wear(self, args, gear):
+        """穿上紫金翎；返回不能穿的原因，成功返回空串。"""
+        path = self._gear_path(args["role"])
+        if gear.get("from"):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            temp = path.with_suffix(".tmp")
+            temp.write_text(json.dumps({"id": gear["id"], "from": gear["from"]}), encoding="utf8")
+            temp.replace(path)
+        result = await self.game.transport.call("routine_boss_wear", {**args, "id": gear["id"]})
+        if not result.get("done"):
+            path.unlink(missing_ok=True)
+            return result.get("message") or "紫金翎未能穿上"
+        logging.getLogger("plugin_manager").info("首领进场前已换上傀儡装：%s", result.get("name"))
+        return ""
+
+    async def _restore_gear(self, role, day):
+        """换回原来的傀儡装；没换过返回空串。玩家中途自己换过就保留玩家的选择。"""
+        path = self._gear_path(role)
+        try:
+            gear = json.loads(path.read_text(encoding="utf8"))
+            args = {"role": str(role), "day": day, "id": int(gear["from"]), "expect": int(gear["id"])}
+        except FileNotFoundError:
+            return ""
+        except (OSError, ValueError, TypeError, KeyError):
+            path.unlink(missing_ok=True)
+            return "原傀儡装记录损坏，请手动换回"
+        try:
+            result = await self.game.transport.call("routine_boss_wear", args)
+        except RetryableTaskError as exc:
+            return f"原傀儡装暂未换回，下一轮再试（{exc}）"
+        path.unlink(missing_ok=True)
+        if not result.get("done"):
+            return "原傀儡装未换回，请手动更换：" + (result.get("message") or "未知原因")
+        if result.get("changed"):
+            return ""
+        return "已换回傀儡装" + str(result.get("name") or "")
+
     async def _train(self, ctx, role, day):
         kind = next((key for key in BOSSES if ctx.task.params.get(key)), None)
         if not kind or ctx.stop_requested():
@@ -95,7 +137,11 @@ class BossDailyTask:
         try:
             state = await call("routine_boss_loadout", {"expected": role_loadout(ctx.task.params, role)})
             problems = (state or {}).get("problems") or []
+            gear = [p for p in problems if "紫金翎" in p]
+            problems = [p for p in problems if p not in gear]
             check = "；出战配置核对：" + ("通过" if not problems else "不符（正式挑战会跳过）" + "，".join(problems))
+            if gear:
+                check += "；未穿紫金翎，正式挑战前会自动换上"
             log.info("首领出战配置核对%s", check[8:])
         except Exception as exc:
             log.warning("首领出战配置读取失败：%s", exc)
@@ -134,6 +180,15 @@ class BossDailyTask:
         day = _today(now)
         if force_trigger:
             return await self._train(ctx, role, day)
+        result = await self._challenge(ctx, role, day)
+        # 每局打完就换回，免得中间穿插的斗法等任务用错装备；结果未知时不碰界面，留到下一轮。
+        note = await self._restore_gear(role, day)
+        if not note:
+            return result
+        logging.getLogger("plugin_manager").info("首领对战：%s", note)
+        return replace(result, message=result.message + "；" + note)
+
+    async def _challenge(self, ctx, role, day):
         folder = self.directory / str(role) / day
         call = self.game.transport.call
         notes = []
@@ -145,6 +200,11 @@ class BossDailyTask:
             args = {"kind": kind, "role": str(role), "day": day, "manual": False,
                     "loadout": role_loadout(ctx.task.params, role)}
             ready = await call("routine_boss_prepare", args)
+            if ready.get("wear") and not ctx.stop_requested():
+                problem = await self._wear(args, ready["wear"])
+                ready = {"message": problem} if problem else await call("routine_boss_prepare", args)
+                if ready.get("wear"):
+                    ready = {"message": "紫金翎穿上后又被换下，未进场"}
             if not ready.get("ready"):
                 notes.append(name + "：" + ready.get("message", "暂未开放"))
                 continue

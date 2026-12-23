@@ -386,7 +386,7 @@ return {{resident_id:id,capabilities:['lazy-v1']}};
             if op in ('tomb_raid','tomb_targets','arena_challenge','free_summon'):
                 timeout=150000
             # 日常扩展节点的单次操作可能连着扫荡/挑战很多轮，按长操作处理。
-            elif op in ('routine_boss_prepare','routine_boss_train','routine_boss_poll','routine_gate_train','routine_gate_poll',
+            elif op in ('routine_boss_prepare','routine_boss_wear','routine_boss_train','routine_boss_poll','routine_gate_train','routine_gate_poll',
                         'routine_pve_start','routine_pve_poll','routine_pve_reward','five_prison_run','black_fog_run','tomb_quick_run','cross_arena_run','ghost_gate_run',
                         'legion_bargain_act','market_buy','privilege_claim','market_refresh','market_lucky','market_week_free',
                         'legion_sign','legion_salary','legion_shipping','legion_free_shop','cross_arena_members','cross_arena_sign_up'):

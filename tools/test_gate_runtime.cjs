@@ -68,6 +68,16 @@ for(const type of [6,27,10]){
   assert.equal(t.actions.length,before+1,'恢复后继续轮放');
 }
 
+// 接管时关掉游戏自动用牌；非目标战斗不碰玩家的开关。
+for(const type of [6,27,10,11]){
+  const t=setup(type), autos=[];
+  t.world.battleSignal.autoUseSettingsChangedSignal={dispatch:(...a)=>autos.push(a[2])};
+  Object.assign(t.comp,{inAuto:true,autoUseTypes:[1],autoUseQuality:[1],refreshAuto:()=>assert.fail('不能改玩家保存的设置')});
+  t.tick();t.tick();
+  assert.equal(t.comp.inAuto,type===11);
+  assert.deepEqual(autos,type===11?[]:[false],'只关一次');
+}
+
 // 回执：未确认不重发，5 秒后停止本场并写日志。
 {
   const t=setup(27);

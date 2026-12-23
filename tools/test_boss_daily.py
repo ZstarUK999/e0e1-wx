@@ -137,7 +137,7 @@ def test_manual_training_is_isolated(tmp_path):
     for _ in range(2):
         result = asyncio.run(task.run(ctx, force_trigger=True))
     assert ops == ['routine_boss_loadout', 'routine_boss_train'] * 2
-    assert '正式挑战会跳过' in result.message and '紫金翎' in result.message
+    assert '正式挑战会跳过' not in result.message and '自动换上' in result.message
     assert not task.directory.exists()
     files = list((tmp_path / "boss-logs").rglob("*.jsonl"))
     assert len(files) == 2
@@ -164,6 +164,67 @@ def test_loadout_passed_per_role(tmp_path):
     asyncio.run(BossDailyTask(game, tmp_path).run(ctx))
     assert seen == [mine, {'zijin': True}]
     assert not any(tmp_path.rglob('*.txt'))
+
+
+class GearGame(Fake):
+    """只有穿着紫金翎（1003）才能进场；换装按 expect 判断玩家是否自己换过。"""
+    def __init__(self):
+        super().__init__()
+        self.worn = 1002
+        self.log = []
+        self.wear_error = None
+
+    async def call(self, op, args):
+        if op == 'routine_boss_wear':
+            assert args['role'] == str(self.role) and args['day']
+            if self.wear_error:
+                raise self.wear_error
+            if args.get('expect') not in (None, self.worn):
+                return {'done': True, 'changed': True}
+            self.worn = args['id']
+            self.log.append(args['id'])
+            return {'done': True, 'name': {1002: '恶鬼夜叉', 1003: '紫金翎'}[args['id']]}
+        if op == 'routine_boss_prepare':
+            ready = await super().call(op, args)
+            if ready.get('ready') and self.worn != 1003:
+                return {'wear': {'id': 1003, 'from': self.worn}}
+            return ready
+        assert self.worn == 1003
+        self.log.append('fight')
+        return await super().call(op, args)
+
+
+def test_gear_swapped_and_restored(tmp_path):
+    from package.daily_tasks.scheduler import RetryableTaskError
+    game = GearGame()
+    ctx = SimpleNamespace(stop_requested=lambda: False, task=SimpleNamespace(params={'spider': True}))
+    path = tmp_path / str(game.role) / 'gear.json'
+    def run():
+        return asyncio.run(BossDailyTask(game, tmp_path).run(ctx))
+    result = run()
+    assert result.status == 'success' and result.next_delay_seconds == 2 and '已换回傀儡装恶鬼夜叉' in result.message
+    assert game.log == [1003, 'fight', 1002] and not path.exists()
+    # 对局结果未知：不碰界面，记录留着；下一轮照常打，打完换回最初那件。
+    game.fail = True
+    with pytest.raises(ExecutionUncertain):
+        run()
+    assert game.worn == 1003 and path.exists()
+    game.fail = False
+    run()
+    assert game.worn == 1002 and not path.exists()
+    # 换回暂时失败：成绩照常返回，次数打完后的下一轮仍会换回。
+    game.worn = 1003
+    path.write_text('{"id": 1003, "from": 1002}', encoding='utf8')
+    game.wear_error = RetryableTaskError('界面被阻挡')
+    result = run()
+    assert result.status == 'success' and '下一轮再试' in result.message and path.exists()
+    game.wear_error = None
+    assert run().status == 'skipped' and game.worn == 1002 and not path.exists()
+    # 玩家中途自己换过，保留玩家的选择。
+    game.worn = 1005
+    path.write_text('{"id": 1003, "from": 1002}', encoding='utf8')
+    run()
+    assert game.worn == 1005 and not path.exists()
 
 
 def test_loadout_validation():
