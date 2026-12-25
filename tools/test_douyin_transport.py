@@ -88,7 +88,7 @@ def test_timeout_not_replayed_and_late_receipt_can_be_confirmed(tmp_path):
             await transport._rpc('ping', timeout_ms=50)
         command = json.loads(cache.mailbox('command').read_text(encoding='utf-8'))
         with pytest.raises(RuntimeError, match='前次'):
-            await transport._rpc('do-not-replay')
+            await transport._rpc('do-not-replay', timeout_ms=50)
         assert json.loads(cache.mailbox('command').read_text(encoding='utf-8'))['id'] == command['id']
         atomic_json(cache.mailbox('response'), {**{key: command[key] for key in ('token','runtime','id')}, 'ok': True, 'value': 2})
         await transport.wait_idle()
@@ -222,12 +222,12 @@ def test_real_node_python_bridge_reuses_resident_and_damage_script(tmp_path):
             startup = await transport.dismiss_startup()
             assert startup['ready'] is False
             assert startup['message'] == '确认大厅稳定'
-            assert (await transport.legion_read('42'))['name'] == '测试阴司'
-            scanned = await transport.legion_scan_call('player','12000100')
-            assert scanned['id'] == '12000100' and scanned['sName'] == '540服'
-            batch=await transport.legion_scan_call('players',['12000100','12000101'])
-            assert [row['value']['id'] for row in batch]==['12000100','12000101']
-            assert (await transport.legion_scan_call('search','测试阴司'))['id'] == '42'
+            assert (await transport.legion_read('own'))['name']=='测试阴司'
+            with pytest.raises(RuntimeError,match='仅支持读取本阴司'):
+                await transport.legion_read('42')
+            for op in ('player','players','search','player_details'):
+                with pytest.raises(RuntimeError,match='已停用'):
+                    await transport.legion_scan_call(op,'12000100')
             insight=await transport.season_insight('history')
             assert insight['rows'][0]['warId']=='fixture-war'
             # 血月排名只读被动截获的游戏回包；游戏里没打开过排名时明确报错，不主动请求。
@@ -368,3 +368,80 @@ def test_chunked_reply_resumes_after_timeout_without_replaying(tmp_path):
         assert '_reply_parts' not in pending
         assert json.loads(cache.mailbox('response-ack').read_text())['index']==1
     asyncio.run(run())
+
+
+def test_atomic_json_waits_out_a_brief_windows_lock(tmp_path, monkeypatch):
+    import asyncio, os as _os
+    from package.plugin_manager import douyin as module
+    target = tmp_path / 'command.json'
+    real_replace = _os.replace
+    started = time.monotonic()
+
+    def locked_replace(src, dst):
+        if time.monotonic() - started < .3:
+            raise PermissionError(5, '拒绝访问')
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(module.os, 'replace', locked_replace)
+    asyncio.run(module.atomic_json_async(target, {'id': 'a'}))
+    assert json.loads(target.read_text(encoding='utf-8')) == {'id': 'a'}
+    started = time.monotonic()
+    module.atomic_json(target, {'id': 'b'})
+    assert json.loads(target.read_text(encoding='utf-8')) == {'id': 'b'}
+
+
+
+def test_next_command_waits_for_late_receipt_instead_of_failing(tmp_path):
+    """批量模拟让游戏忙到回执超时时，下一条命令应先等到旧回执，再正常发出。"""
+    async def run():
+        cache, _, _ = cache_fixture(tmp_path)
+        cache.prepare(); live(cache)
+        transport = DouyinTransport(cache)
+        await transport.connect()
+        with pytest.raises(asyncio.TimeoutError):
+            await transport._rpc('status', timeout_ms=50)
+        old = json.loads(cache.mailbox('command').read_text(encoding='utf-8'))
+
+        async def game():
+            await asyncio.sleep(.1)
+            atomic_json(cache.mailbox('response'), {**{k: old[k] for k in ('token','runtime','id')}, 'ok': True, 'value': 'old'})
+            for _ in range(100):
+                await asyncio.sleep(.02)
+                command = json.loads(cache.mailbox('command').read_text(encoding='utf-8'))
+                if command['id'] != old['id']:
+                    atomic_json(cache.mailbox('response'), {**{k: command[k] for k in ('token','runtime','id')}, 'ok': True, 'value': 'new'})
+                    return command
+        sender = asyncio.create_task(game())
+        assert await transport._rpc('status', timeout_ms=2000) == 'new'
+        assert (await sender)['id'] != old['id']
+        assert transport._pending_file is None
+    asyncio.run(run())
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows 文件锁')
+def test_locked_command_file_logs_the_holding_process(tmp_path, monkeypatch, caplog):
+    from package.plugin_manager import douyin as module
+    monkeypatch.setattr(module, 'REPLACE_DELAYS', (.01, .01))
+    target = tmp_path / 'command.json'
+    target.write_text('{}', encoding='utf-8')
+    holder = open(target, encoding='utf-8')  # CPython 打开时不允许删除/替换，等同游戏正在读
+    try:
+        with caplog.at_level('ERROR', logger='plugin_manager.douyin'):
+            with pytest.raises(PermissionError):
+                module.atomic_json(target, {'id': 'x'})
+    finally:
+        holder.close()
+    text = caplog.text
+    assert '写入抖音命令文件失败' in text
+    assert f'({os.getpid()})' in text, text
+
+
+def test_command_probe_tells_whether_game_picked_up_the_command(tmp_path):
+    cache, _, _ = cache_fixture(tmp_path)
+    cache.prepare()
+    live(cache, lastSequence=7, busy=True, stall={'count': 2, 'last': 1500, 'max': 9000, 'maxAt': 1})
+    probe = cache.command_probe(8)
+    assert probe['picked_up'] is False and probe['busy'] is True
+    assert probe['stall_max_ms'] == 9000 and probe['stall_count'] == 2
+    assert cache.command_probe(7)['picked_up'] is True
+    assert cache.token not in json.dumps(probe)

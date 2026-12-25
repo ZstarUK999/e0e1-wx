@@ -83,6 +83,16 @@ async def market_lucky(task, clock) -> ItemResult:
     return ItemResult("done", "路边拾遗已领取" if receipt.get("bought") else str(receipt.get("reason") or ""))
 
 
+async def market_week_free(task, clock) -> ItemResult:
+    """领取各商店每日赠礼和免费礼包。"""
+    receipt = _receipt(await task.game.routine_call("market_week_free", {}), "每日赠礼领取")
+    claimed, failed = receipt.get("claimed") or [], receipt.get("failed") or []
+    if failed:
+        LOG.warning("每日赠礼领取失败：%s", failed)
+        return pending(f"每日赠礼有{len(failed)}项免费领取失败，稍后重试", 900)
+    return ItemResult("done", f"已领取：{'、'.join(claimed)}" if claimed else str(receipt.get("reason") or "没有可领取项"))
+
+
 async def market_privilege(task, clock) -> ItemResult:
     """特权卡：月卡/终身卡、三尸、法器的每日奖励。"""
     receipt = _receipt(await task.game.routine_call("privilege_claim", {"pages": list(PRIVILEGE_PAGES)}), "特权卡领取")
@@ -165,6 +175,18 @@ async def legion_sign(task, clock) -> ItemResult:
     return ItemResult("done", str(receipt.get("message") or "已处理"))
 
 
+async def legion_reward(task, op, label) -> ItemResult:
+    receipt = _receipt(await task.game.routine_call(op, {}), label)
+    message = str(receipt.get("message") or label)
+    if receipt.get("done"):
+        return ItemResult("done", message)
+    if receipt.get("skip"):
+        return ItemResult("skip", message)
+    if op == "legion_salary" and receipt.get("pending"):
+        return pending(message, 3600)
+    raise ExecutionUncertain(f"{label}结果未确认")
+
+
 async def legion_free_shop(task, clock) -> ItemResult:
     receipt = _receipt(await task.game.routine_call("legion_free_shop", {}), "阴司通宝领取")
     return ItemResult("done", str(receipt.get("message") or "已处理"))
@@ -222,7 +244,7 @@ async def daily_cross_arena(task, clock) -> ItemResult:
     server_now = clock.get("server_now")
     if type(server_now) not in (int, float):
         raise ExecutionUncertain("服务器时间未同步")
-    info = _receipt(await task.game.routine_call("cross_arena_members", {}), "巅峰斗法信息")
+    info = _receipt(await task.game.routine_call("cross_arena_members", {"status_only": True}), "巅峰斗法信息")
     stage = info.get("stage")
     if type(stage) is not int:
         raise ExecutionUncertain("巅峰斗法阶段未确认")
@@ -265,6 +287,7 @@ def item_runners(task, progress, ctx=None):
     if task.node == "market":
         return [("market_station", lambda clock: market_station(task, clock)),
                 ("market_lucky", lambda clock: market_lucky(task, clock)),
+                ("market_week_free", lambda clock: market_week_free(task, clock)),
                 ("market_privilege", lambda clock: market_privilege(task, clock))]
     if task.node == "fixed":
         return [("five_prison", lambda clock: fixed_five_prison(task, clock)),
@@ -272,6 +295,8 @@ def item_runners(task, progress, ctx=None):
                 ("tomb_quick", lambda clock: fixed_tomb_quick(task, clock))]
     if task.node == "legion":
         return [("sign", lambda clock: legion_sign(task, clock)),
+                ("salary", lambda clock: legion_reward(task, "legion_salary", "阴司俸禄")),
+                *([] if task.params.get("full_shipping") else [("shipping", lambda clock: legion_reward(task, "legion_shipping", "黄泉货舫"))]),
                 ("free_shop", lambda clock: legion_free_shop(task, clock)),
                 ("bargain", lambda clock: legion_bargain(task, clock)),
                 ("ghost_gate", lambda clock: legion_ghost_gate(task, clock)),

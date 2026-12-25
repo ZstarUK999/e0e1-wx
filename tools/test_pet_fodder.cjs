@@ -49,15 +49,37 @@ test('native target/material selection merges zeroes without item materials',asy
  assert(result.confirmed && !result.advanced);assert.equal(f.bag.get(1).mergerCount,1);assert(!f.bag.has(2));
  assert.deepEqual(f.calls,['page:1','target:1','materials','material:2','close-materials','merge','dismiss-rewards']);
 });
-test('failed three-plus-three follows with a three and closes promotion before continuing',async()=>{
- const f=fixture([{id:1,quality:3,mergerCount:3},{id:2,quality:3,mergerCount:3},{id:3,quality:3,mergerCount:3}]);
+test('failed three-plus-three is topped up exactly with a one and closes promotion before continuing',async()=>{
+ const f=fixture([{id:1,quality:3,mergerCount:3},{id:2,quality:3,mergerCount:3},{id:3,quality:3,mergerCount:1},{id:4,quality:3,mergerCount:0}]);
  assert.equal((await f.api.dispatch('pet_fodder_merge',pair(1,2,3,3,3))).advanced,false);
- const next=await f.api.dispatch('pet_fodder_merge',pair(1,3,3,7,3));assert(next.advanced);assert.equal(f.bag.get(1).quality,4);
- assert(f.calls.indexOf('close-promotion')<f.calls.lastIndexOf('dismiss-rewards'));
+ assert.equal((await f.api.dispatch('pet_fodder_merge',pair(1,3,3,7,1))).advanced,false);assert.equal(f.bag.get(1).mergerCount,9);
+ const next=await f.api.dispatch('pet_fodder_merge',pair(1,4,3,9,0));assert(next.advanced);assert.equal(f.bag.get(1).quality,4);
+ assert(f.calls.indexOf('close-promotion')<f.calls.lastIndexOf('dismiss-rewards'));assert(!f.calls.includes('confirm-overflow'));
 });
-test('animal-realm overflow uses only the native expected confirmation',async()=>{
- const f=fixture([{id:1,mergerCount:7},{id:2,mergerCount:3}]);
- assert((await f.api.dispatch('pet_fodder_merge',pair(1,2,2,7,3))).advanced);assert(f.calls.includes('confirm-overflow'));
+test('state reports each realm lamp size',async()=>{
+ const f=fixture([{id:1},{id:2,quality:3}]),state=await f.api.dispatch('pet_fodder_state',{});
+ assert.deepEqual(Array.from(state.pets).map(p=>p.cap),[8,10]);
+});
+test('a partial lamp is never overflowed, even when the caller asks',async()=>{
+ for(const [pets,request] of [[[{id:1,mergerCount:7},{id:2,mergerCount:3}],pair(1,2,2,7,3)],
+   [[{id:1,quality:3,mergerCount:7},{id:2,quality:3,mergerCount:3}],pair(1,2,3,7,3)],
+   [[{id:1,mergerCount:8},{id:2,mergerCount:7}],pair(1,2,2,8,7)],[[{id:1,mergerCount:0},{id:2,mergerCount:8}],pair(1,2,2,0,8)],
+   [[{id:1,quality:3,mergerCount:1},{id:2,quality:3,mergerCount:9}],pair(1,2,3,1,9)]]){
+   const f=fixture(pets);await assert.rejects(f.api.dispatch('pet_fodder_merge',request),/进度策略/);assert.equal(f.requests(),0);
+ }
+});
+test('top-up selects the low pet and sacrifices the seven into it, filling the lamp',async()=>{
+ const f=fixture([{id:1,mergerCount:0},{id:2,mergerCount:7}]);
+ const result=await f.api.dispatch('pet_fodder_merge',pair(1,2,2,0,7));
+ assert(result.advanced);assert.equal(f.bag.get(1).quality,3);assert(!f.bag.has(2));assert(!f.calls.includes('confirm-overflow'));
+});
+test('building the exact filler from cheap pieces is allowed',async()=>{
+ const f=fixture([{id:1,quality:3,mergerCount:1},{id:2,quality:3,mergerCount:0}]);
+ assert.equal((await f.api.dispatch('pet_fodder_merge',pair(1,2,3,1,0))).advanced,false);assert.equal(f.bag.get(1).mergerCount,2);
+});
+test('a legacy overflowed lamp uses only the native expected confirmation for its guaranteed breakthrough',async()=>{
+ const f=fixture([{id:1,mergerCount:11},{id:2,mergerCount:0}]);
+ assert((await f.api.dispatch('pet_fodder_merge',pair(1,2,2,11,0))).advanced);assert(f.calls.includes('confirm-overflow'));
 });
 test('stale progress, protected pets, mismatched realms and selection-time changes never merge',async()=>{
  for(const pets of [[{id:1,mergerCount:1},{id:2}],[{id:1},{id:2,lock:1}],[{id:1},{id:2,quality:3}],[{id:1,quality:5},{id:2,quality:5}]]){

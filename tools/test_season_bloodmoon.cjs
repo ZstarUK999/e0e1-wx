@@ -140,8 +140,8 @@ function fixture(options = {}) {
   const uiConfig = Object.fromEntries(['SeasonMapUI','SeasonQueueDetailUI','SeasonMarchSpeedUpUI'].map(id=>[id,{id,prefabPath:id}]));
   const mods = {
     'cc': {Node:MarkNode, Label:class{},Color:class{}, Button:class{}},
-    'define-index.ts': {SeasonService:rpc}, 'configs.ts':{SeasonConstantCfg:{config:conf}},
-    'role-helper.ts':{roleHelper:{getItemCount:()=>{if(options.itemThrows)throw Error('inventory unavailable');return options.items ?? 100;}}},
+    'define-index.ts': {SeasonService:rpc}, 'configs.ts':{SeasonConstantCfg:{config:conf},get SeasonWarRestraintLevelUpCfg(){return context.__seasonCfg;}},
+    'role-helper.ts':{roleHelper:{getItemCount:id=>{if(options.itemThrows)throw Error('inventory unavailable');if(context.UIHelperCount)return context.UIHelperCount(id);return options.items ?? 100;}}},
     'ui-common-cfg.ts':{CommonUICfgId:uiConfig},
     'ui-season-queue-detail.ts':{UISeasonQueueDetail:class {
       isSameLegion(role){return role.lId>0 && role.lId===this.module.getSeasonMapMySideId();}
@@ -261,39 +261,28 @@ async function test(name, fn) { await fn(); console.log('PASS',name); }
     configs.SeasonBuildingCfg={list:[{buildingName:'金鼎'},{buildingName:'石鼎'}]};
     const original=f.context.System.import;let queried;
     f.context.System.import=async name=>{
-      if(name.endsWith('module-manager.ts'))return {GET_MODULE:()=>({sendGetLegionInfo:async id=>{
-        queried=id;return {id:10,memberNum:2,members:new Map([[1,{id:1,name:'甲'}],[2,{id:2,name:'乙'}]])};
-      }})};
+      if(name.endsWith('module-manager.ts'))return {GET_MODULE:()=>({legionInfo:{
+        id:10,memberNum:2,members:new Map([[1,{id:1,name:'甲'}],[2,{id:2,name:'乙'}]])}})};
       if(name.endsWith('base-module.ts'))return {ModuleLocalType:{LEGION:1}};
       return original(name);
     };
-    const s=await f.run(f.api.voiceRoster());assert.equal(s.ok,true);assert.equal(queried,10);
+    const s=await f.run(f.api.voiceRoster());assert.equal(s.ok,true);assert.equal(queried,undefined);
     assert.deepEqual(Array.from(s.members,m=>m.id),['1','2']);assert.equal(s.places.length,2);
     const success=f.context.System.import;
     f.context.System.import=async name=>name.endsWith('module-manager.ts')?
-      {GET_MODULE:()=>({sendGetLegionInfo:async()=>({id:11,members:new Map()})})}:success(name);
+      {GET_MODULE:()=>({legionInfo:{id:11,members:new Map()}})}:success(name);
     const mismatch=await f.run(f.api.voiceRoster());assert.equal(mismatch.ok,false);
   });
-  await test('flag power queries public player preview with verified target ID',async()=>{
-    const f=fixture();let params;
-    f.context.System.import=async name=>name.endsWith('define-index.ts')?{GameService:{getRolePreviewInfo:async p=>{
-      params=p;return {code:0,getData:()=>({preview:{id:2,fightPower:123456}})};
-    }}}:null;
-    const result=await f.run(f.api.playerPower({roleId:2}));
-    assert.equal(params.targetId,2);assert.equal(result.ok,true);assert.equal(result.power,123456);
-    assert.equal(f.sent.length,0);
+  await test('flag power reads only profiles captured for this account',async()=>{
+    const f=fixture();
+    const entry={account:'1:0',cmd:'game_getrolepreviewinfo',params:{targetId:2},data:{preview:{id:2,fightPower:700}}};
+    f.context.__e0e1Passive={replies:new Map([['profile',entry]])};
+    const target=async()=> (await f.run(f.api.flags())).groups.flatMap(x=>x.members).find(x=>x.roleId===2);
+    assert.equal((await target()).profile_power,700);
+    entry.account='9:0';assert.equal((await target()).profile_power,undefined);
+    entry.account='1:0';entry.data.preview.id=3;assert.equal((await target()).profile_power,undefined);
+    assert.equal(f.api.playerPower,undefined);assert.equal(f.sent.length,0);
   });
-  for(const kind of ['mismatch','missing','negative','rejected','timeout']){
-    await test('flag player query isolates '+kind+' without poisoning attack state',async()=>{
-      const f=fixture();
-      f.context.System.import=async()=>({GameService:{getRolePreviewInfo:()=>kind==='timeout'?new Promise(()=>{}):
-        Promise.resolve({code:kind==='rejected'?1:0,getData:()=>({preview:{id:kind==='mismatch'?3:2,
-          fightPower:kind==='missing'?undefined:kind==='negative'?-1:100}})})}});
-      const result=await f.run(f.api.playerPower({roleId:2}));
-      assert.equal(result.ok,false);assert.equal(f.api.pendingState().uncertain,false);
-      assert.equal(f.api.pendingState().outstanding,0);
-    });
-  }
   await test('stop invalidates a marks activation awaiting module loading',async()=>{
     const f=fixture();const pending=f.api.marks({on:true});
     await f.api.stop();await f.run(pending);
@@ -425,7 +414,7 @@ async function test(name, fn) { await fn(); console.log('PASS',name); }
     f.api.version='old-fixture';
     await f.run(vm.runInNewContext('(async()=>{'+source+'})()',f.context));
     const updated=f.context.e0e1Season;
-    assert.equal(updated.version,'2026-12-14-bloodmoon-ui-trigger-v39');assert.notEqual(updated,f.api);
+    assert.equal(updated.version,'2026-12-20-bloodmoon-resilience-v48');assert.notEqual(updated,f.api);
     assert.equal((await f.run(updated.march())).speed_up.times,1);
     assert.equal((await f.run(updated.speedUp({max_times:1}))).ok,false);
     assert.equal(f.sent.length,1);
@@ -1507,16 +1496,16 @@ async function test(name, fn) { await fn(); console.log('PASS',name); }
     const f=overlayFixture();assert.equal((await f.run(f.api.automationConfigure(autoConfig({enabled:false,lowest_power_first:true})))).ok,true);
     let panel=f.find('e0e1_bloodmoon_overlay');assert(panel);assert.equal(f.intervals.size,1);
     const title=f.find('血月控制（拖动）');title.handlers.move({getUIDelta:()=>({x:1000,y:1000})});
-    assert(panel.position.x<=295 && panel.position.y<=225);
+    assert(panel.position.x<=324 && panel.position.y<=293);
     f.find('bloodmoon_speed').handlers.end({});await f.run(Promise.resolve());
     f.find('bloodmoon_mode').handlers.end({});await f.run(Promise.resolve());
     let result=await f.run(f.api.automationEvents());
     assert.equal(result.overlay_controls.patch.speed_up.enabled,true);
     assert.equal(result.overlay_controls.patch.attack.lowest_power_first,false);
-    assert.equal(f.find('bloodmoon_mode').children[0].getComponent(f.cc.Label).string,'攻击模式：最高战力优先');
+    assert.equal(f.find('bloodmoon_mode').children[0].getComponent(f.cc.Label).string,'高战');
     f.find('bloodmoon_retreat').handlers.end({});await f.run(Promise.resolve());
     result=await f.run(f.api.automationEvents());assert.equal(result.retreat.active,true);
-    assert.equal(f.find('bloodmoon_retreat').children[0].getComponent(f.cc.Label).string,'停止撤离');
+    assert.equal(f.find('bloodmoon_retreat').children[0].getComponent(f.cc.Label).string,'停止');
     f.find('bloodmoon_retreat').handlers.end({});await f.run(Promise.resolve());
     assert.equal((await f.run(f.api.automationEvents())).retreat.active,false);
     f.find('bloodmoon_attack').handlers.end({});await f.run(Promise.resolve());
@@ -1547,7 +1536,7 @@ async function test(name, fn) { await fn(); console.log('PASS',name); }
     assert(compact.position.x<=414 && compact.position.y<=314);
     ball.handlers.start({});ball.handlers.end({});
     assert(!f.find('bloodmoon_ball'));assert(f.find('bloodmoon_attack'));
-    const restored=f.find('e0e1_bloodmoon_overlay');assert(restored.position.x<=295 && restored.position.y<=225);
+    const restored=f.find('e0e1_bloodmoon_overlay');assert(restored.position.x<=324 && restored.position.y<=293);
     f.find('bloodmoon_attack').handlers.end({});await f.run(Promise.resolve());
     status=await f.run(f.api.automationEvents());assert.equal(status.overlay_controls.patch.attack.enabled,false);
     for(let i=0;i<5;i++){
@@ -1643,14 +1632,587 @@ async function test(name, fn) { await fn(); console.log('PASS',name); }
   await test('overlay continues to display the enabled attack preference throughout retreat',async()=>{
     const f=overlayFixture();await f.run(f.api.automationConfigure(autoConfig()));
     const label=()=>f.find('bloodmoon_attack').children[0].getComponent(f.cc.Label).string;
-    assert.equal(label(),'自动攻击：开');
+    assert.equal(label(),'挑战');
     await f.run(f.api.emergencyRetreat());for(const tick of f.intervals.values())tick();
-    assert.equal(label(),'自动攻击：开');
+    assert.equal(label(),'挑战');
     f.me.state=2;f.move.to={x:3,y:1};f.move.arrive=101000;
-    await advance(f,100);for(const tick of f.intervals.values())tick();assert.equal(label(),'自动攻击：开');
+    await advance(f,100);for(const tick of f.intervals.values())tick();assert.equal(label(),'挑战');
     assert.equal((await f.run(f.api.automationEvents())).overlay_controls.seq,0);
   });
 
+  function farmConfig(farm={},execution='event'){
+    return autoConfig({}, {}, {profile:'farm',execution,farm:{enabled:true,escape:true,mark:true,reserve_ms:1000,...farm}});
+  }
+  function farmer(){
+    const f=retreatFixture(), guards=[];
+    f.data.buildings.get('1_1').members.delete(2);
+    f.module.getBuildingOpSnapshot=()=>({atkType:'Robot'});
+    f.helper.getSeasonBattleTimeInMs=()=>5000;
+    f.module.startAttackBuilding=async()=>{guards.push('direct');return true;};
+    f.op.getAttackGuardDisabledReason=()=>'';f.op.onAttackGuardClick=async()=>{guards.push('ui');return 1;};
+    const incoming=(ms,power=2000)=>{
+      f.enemy.state=2;f.enemy.planPower=[power];
+      f.data.moveInfos.set(2,{to:{x:1,y:1},arrive:f.context.Date.now()+ms});
+      f.signals.marchUpdated.emit();
+    };
+    return {...f,guards,incoming};
+  }
+  await test('farm UI suspends native chaining, handles one click per wave and restores on exit',async()=>{
+    const f=farmer(),native=[];
+    Object.assign(f.module,{_autoAttackGuardBx:1,_autoAttackGuardBy:1,auto:true,
+      isAutoAttackGuardEnabled(){return this.auto;},setAutoAttackGuardEnabled(v,x,y){this.auto=v;native.push([v,x,y]);}});
+    await f.run(f.api.automationConfigure(farmConfig()));
+    f.signals.roleUpdated.emit();await advance(f,400);
+    assert.deepEqual(f.guards,['ui']);assert.equal(f.module.auto,false);
+    f.me.state=3;f.signals.mySeasonRoleEnteredBattle.emit();await advance(f,20);
+    f.me.state=1;f.exitSignal.emit({isRobot:true});await advance(f,20);
+    assert.deepEqual(f.guards,['ui','ui']);assert.equal(f.packets.length,0);
+    await f.run(f.api.stop());assert.deepEqual(native.at(-1),[true,1,1]);
+    f.signals.roleUpdated.emit();await advance(f,500);assert.equal(f.guards.length,2);
+  });
+  await test('low power resident blocks farming; escape selects safe alternate, never PVP',async()=>{
+    const f=farmer();f.data.buildings.get('1_1').members.add(2);
+    f.data.roles.set(3,{id:3,lId:20,state:2,planPower:[5000]});
+    f.data.moveInfos.set(3,{to:{x:3,y:1},arrive:110000});
+    await f.run(f.api.automationConfigure(farmConfig()));
+    assert.equal(f.moves.length,1);assert.equal(f.moves[0].params.to.y,4);
+    f.moves[0].resolve({err:null});await advance(f,5);
+    f.signals.buildingUpdated.emit();await advance(f,5);
+    assert.equal(f.moves.length,1);assert.equal(f.guards.length+f.packets.length,0);
+  });
+  await test('incoming enemy timing includes reserve, equality retreats, escape off pauses',async()=>{
+    for(const [ms,power,escape,guards,moves] of [[6001,2000,true,1,0],[6000,500,true,0,1],[8000,2000,false,0,0]]){
+      const f=farmer();f.incoming(ms,power);
+      await f.run(f.api.automationConfigure(farmConfig({escape})));
+      assert.equal(f.guards.length,guards);assert.equal(f.moves.length,moves);assert.equal(f.packets.length,0);
+    }
+  });
+  await test('UI re-evaluates after enemy acceleration and leaves at battle exit',async()=>{
+    const f=farmer();f.me.state=3;f.module.getTimerByRole=()=>({endTime:102000});
+    f.incoming(14000);await f.run(f.api.automationConfigure(farmConfig()));
+    f.incoming(5000);await advance(f,100);assert.equal(f.moves.length,0);
+    f.me.state=1;f.exitSignal.emit({isRobot:true});await advance(f,1);
+    assert.equal(f.moves.length,1);assert.equal(f.guards.length,0);
+  });
+  await test('predictive farm uses direct guard calls and rechecks the next window for retreat',async()=>{
+    const f=farmer();f.me.state=3;let end=100800;
+    f.module.getTimerByRole=()=>({endTime:end});
+    await f.run(f.api.automationConfigure(farmConfig({},'predictive')));
+    await advance(f,300);assert.equal(f.guards.length,0);
+    await advance(f,150);assert.deepEqual(f.guards,['direct']);
+    end=105800;f.incoming(6000);await advance(f,4800);assert.equal(f.moves.length,0);
+    await advance(f,400);assert.equal(f.moves.length,1);assert.equal(f.op._bx,2);
+    assert.equal(f.packets.length,0);assert.equal(f.guards.length,1);
+  });
+  await test('predictive march keeps accelerating despite danger, then rechecks destination',async()=>{
+    const f=farmer();f.me.state=2;f.move.to={x:1,y:1};f.move.arrive=120000;
+    f.incoming(18000);await f.run(f.api.automationConfigure(farmConfig({march:true},'predictive')));
+    await advance(f,300);assert.equal(f.sent[0].fn,f.rpc.moveSpeedUp);assert.equal(f.moves.length,0);
+    assert.equal(f.guards.length,0);f.me.state=1;f.signals.mySeasonRoleStateChanged.emit();
+    await advance(f,5);assert.deepEqual(f.guards,['direct']);
+  });
+  await test('automatic speed with no receipt does not latch: retried later, attacks and retreat stay available',async()=>{
+    const f=farmer();f.me.state=2;f.move.to={x:1,y:1};f.move.arrive=200000;
+    const service=f.manager.service;let speeds=0;
+    f.manager.service=(fn,args)=>{if(fn===f.rpc.moveSpeedUp){speeds++;f.sent.push({fn,params:args});return new Promise(()=>{});}return service(fn,args);};
+    f.incoming(60000);await f.run(f.api.automationConfigure(farmConfig({march:true},'predictive')));
+    await advance(f,300);assert.equal(speeds,1);
+    await advance(f,9000);
+    assert.equal((await f.run(f.api.diagnose())).uncertain,false);
+    const ev=await f.run(f.api.automationEvents());
+    assert(ev.events.some(e=>e.kind==='speed_unknown_retry'));
+    await advance(f,40000);assert(speeds>=2,'speed retried after the unknown result');
+  });
+  await test('predictive guard retries rejections and holds acceptance through transient idle',async()=>{
+    const f=farmer();f.me.state=2;f.move.to={x:1,y:1};f.move.arrive=100400;
+    const attempts=[];
+    f.module.startAttackBuilding=async()=>{attempts.push(f.context.Date.now());return attempts.length>1;};
+    await f.run(f.api.automationConfigure(farmConfig({},'predictive')));
+    await advance(f,350);assert.deepEqual(attempts,[100000,100200]);
+    f.me.state=1;f.signals.mySeasonRoleStateChanged.emit();await advance(f,500);
+    assert.equal(attempts.length,2);
+    f.me.state=3;f.module.getTimerByRole=()=>({endTime:102000});
+    f.signals.mySeasonRoleEnteredBattle.emit();await advance(f,900);
+    assert.equal(attempts.length,3);
+    await f.run(f.api.automationConfigure(autoConfig({enabled:false},{},{execution:'event',profile:'semi'})));
+    f.me.state=1;f.signals.roleUpdated.emit();await advance(f,1000);
+    assert.equal(attempts.length,3);assert.equal(f.listeners.size,0);
+  });
+  await test('guard uncertainty halts the loop; missing retreat receipt retries unless already marching',async()=>{
+    const f=farmer();let attempts=0;
+    f.module.startAttackBuilding=async()=>{attempts++;throw Error('lost receipt');};
+    await f.run(f.api.automationConfigure(farmConfig({},'predictive')));
+    await advance(f,1000);assert.equal(attempts,1);assert(f.api.pendingState().uncertain);
+    const g=farmer();g.incoming(1000);
+    await g.run(g.api.automationConfigure(farmConfig({},'predictive')));
+    g.moves[0].resolve({});await advance(g,1500);
+    assert.equal(g.moves.length,2);assert(!g.api.pendingState().uncertain);
+    g.me.state=2;g.moves[1].resolve({});await advance(g,1500);
+    assert.equal(g.moves.length,2);
+    assert.equal((await g.run(g.api.automationEvents())).retreat.active,false);
+  });
+  await test('owned buildings stop farming and disabling auto retreat suspends a pending retreat',async()=>{
+    const f=farmer();f.data.buildings.get('1_1').ownerId=10;
+    await f.run(f.api.automationConfigure(farmConfig()));
+    assert.equal(f.guards.length,0);assert.equal(f.moves.length,0);
+    f.data.buildings.get('1_1').ownerId=20;f.data.buildings.get('1_1').members.add(2);
+    f.me.state=3;f.signals.buildingUpdated.emit();await advance(f,10);
+    assert.equal((await f.run(f.api.automationEvents())).retreat.active,true);
+    await f.run(f.api.overlayControl({control:'escape',value:false}));
+    f.me.state=1;f.exitSignal.emit({});await advance(f,2000);
+    assert.equal(f.moves.length+f.guards.length+f.packets.length,0);
+  });
+  await test('farm overlay switches and markers only on adjacent non-friendly dings',async()=>{
+    const f=overlayFixture(),source=f.scene.sourceMap;
+    source.forceMap={1:{2:10},2:{},5:{}};
+    source.BuildingTileMap=new Map();
+    for(const [key,name,ownerId] of [['1_1','铜鼎',0],['1_2','金鼎',10],['5_5','石鼎',0],['2_2','营地',20]]){
+      const host=new f.cc.Node(key);f.host.addChild(host);
+      source.BuildingTileMap.set(key,{buildingCfg:{buildingName:name},getTopUI:()=>({node:host})});
+      f.data.buildings.set(key,{ownerId,members:new Set()});
+    }
+    await f.run(f.api.automationConfigure(farmConfig({enabled:false,escape:false})));
+    assert(f.find('bloodmoon_dig') && f.find('bloodmoon_escape') && !f.find('bloodmoon_attack'));
+    const label=()=>f.find('e0e1_border_ding')?.getComponent(f.cc.Label)?.string;
+    assert.equal(label(),'安全');
+    for(const k of ['1_2','5_5','2_2'])assert.equal(f.find(k).children.length,0);
+    f.enemy.planPower=[9000];f.enemy.state=2;f.enemy.ext=new Map([[4,1]]);
+    f.data.moveInfos.set(2,{to:{x:1,y:1},arrive:110000});
+    for(const tick of f.intervals.values())tick();assert.equal(label(),'危险');
+    source.forceMap[1][2]=20;
+    for(const tick of f.intervals.values())tick();assert.equal(label(),undefined);
+    f.find('bloodmoon_speed').handlers.end({});await advance(f,1);
+    assert.equal((await f.run(f.api.automationEvents())).overlay_controls.patch.farm.march,true);
+    await f.run(f.api.automationConfigure(autoConfig({enabled:false})));
+    assert(!f.find('bloodmoon_dig') && f.find('bloodmoon_attack'));
+  });
+  // ── 落地延迟校准与两发 ──
+  const shotRows=async f=>JSON.parse(JSON.stringify((await f.run(f.api.candidates())).attack_requests.filter(r=>r.shot)));
+  await test('calibrated mode fires exactly two shots per self arrival, planned from fallback landing delay',async()=>{
+    const f=controlledFixture();f.me.state=2;f.move.arrive=100400;
+    f.data.buildings.set('2_2',{members:new Set([2])});
+    await f.run(f.api.automationConfigure(autoConfig({calibrate:true,lead_ms:150,interval_ms:200})));
+    await advance(f,200);assert.equal(f.packets.length,0);
+    await advance(f,100);assert.equal(f.packets.length,2);
+    const rows=await shotRows(f);
+    assert.deepEqual(rows.map(r=>r.shot),[1,2]);
+    assert.deepEqual(rows.map(r=>r.planned_send),[100250,100270]);  // 400-150; gap=max(10,15+5)
+    assert(rows.every(r=>r.event_kind==='arrival' && r.event_at===100400 && r.low===150 && r.high===165));
+    await advance(f,1000);assert.equal(f.packets.length,2,'no third shot for the same event');
+    const summary=await f.run(f.api.automationEvents());
+    assert.equal(summary.calibrate,true);assert.equal(summary.timing.challenge.source,'fallback');
+    assert.equal(summary.timing.gap_ms,20);
+  });
+  await test('accepted challenges become landing samples from our own battle start time',async()=>{
+    const f=controlledFixture();let battle=null;
+    f.module.seasonMapFindBattleByRoleId=id=>id===1?battle:null;
+    for(let i=0;i<5;i++){
+      if(i)await advance(f,1000);
+      const sent=f.context.Date.now();
+      await f.run(f.api.attack({roleId:2}));
+      await advance(f,100);battle={startTime:sent+150+i,tId:2};
+      f.packets[i].resolve({err:null,resp:{}});await f.run(f.api.candidates());
+    }
+    const timing=(await f.run(f.api.automationEvents())).timing;
+    assert.equal(timing.challenge.count,5);assert.equal(timing.challenge.source,'challenge');
+    assert.equal(timing.challenge.low,150);assert.equal(timing.challenge.high,154);
+    assert.equal(timing.speed.source,'pooled');assert.equal(timing.speed.low,160);  // default +10 offset
+  });
+  await test('speed-up landing sample is 2*new arrive - old arrive - send time',async()=>{
+    const f=fixture();assert.equal((await f.run(f.api.speedUp({}))).confirmed,true);
+    const timing=(await f.run(f.api.automationEvents())).timing;
+    assert.equal(timing.speed.count,1);
+    const event=(await f.run(f.api.automationEvents())).events.find(e=>e.kind==='landing_sample');
+    assert.equal(event.detail.kind,'speed');assert.equal(event.detail.value,100);
+  });
+  await test('calibrated mode targets the end of an enemy battle hidden from the attack queue',async()=>{
+    const f=controlledFixture();
+    f.enemy.state=3;
+    f.module.getBuildingOpSnapshot=()=>({attackQueue:[],defenseQueue:[],
+      battleQueue:[{attacker:f.enemy,defender:{id:200001,lId:30},robotDefender:false,startTime:95500}]});
+    f.module.getTimerByRole=role=>role && role.id===2?{startTime:95500,endTime:100500}:null;
+    f.module.seasonMapFindBattleByRoleId=id=>id===2?{startTime:95500,tId:200001}:null;
+    await f.run(f.api.automationConfigure(autoConfig({calibrate:true,lead_ms:150,interval_ms:200})));
+    assert.equal(f.packets.length,0,'not before the battle-end window');
+    const pending=(await f.run(f.api.candidates({calibrate:true,mode:'predictive',lead_ms:150}))).attack[0];
+    assert.deepEqual(JSON.parse(JSON.stringify(pending.reasons)),['目标战斗中']);assert.equal(pending.battle_window_ms,350);
+    await advance(f,400);assert.equal(f.packets.length,2);
+    const rows=await shotRows(f);
+    assert.deepEqual(rows.map(r=>[r.shot,r.event_kind,r.event_at,r.planned_send]),[[1,'battle',100500,100350],[2,'battle',100500,100370]]);
+  });
+  await test('guard battles use the guard barrier (tId below 100000, as in the game)',async()=>{
+    const f=controlledFixture();f.me.state=3;
+    f.module.getTimerByRole=()=>({startTime:95000,endTime:100500});
+    f.module.seasonMapFindBattleByRoleId=id=>id===1?{startTime:95000,tId:99999}:null;
+    await f.run(f.api.automationConfigure(autoConfig({calibrate:true,lead_ms:150,barrier_guard_ms:10})));
+    await advance(f,400);
+    assert.deepEqual((await shotRows(f)).map(r=>[r.event_kind,r.barrier,r.planned_send]),[['guard',10,100360],['guard',10,100380]]);
+  });
+  await test('timing hook wraps SEASON_MAP.setValue, re-plans on patches and is removed on stop',async()=>{
+    const f=controlledFixture();const original=function(p){this.v=p;return 'ok';};
+    f.context.SEASON_MAP={setValue:original};
+    await f.run(f.api.automationConfigure(autoConfig({calibrate:true,lead_ms:150})));
+    assert.notEqual(f.context.SEASON_MAP.setValue,original);
+    assert.equal(f.context.SEASON_MAP.setValue({a:1}),'ok');assert.deepEqual(f.context.SEASON_MAP.v,{a:1});
+    await f.run(f.api.stop());assert.equal(f.context.SEASON_MAP.setValue,original);
+  });
+  // ── 胜率模型与阴司关系 ──
+  const winArgs=(extra={})=>autoConfig({win_rate:95,interval_ms:200,...extra});
+  await test('win model: 95% needs ~1.25x effective power, energy and season level both count',async()=>{
+    const f=controlledFixture();
+    f.context.__seasonCfg={list:[{seasonId:3,level:0,attr:[{200103:0},{200105:0},{200107:0}]},
+      {seasonId:3,level:10,attr:[{200103:2000},{200105:300},{200107:5000}]}]};
+    const pick=async(power,extra={})=>{
+      Object.assign(f.enemy,{planPower:[power],power,energy:100,flagLv:0},extra);
+      return (await f.run(f.api.candidates({win_rate:95}))).attack[0].reasons;
+    };
+    f.me.energy=100;f.me.flagLv=0;
+    await f.run(f.api.automationConfigure(winArgs({enabled:false})));
+    const elig=async power=>{Object.assign(f.enemy,{planPower:[power],power});
+      return f.run(f.api.winCheck({roleId:2}));};
+    assert((await elig(790)).win>=0.95);assert((await elig(810)).win<0.95);   // 1000/1.249≈800
+    f.enemy.energy=40;assert((await elig(1100)).win>=0.95,'tired enemy is beatable');
+    f.enemy.energy=100;assert((await elig(760)).win>=0.95);f.enemy.flagLv=10;assert((await elig(760)).win<0.95,'season damage multiplies (1.23^0.412)');
+  });
+  await test('relations: allies are skipped unless under the farm line and digging our ding; neutral ranks after enemy',async()=>{
+    const f=controlledFixture();
+    const ally={id:3,name:'ally',lId:30,state:1,power:300,planPower:[300],energy:100};
+    const neutral={id:4,name:'neutral',lId:40,state:1,power:200,planPower:[200],energy:100};
+    f.data.roles.set(3,ally);f.data.roles.set(4,neutral);
+    f.data.buildings.get('1_1').members=new Set([1,2,3,4]);
+    f.module.getBuildingOpSnapshot=()=>({attackQueue:[{role:f.enemy,arriveAt:0},{role:ally,arriveAt:0},{role:neutral,arriveAt:0}],defenseQueue:[]});
+    const relations={legions:{30:'ally',40:'neutral'},ally_farm_line_wan:0.05};
+    await f.run(f.api.automationConfigure(autoConfig({win_rate:95,interval_ms:200,lowest_power_first:true},{},{relations})));
+    assert.equal(f.packets.length,1);assert.equal(f.packets[0].params.targetId,2,'enemy first even though neutral is weaker');
+    const check=async id=>f.run(f.api.winCheck({roleId:id}));
+    assert.equal((await check(3)).allowed,false,'ally not digging');
+    f.data.buildings.set('5_5',{ownerId:10,members:new Set([3]),battleInfo:new Map([[3,{tId:1234}]])});
+    await advance(f,600);
+    assert.equal((await check(3)).allowed,true,'ally digging our ding below the line');
+    ally.planPower=[600];ally.power=600;
+    assert.equal((await check(3)).allowed,false,'ally above the farm line');
+    assert.equal((await check(4)).allowed,true);
+  });
+  // ── 全自动 ──
+  function autoFixture(){
+    const f=controlledFixture();const calls=[];
+    f.module.resurrection=p=>{calls.push(['resurrection',p]);return Promise.resolve({err:null});};
+    f.module.confirmEnter=()=>{calls.push(['enter']);return Promise.resolve(true);};
+    f.module.rebirth=()=>{calls.push(['rebirth']);return Promise.resolve(true);};
+    f.module.startMove=p=>{calls.push(['move',p]);return Promise.resolve({err:null});};
+    f.module.getSeasonMapMarchTimeByLength=steps=>steps*20;
+    return {...f,calls};
+  }
+  const autoArgs=(auto={},extra={})=>autoConfig({win_rate:95},{enabled:false},{profile:'auto',auto:{pill_limit:2,...auto},...extra});
+  await test('full auto waits for the free revive countdown, then confirms entry',async()=>{
+    const f=autoFixture();f.me.state=4;f.me.allowRevive=true;f.me.reTime=100000+30000;f.me.dieNum=1;
+    await f.run(f.api.automationConfigure(autoArgs()));
+    await advance(f,1000);
+    assert.equal(f.calls.length,0);
+    let ev=await f.run(f.api.automationEvents());assert.match(ev.auto.status,/等待免费复活/);
+    f.me.state=0;await advance(f,400);
+    assert.deepEqual(f.calls.map(c=>c[0]),['enter']);
+  });
+  await test('full auto eats revive pills when no free revive is allowed, and stops at the limit',async()=>{
+    const f=autoFixture();f.me.state=4;f.me.allowRevive=false;f.me.dieNum=2;
+    let count=10;f.context.UIHelperCount=()=>count;
+    f.module.resurrection=p=>{f.calls.push(['resurrection',p]);count--;return Promise.resolve({err:null});};
+    await f.run(f.api.automationConfigure(autoArgs({pill_limit:2})));
+    await advance(f,400);assert.equal(f.calls.filter(c=>c[0]==='resurrection').length,1);
+    await advance(f,3200);assert.equal(f.calls.filter(c=>c[0]==='resurrection').length,2);
+    await advance(f,3200);assert.equal(f.calls.filter(c=>c[0]==='resurrection').length,2,'limit reached');
+    let ev=await f.run(f.api.automationEvents());
+    assert.equal(ev.auto.manual,true);assert.equal(ev.auto.pills_used,2);
+    count--;await advance(f,400);   // a pill eaten by hand also counts
+    assert.equal((await f.run(f.api.automationEvents())).auto.pills_used,3);
+    await f.run(f.api.overlayControl({control:'pill_plus',value:true}));
+    await advance(f,400);
+    assert.equal(f.calls.filter(c=>c[0]==='resurrection').length,3,'+10 resumes automatic revives');
+  });
+  await test('full auto: low energy triggers active rebirth',async()=>{
+    const f=autoFixture();f.me.state=1;f.me.energy=20;f.me.reTimes=0;
+    f.data.buildings.get('1_1').members=new Set([1]);
+    await f.run(f.api.automationConfigure(autoArgs({min_energy:30})));
+    await advance(f,400);
+    assert.deepEqual(f.calls.map(c=>c[0]),['rebirth']);
+  });
+  await test('full auto: a threat at my node makes me march to a safe own node; otherwise seek kills',async()=>{
+    const f=autoFixture();f.me.state=1;f.me.energy=100;f.me.position={x:1,y:1};
+    const boss={id:9,name:'boss',lId:20,state:1,power:5000,planPower:[5000],energy:100};
+    f.data.roles.set(9,boss);
+    f.data.buildings=new Map([['1_1',{ownerId:20,members:new Set([1,9])}],['2_2',{ownerId:10,members:new Set()}],
+      ['3_3',{ownerId:20,members:new Set([2])}]]);
+    f.enemy.state=1;
+    f.scene.sourceMap.navPath=(x1,y1,x2,y2)=>[{x:x1,y:y1},{x:x2,y:y2}];
+    f.scene.sourceMap.BuildingTileMap=new Map([['1_1',{buildingCfg:{buildingName:'金鼎'}}],['2_2',{buildingCfg:{buildingName:'木鼎'}}],['3_3',{buildingCfg:{buildingName:'水鼎'}}]]);
+    await f.run(f.api.automationConfigure(autoArgs()));
+    await advance(f,400);
+    const moves=f.calls.filter(c=>c[0]==='move');
+    assert.equal(moves.length,1);assert.deepEqual(JSON.parse(JSON.stringify(moves[0][1].to)),{x:2,y:2});
+    boss.state=4;f.data.buildings.get('1_1').members=new Set([1]);
+    await advance(f,1600);
+    const seek=f.calls.filter(c=>c[0]==='move');
+    assert.equal(seek.length,2);assert.deepEqual(JSON.parse(JSON.stringify(seek[1][1].to)),{x:3,y:3},'goes to the node with a beatable enemy');
+  });
+  function seekMap(f){
+    f.me.state=1;f.me.energy=100;f.me.position={x:1,y:1};
+    f.data.buildings=new Map([['1_1',{ownerId:10,members:new Set([1])}],['2_2',{ownerId:20,members:new Set()}],
+      ['3_3',{ownerId:20,members:new Set([2])}]]);
+    f.enemy.state=1;
+    f.scene.sourceMap.navPath=(x1,y1,x2,y2)=>[{x:x1,y:y1},{x:x2,y:y2}];
+    f.scene.sourceMap.BuildingTileMap=new Map([['1_1',{buildingCfg:{buildingName:'金鼎'}}],['2_2',{buildingCfg:{buildingName:'木鼎'}}],['3_3',{buildingCfg:{buildingName:'水鼎'}}]]);
+  }
+  await test('full auto low energy: below the minimum falls back only when nobody is killable',async()=>{
+    const f=autoFixture();seekMap(f);f.me.energy=20;f.me.reTimes=0;
+    f.enemy.energy=5;   // an exhausted enemy is still beatable
+    await f.run(f.api.automationConfigure(autoArgs({min_energy:30})));
+    await advance(f,400);
+    assert.deepEqual(f.calls.map(c=>c[0]),['move'],'goes to kill instead of rebirth');
+    f.enemy.state=4;f.calls.length=0;await advance(f,2000);
+    assert.deepEqual(f.calls.map(c=>c[0]),['rebirth'],'nobody killable: fallback at once');
+  });
+  await test('full auto: under 50 energy falls back after 20s with nobody killable; above 50 only warns',async()=>{
+    const f=autoFixture();seekMap(f);f.enemy.state=4;f.me.energy=45;f.me.reTimes=0;
+    await f.run(f.api.automationConfigure(autoArgs({min_energy:30})));
+    await advance(f,10000);
+    assert.equal(f.calls.length,0);
+    let ev=await f.run(f.api.automationEvents());
+    assert.match(ev.auto.status,/找不到可杀的人.*秒后执行兜底/);
+    assert(ev.events.some(e=>e.kind==='auto_no_target'));
+    await advance(f,10500);
+    assert.deepEqual(f.calls.map(c=>c[0]),['rebirth']);
+    const g=autoFixture();seekMap(g);g.enemy.state=4;g.me.energy=60;
+    await g.run(g.api.automationConfigure(autoArgs({min_energy:30})));
+    await advance(g,30000);
+    assert.equal(g.calls.length,0);
+    assert.match((await g.run(g.api.automationEvents())).auto.status,/找不到可杀的人（耐力 60）$/);
+    const h=autoFixture();seekMap(h);h.enemy.state=4;h.me.energy=45;
+    await h.run(h.api.automationConfigure(autoArgs({min_energy:30,seek:false})));
+    await advance(h,30000);
+    assert.equal(h.calls.length,0,'seek off: player is in control, no 20s fallback');
+  });
+  await test('full auto: crash fallback stays put when a strong enemy is already on my node',async()=>{
+    const f=autoFixture();seekMap(f);f.enemy.state=4;f.me.energy=20;
+    f.data.roles.set(9,{id:9,name:'boss',lId:20,state:1,power:5000,planPower:[5000],energy:100});
+    f.data.buildings.get('1_1').members=new Set([1,9]);f.data.buildings.get('2_2').members=new Set([9]);
+    await f.run(f.api.automationConfigure(autoArgs({min_energy:30,low_energy:'crash'})));
+    await advance(f,3000);
+    assert.equal(f.calls.length,0);
+    assert.match((await f.run(f.api.automationEvents())).auto.status,/留在强敌所在节点/);
+  });
+  await test('full auto re-plans when a march is rejected, and retries a hung request after 10s',async()=>{
+    const f=autoFixture();seekMap(f);
+    f.data.buildings.get('2_2').members=new Set([4]);
+    f.data.roles.set(4,{id:4,name:'e2',lId:20,state:1,power:400,planPower:[400],energy:100});
+    let reject=true;
+    f.module.startMove=p=>{f.calls.push(['move',p]);
+      return Promise.resolve(reject && p.to.x===f.calls.find(c=>c[0]==='move')[1].to.x?{err:{code:1}}:{err:null});};
+    await f.run(f.api.automationConfigure(autoArgs()));
+    await advance(f,400);
+    const first=f.calls[0][1].to.x;
+    await advance(f,400);
+    const moves=f.calls.filter(c=>c[0]==='move');
+    assert.equal(moves.length,2);assert.notEqual(moves[1][1].to.x,first,'rejected destination skipped');
+    assert((await f.run(f.api.automationEvents())).events.some(e=>e.kind==='auto_replan'));
+    const g=autoFixture();seekMap(g);let hung=0;
+    g.module.startMove=p=>{g.calls.push(['move',p]);hung++;return new Promise(()=>{});};
+    await g.run(g.api.automationConfigure(autoArgs()));
+    await advance(g,5000);assert.equal(hung,1);
+    await advance(g,6000);
+    const ev=await g.run(g.api.automationEvents());
+    assert(ev.events.some(e=>e.kind==='auto_march' && /请求超时/.test(e.detail.error)));
+    assert.match(ev.auto.status,/找不到可杀的人/,'timed out request does not freeze the autopilot');
+  });
+  await test('full auto adopts a manual march as the target; our own marches are not adopted',async()=>{
+    const f=autoFixture();seekMap(f);f.enemy.state=4;
+    await f.run(f.api.automationConfigure(autoArgs()));
+    f.me.state=2;f.data.moveInfos.set(1,{to:{x:2,y:2},start:100500,arrive:130000});
+    await advance(f,400);
+    let ev=await f.run(f.api.automationEvents());
+    assert.deepEqual(JSON.parse(JSON.stringify(ev.march_target)),{x:2,y:2});
+    assert(ev.events.some(e=>e.kind==='manual_march'));
+    const g=autoFixture();seekMap(g);
+    await g.run(g.api.automationConfigure(autoArgs()));
+    await advance(g,400);
+    const to=g.calls.find(c=>c[0]==='move')[1].to;
+    g.me.state=2;g.data.moveInfos.set(1,{to:{x:to.x,y:to.y},start:100500,arrive:130000});
+    await advance(g,400);
+    assert.equal((await g.run(g.api.automationEvents())).march_target,null);
+  });
+  await test('target and strike are dropped when the battlefield changes; pause reason is shown',async()=>{
+    const f=autoFixture();seekMap(f);f.enemy.state=4;
+    await f.run(f.api.automationConfigure(autoArgs()));
+    await f.run(f.api.strike({x:3,y:3}));
+    f.module.enteredMapId=8;f.data.id=8;await advance(f,400);
+    const ev=await f.run(f.api.automationEvents());
+    assert.equal(ev.march_target,null);assert.equal(ev.strike,null);
+  });
+  // ── 强攻 ──
+  function strikeMap(f){
+    f.me.state=1;f.me.energy=100;f.me.position={x:1,y:1};
+    const boss={id:9,name:'boss',lId:20,state:1,power:5000,planPower:[5000],energy:100};
+    f.data.roles.set(9,boss);f.enemy.state=1;
+    f.data.buildings=new Map([['1_1',{ownerId:10,members:new Set([1])}],['2_2',{ownerId:10,members:new Set()}],
+      ['3_3',{ownerId:20,members:new Set([2,9])}]]);
+    f.scene.sourceMap.navPath=(x1,y1,x2,y2)=>[{x:x1,y:y1},{x:x2,y:y2}];
+    f.scene.sourceMap.BuildingTileMap=new Map([['1_1',{buildingCfg:{buildingName:'金鼎'}}],['2_2',{buildingCfg:{buildingName:'木鼎'}}],['3_3',{buildingCfg:{buildingName:'水鼎'}}]]);
+    return boss;
+  }
+  await test('strike: full auto marches to the target even with a stronger enemy there, and leaves when the challenge misses',async()=>{
+    const f=autoFixture();const boss=strikeMap(f);
+    await f.run(f.api.automationConfigure(autoArgs()));
+    assert.equal((await f.run(f.api.strike({x:3,y:3}))).strike.x,3);
+    await advance(f,400);
+    let moves=f.calls.filter(c=>c[0]==='move');
+    assert.equal(moves.length,1);assert.deepEqual(JSON.parse(JSON.stringify(moves[0][1].to)),{x:3,y:3});
+    f.me.position={x:3,y:3};f.data.buildings.get('3_3').members=new Set([1,2,9]);
+    await advance(f,400);assert.equal(f.calls.filter(c=>c[0]==='move').length,1,'gives the challenge a moment first');
+    await advance(f,1200);
+    moves=f.calls.filter(c=>c[0]==='move');
+    assert.equal(moves.length,2);assert.equal(moves[1][1].to.x,2,'retreats to the nearest safe own node');
+    const ev=await f.run(f.api.automationEvents());assert.deepEqual(JSON.parse(JSON.stringify(ev.strike)),{x:3,y:3});
+    assert.equal((await f.run(f.api.strike({clear:true}))).strike,null);
+  });
+  await test('strike: no beatable target means a prompt and no march',async()=>{
+    const f=autoFixture();strikeMap(f);f.data.buildings.get('3_3').members=new Set([9]);
+    await f.run(f.api.automationConfigure(autoArgs()));
+    await f.run(f.api.strike({x:3,y:3}));await advance(f,400);
+    assert.equal(f.calls.filter(c=>c[0]==='move').length,0);
+    assert.match((await f.run(f.api.automationEvents())).auto.status,/没有能打过的人/);
+  });
+  await test('double tap sets the next target; the button on it toggles strike; a new target drops the old strike',async()=>{
+    const f=autoFixture();strikeMap(f);
+    const proto={openBuilding(x,y){this.opened=[x,y];}};const op=Object.create(proto);
+    f.ui.findOpen=cfg=>cfg.id==='SeasonMapUI'?{view:{op}}:null;
+    await f.run(f.api.automationConfigure(autoConfig({win_rate:95},{enabled:false})));
+    const view=async()=>JSON.parse(JSON.stringify(await f.run(f.api.automationEvents())));
+    op.openBuilding(3,3);await advance(f,200);op.openBuilding(3,3);
+    let ev=await view();assert.deepEqual(ev.march_target,{x:3,y:3});assert.equal(ev.strike,null,'double tap does not set strike');
+    await f.run(f.api.pressTargetButton());
+    ev=await view();assert.deepEqual(ev.strike,{x:3,y:3});
+    await f.run(f.api.pressTargetButton());
+    assert.equal((await view()).strike,null,'pressing again cancels strike');
+    await f.run(f.api.pressTargetButton());
+    op.openBuilding(2,2);await advance(f,100);op.openBuilding(2,2);
+    ev=await view();assert.deepEqual(ev.march_target,{x:2,y:2});assert.equal(ev.strike,null,'switching target drops strike');
+    op.openBuilding(2,2);await advance(f,100);op.openBuilding(2,2);
+    assert.equal((await view()).march_target,null,'double tap again clears the target');
+    await f.run(f.api.stop());assert.equal(proto.openBuilding.__e0e1Strike,undefined,'unhooked on stop');
+  });
+  await test('full auto goes to the marked target as soon as it can march, even past threats, then resumes normal play',async()=>{
+    const f=autoFixture();const boss=strikeMap(f);
+    f.data.buildings.get('1_1').members=new Set([1,9]);f.data.buildings.get('1_1').ownerId=20;  // threat at my node
+    f.data.buildings.get('3_3').members=new Set([9]);
+    await f.run(f.api.target({x:3,y:3}));
+    await f.run(f.api.automationConfigure(autoArgs()));await advance(f,400);
+    let moves=f.calls.filter(c=>c[0]==='move');
+    assert.equal(moves.length,1);assert.deepEqual(JSON.parse(JSON.stringify(moves[0][1].to)),{x:3,y:3},'forced target, not the safe retreat');
+    f.me.position={x:3,y:3};f.data.buildings.get('1_1').members=new Set();f.data.buildings.get('3_3').members=new Set([1]);
+    await advance(f,1600);
+    const ev=JSON.parse(JSON.stringify(await f.run(f.api.automationEvents())));
+    assert.equal(ev.march_target,null,'reaching the target consumes it');
+  });
+  await test('semi-auto also marches to a double-tapped target, and stops after reaching it',async()=>{
+    const f=autoFixture();strikeMap(f);
+    await f.run(f.api.automationConfigure(autoConfig({win_rate:95},{enabled:false})));
+    await advance(f,400);assert.equal(f.calls.filter(c=>c[0]==='move').length,0,'semi does not seek by itself');
+    await f.run(f.api.target({x:3,y:3}));await advance(f,400);
+    let moves=f.calls.filter(c=>c[0]==='move');
+    assert.equal(moves.length,1);assert.deepEqual(JSON.parse(JSON.stringify(moves[0][1].to)),{x:3,y:3});
+    f.me.position={x:3,y:3};f.data.buildings.get('3_3').members=new Set([1]);
+    await advance(f,1600);
+    assert.equal((await f.run(f.api.automationEvents())).march_target,null);
+    f.me.position={x:1,y:1};await advance(f,2000);
+    assert.equal(f.calls.filter(c=>c[0]==='move').length,1,'no further marches once the target is done');
+  });
+  await test('semi-auto strike marches like full auto and leaves when the challenge misses',async()=>{
+    const f=autoFixture();strikeMap(f);
+    await f.run(f.api.automationConfigure(autoConfig({win_rate:95},{enabled:false})));
+    await f.run(f.api.strike({x:3,y:3}));await advance(f,400);
+    assert.equal(f.calls.filter(c=>c[0]==='move').length,1);
+    f.me.position={x:3,y:3};f.data.buildings.get('3_3').members=new Set([1,2,9]);
+    await advance(f,1600);
+    const moves=f.calls.filter(c=>c[0]==='move');
+    assert.equal(moves.length,2);assert.equal(moves[1][1].to.x,2);
+  });
+  await test('full auto keeps fighting when the marked target cannot be marched to',async()=>{
+    const f=autoFixture();strikeMap(f);
+    f.data.buildings.get('1_1').members=new Set([1,2]);
+    f.scene.sourceMap.navPath=(x1,y1,x2,y2)=>x2===3?[]:[{x:x1,y:y1},{x:x2,y:y2}];
+    await f.run(f.api.automationConfigure(autoArgs()));
+    await f.run(f.api.target({x:3,y:3}));await advance(f,400);
+    assert.equal(f.calls.filter(c=>c[0]==='move').length,0);
+    assert.match((await f.run(f.api.automationEvents())).auto.status,/指定目标暂不可行军；本节点可杀/);
+  });
+  // ── 第五期 ──
+  await test('revive spam: learns where a legion enters, then fires every 30ms while a beatable enemy waits to enter there',async()=>{
+    const f=controlledFixture();f.me.position={x:1,y:1};f.enemy.position={x:1,y:1};f.enemy.state=0;f.enemy.dieNum=1;
+    f.context.SEASON_MAP={setValue(){}};
+    await f.run(f.api.automationConfigure(autoConfig({win_rate:95,revive_spam:true,revive_spam_ms:30,calibrate:true,lead_ms:150})));
+    f.context.SEASON_MAP.setValue({});await advance(f,0);
+    f.enemy.state=1;f.context.SEASON_MAP.setValue({});await advance(f,0);
+    assert.deepEqual(JSON.parse(JSON.stringify((await f.run(f.api.automationEvents())).learned.spawns)),{20:{'1_1':1}});
+    const before=f.packets.length;
+    f.enemy.state=0;f.enemy.position=null;f.data.buildings.get('1_1').members=new Set([1]);
+    f.context.SEASON_MAP.setValue({});
+    await advance(f,300);
+    const spamShots=f.packets.length-before;
+    assert(spamShots>=8 && spamShots<=12,'about 10 shots in 300ms, got '+spamShots);
+    f.enemy.state=1;await advance(f,300);
+    assert(f.packets.length-before<=spamShots+3,'stops once the enemy has entered');
+  });
+  await test('revive spam stays off by default',async()=>{
+    const f=controlledFixture();f.me.position={x:1,y:1};f.enemy.position={x:1,y:1};f.enemy.state=0;f.enemy.dieNum=1;
+    f.data.buildings.get('1_1').members=new Set([1]);
+    await f.run(f.api.automationConfigure(autoConfig({win_rate:95})));
+    await advance(f,500);assert.equal(f.packets.length,0);
+  });
+  await test('auto tune: first shot rejected and second accepted raises that barrier by 5ms',async()=>{
+    const f=controlledFixture();f.me.state=2;f.move.arrive=100400;
+    f.data.buildings.set('2_2',{members:new Set([2])});
+    await f.run(f.api.automationConfigure(autoConfig({calibrate:true,lead_ms:150,interval_ms:200,auto_tune:true})));
+    await advance(f,300);assert.equal(f.packets.length,2);
+    f.packets[0].resolve({err:{code:7,error:'not yet'},resp:{}});f.packets[1].resolve({err:null,resp:{}});
+    await f.run(f.api.candidates());
+    assert.equal((await f.run(f.api.automationEvents())).learned.tune.arrival,5);
+  });
+  async function runBursts(f,n,firstOk){
+    for(let i=0;i<n;i++){
+      const base=f.packets.length;
+      f.me.state=2;f.move.arrive=f.context.Date.now()+500;
+      await advance(f,600);
+      const sent=f.packets.slice(base);
+      sent.forEach((p,k)=>p.resolve(k===0 && firstOk || k===1 && !firstOk || sent.length===1?{err:null,resp:{}}:{err:{code:7,error:'no'},resp:{}}));
+      await f.run(f.api.candidates());
+    }
+  }
+  await test('adaptive shots: 12 bursts won by the first shot switch arrivals to the early single shot',async()=>{
+    const f=controlledFixture();f.data.buildings.set('2_2',{members:new Set([2])});
+    await f.run(f.api.automationConfigure(autoConfig({calibrate:true,lead_ms:150,interval_ms:200,adaptive_shots:true})));
+    await runBursts(f,12,true);
+    assert.equal((await f.run(f.api.automationEvents())).timing.shot_modes.arrival,'early');
+    const base=f.packets.length;await runBursts(f,1,true);
+    assert.equal(f.packets.length-base,1,'single early shot');
+    const rows=JSON.parse(JSON.stringify((await f.run(f.api.candidates())).attack_requests));
+    assert.equal(rows[rows.length-1].shot,1);
+  });
+  await test('adaptive shots: bursts won only by the second shot switch to the late single shot',async()=>{
+    const f=controlledFixture();f.data.buildings.set('2_2',{members:new Set([2])});
+    await f.run(f.api.automationConfigure(autoConfig({calibrate:true,lead_ms:150,interval_ms:200,adaptive_shots:true})));
+    await runBursts(f,12,false);
+    assert.equal((await f.run(f.api.automationEvents())).timing.shot_modes.arrival,'late');
+    const base=f.packets.length;await runBursts(f,1,false);
+    assert.equal(f.packets.length-base,1,'single late shot');
+    const row=JSON.parse(JSON.stringify((await f.run(f.api.candidates())).attack_requests)).pop();
+    assert.equal(row.shot,2);assert.equal(row.planned_send,row.event_at-150+20,'late shot = early time + gap');
+  });
+  await test('adaptive shots are off by default',async()=>{
+    const f=controlledFixture();f.data.buildings.set('2_2',{members:new Set([2])});
+    await f.run(f.api.automationConfigure(autoConfig({calibrate:true,lead_ms:150,interval_ms:200})));
+    await runBursts(f,13,true);
+    const base=f.packets.length;await runBursts(f,1,true);
+    assert.equal(f.packets.length-base,2);
+  });
   console.log('Original UI eligibility source: '+(process.env.BLOODMOON_GAME_SOURCE || (originalSpeedCheck ? 'verified from output game.js' : 'not available; fallback fixture')));
   console.log('All offline bloodmoon JS fixtures passed');
 })().catch(e=>{console.error(e);process.exitCode=1;});

@@ -1,7 +1,6 @@
 """血月原版地图（Tiled TMX）解析与回放底图数据。
 
-素材由 tools/season_assets.py 下载到 logs/season_assets/（本机使用，不入库）。
-回放页只引用本机 PNG 的相对路径；素材不存在时回放退回纯色六边形。
+素材放在 logs/season_assets/。默认内嵌到回放页，缺少素材时使用纯色六边形。
 """
 from __future__ import annotations
 
@@ -99,7 +98,6 @@ def _data_uri(path: Path, scale: float = 1.0) -> str:
     import base64
     import hashlib
     import io
-    from PIL import Image
     path = Path(path)
     try:
         stat = path.stat()
@@ -109,6 +107,13 @@ def _data_uri(path: Path, scale: float = 1.0) -> str:
             return 'data:image/webp;base64,' + cached.read_text(encoding='ascii')
     except OSError:
         cached = None
+    try:
+        from PIL import Image, features
+    except ImportError:
+        features = None
+    # 精简发行包不带 Pillow。浏览器可按 TMX 和精灵表中的尺寸绘制原始 PNG。
+    if features is None or not features.check('webp'):
+        return 'data:image/png;base64,' + base64.b64encode(path.read_bytes()).decode('ascii')
     image = Image.open(path).convert('RGBA')
     image = image.resize((max(1, round(image.width * scale)), max(1, round(image.height * scale))), Image.LANCZOS)
     buffer = io.BytesIO()

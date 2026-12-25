@@ -52,6 +52,35 @@ def test_replay_art_uses_tmx_layers_and_building_prefabs(tmp_path):
     assert art['tileUiOffsetY'] == -12 and all(entry[0].startswith('data:image/webp') for entry in art['images'])
 
 
+def test_rebuild_picks_up_new_assets_without_reloading_events(tmp_path, monkeypatch):
+    from package.plugin_manager import season_recording_replay as replay
+    from package.plugin_manager import season_map_art
+    folder = tmp_path / 'season_recordings' / 'session'
+    folder.mkdir(parents=True)
+    (folder / 'events.jsonl').write_text('', encoding='utf-8')
+    monkeypatch.setattr(replay, 'build_replay', lambda events: {'geometry': {'mapResId': 'map01/map01'}})
+    assert 'art' not in replay._base_replay(folder)
+    monkeypatch.setattr(replay, 'build_replay', lambda events: pytest.fail('重复解析录制'))
+    assets = tmp_path / 'season_assets'
+    (assets / 'tmx').mkdir(parents=True)
+    (assets / 'tmx' / 'map01__map01.tmx').write_text(
+        '<map width="1" height="1" tilewidth="1" tileheight="1">'
+        '<tileset firstgid="1" name="ground"><tile id="0"><image width="1" height="1" source="tile.png"/>'
+        '</tile></tileset><layer name="ground"><data encoding="csv">1</data></layer></map>', encoding='utf-8')
+    assert 'art' not in replay._base_replay(folder)
+    from PIL import Image
+    (assets / 'png').mkdir()
+    tile = assets / 'png' / 'map01__tile.png'
+    Image.new('RGB', (1, 1), 'blue').save(tile)
+    # 发行包排除 Pillow，原图仍能嵌进回放。
+    with monkeypatch.context() as m:
+        m.setitem(sys.modules, 'PIL', None)
+        art = replay._base_replay(folder)['art']
+        assert art['images'][0][0].startswith('data:image/png;base64,')
+    assert replay._base_replay(folder)['art']['images'][0][0].startswith('data:image/webp;base64,')
+    assert not (season_map_art.ASSET_DIR / 'tmx').exists()
+
+
 def test_merge_follows_game_patch_rules():
     state = {'roles': {'1': {'name': 'a', 'state': 1, 'position': {'x': 1, 'y': 2}}, '2': {'name': 'b'}}, 'list': [1, 2]}
     merge(state, {'roles': {'1': {'state': 2, 'position': {'x': 5}}, '2': None, '3': {'name': 'c'}}, 'list': [9]})
@@ -133,6 +162,23 @@ class FakePanel:
         self.refreshed += 1
 
 
+def test_disable_drains_trailing_events_and_acknowledges_before_idle(tmp_path):
+    transport = FakeTransport([[], [{'seq':1,'sid':'S1','kind':'session','wall':1000,
+                                     'data':json.dumps({'warId':'W9'})}]])
+    feature = SeasonRecordingFeature(transport, FakeState(), FakePanel(), root=tmp_path)
+
+    async def run():
+        await feature.poll({'bloodmoon':{'recording':{'enabled':True}}})
+        await feature.poll({})
+        await feature.poll({})
+        assert transport.calls[-1] == ('pull', {'ack':1,'instance':'I1'})
+        count = len(transport.calls)
+        await feature.poll({})
+        assert len(transport.calls) == count
+
+    asyncio.run(run())
+
+
 def test_feature_pulls_acks_writes_and_builds_replay(tmp_path):
     def ev(seq, kind, **extra):
         return {'seq': seq, 'sid': 'S1', 'kind': kind, 'wall': 1_000 + seq * 1000, 'st': 0, 'size': 10, **extra}
@@ -186,8 +232,8 @@ def test_panel_switches_live_in_groups_and_save_instantly(tmp_path):
     assert not hasattr(panel, 'attack_save')
     panel.attack_interval.setValue(90)
     assert store.snapshot()['bloodmoon']['attack']['interval_ms'] == 90
-    panel.speed_times.setValue(7)
-    assert store.snapshot()['bloodmoon']['speed_up']['max_times'] == 7
+    panel.speed_interval.setValue(0.75)
+    assert store.snapshot()['bloodmoon']['speed_up']['interval_seconds'] == 0.75
     panel.record_enabled.setChecked(True)
     assert store.snapshot()['bloodmoon']['recording']['enabled'] is True
     assert '录制待命' in panel.master_status.text()

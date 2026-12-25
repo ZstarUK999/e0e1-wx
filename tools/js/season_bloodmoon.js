@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name 血月战场·战旗探测／赶路／挑战／隐匿行军显示
-// @description 读取已同步的旗帜、行军和队列数据；显示隐匿玩家头像及原生行军路线；赶路、UI触发挑战与撤离走游戏原生界面按钮；提前量循环挑战直接调用游戏接口。
+// @description 血月半自动与刨地模式。按全局设置使用游戏界面事件或提前量循环，支持边界鼎标注与自动撤离。
 // @match *
 // @run-at document-start
 // @e0e1-mode runtime_toggle
@@ -16,7 +16,7 @@
 //   · 仅显示客户端已同步数据，不改角色状态；提前窗口允许请求，由服务端判定开战资格。
 
 await (async function () {
-  var g = globalThis, VERSION = '2026-12-14-bloodmoon-ui-trigger-v39', restored = null;
+  var g = globalThis, VERSION = '2026-12-20-bloodmoon-resilience-v48', restored = null;
   if (g.e0e1Season) {
     if (g.e0e1Season.version === VERSION) return;
     var previous = await g.e0e1Season.diagnose();
@@ -343,27 +343,24 @@ await (async function () {
     return groups;
   }
 
-  async function playerPower(args) {
-    var id = Number(args && args.roleId);
-    if (!Number.isSafeInteger(id) || id <= 0) return bad('玩家ID无效');
-    if (!lib.defs) lib.defs = await chunk('define-index.ts');
-    var service = lib.defs.GameService;
-    if (!service || typeof service.getRolePreviewInfo !== 'function') return bad('玩家资料接口尚未就绪');
-    // Read-only, bounded separately from attack/speed request state.
-    var reply = await new Promise(function(resolve, reject) {
-      var timer = setTimeout(function() { reject(new Error('玩家战力查询超时')); }, 8000);
-      Promise.resolve().then(function() { return service.getRolePreviewInfo({targetId:id}); })
-        .then(function(value) { clearTimeout(timer); resolve(value); },
-          function(error) { clearTimeout(timer); reject(error); });
-    });
-    if (!reply || reply.code !== 0 || typeof reply.getData !== 'function')
-      return bad('玩家战力查询失败：' + String(reply && (reply.error || reply.code)));
-    var preview = reply.getData().preview;
-    if (!preview || Number(preview.id) !== id) return bad('玩家资料ID不匹配');
-    var power = Number(preview.fightPower);
-    if (preview.fightPower == null || !Number.isFinite(power) || power < 0)
-      return bad('玩家资料未下发战力');
-    return done({roleId:id, power:power});
+  // 仅读取本账号已收到的资料，不遍历请求玩家详情。
+  function applyCapturedPower(groups) {
+    var replies=g.__e0e1Passive?.replies;
+    if(!replies || !g.ROLE)return;
+    var account=String(g.ROLE.id)+':'+String(Number(g.ROLE.legion?.legionId)||0);
+    var byId=new Map();
+    for(var entry of replies.values()){
+      if(entry.cmd==='game_getrolepreviewinfo' && entry.account===account)
+        byId.set(Number(entry.params.targetId),entry);
+    }
+    for(var group of groups)for(var member of group.members){
+      var hit=byId.get(member.roleId);
+      if(!hit)continue;
+      var preview=hit.data?.preview;
+      if(Number(preview?.id)===member.roleId && Number.isFinite(preview.fightPower) && preview.fightPower>=0){
+        member.profile_power=preview.fightPower;
+      }
+    }
   }
 
   async function flags() {
@@ -373,7 +370,7 @@ await (async function () {
     var data = mapData();
     var now = await serverNow();
     var source = 'none', groups = [];
-    if (data && data.roles && data.roles.size) { source = 'season_map'; groups = groupsFromMap(data); }
+    if (data && data.roles && data.roles.size) { source = 'season_map'; groups = groupsFromMap(data); applyCapturedPower(groups); }
     else {
       var preview = groupsFromPreview(m);
       if (preview) { source = 'preview_signup'; groups = preview; }
@@ -479,8 +476,7 @@ await (async function () {
     if(!id || !legionId)return bad('当前角色未加入阴司或身份数据尚未就绪');
     var modules=await chunk('module-manager.ts'), base=await chunk('base-module.ts');
     var legion=modules.GET_MODULE(base.ModuleLocalType.LEGION);
-    if(!legion || typeof legion.sendGetLegionInfo!=='function')return bad('本阴司完整成员接口尚未就绪');
-    var info=await legion.sendGetLegionInfo(legionId);
+    var info=legion && legion.legionInfo;
     if(num(g.ROLE && g.ROLE.id)!==id || num(g.ROLE && g.ROLE.legion && g.ROLE.legion.legionId)!==legionId)
       return bad('查询期间角色或阴司发生变化，请重试');
     if(!info || num(info.id)!==legionId || !info.members)return bad('本阴司成员列表未返回或ID不匹配');
@@ -514,7 +510,7 @@ await (async function () {
     var cooldownUntil=state.lastSpeedAt ? state.lastSpeedAt+interval*1000 : 0;
     var item=conf.MarchSpeedUpItem, itemReady=false, itemNeed='';
     if(Array.isArray(item) && item.length>=2){
-      try {itemReady=num(lib.helper.getItemCount(item[0]),-1)>=num(item[1]);}catch(e){traceException('item.exception',e);}
+      try {itemReady=num(lib.helper.getItemCount(item[0]),-1)>=num(item[1])+autoGoldReserve();}catch(e){traceException('item.exception',e);}
       itemNeed=item[0]+'×'+item[1];
     }
     var reasons=[];
@@ -522,7 +518,7 @@ await (async function () {
     if(!isFinite(interval) || interval<0)reasons.push('加速间隔配置未就绪');
     if(num(me.state)!==2 || !move || !move.to)reasons.push('当前没有正在进行的行军');
     if(remainMs<8000)reasons.push('剩余不足8秒，不再赶路');
-    if(cooldownUntil>now)reasons.push('等待赶路间隔（剩余'+Math.ceil((cooldownUntil-now)/1000)+'秒）');
+    if(cooldownUntil>now+(args._automation_epoch!==undefined?num(args.lead_ms):0))reasons.push('等待赶路间隔（剩余'+Math.ceil((cooldownUntil-now)/1000)+'秒）');
     if(!itemReady)reasons.push('赶路道具不足（'+itemNeed+'）');
     if(finalWindow && state.finalSpeedAttempted)reasons.push('本次行军已尝试最后一次赶路');
     return done({war_id:m.enteredMapId,march_key:state.marchKey,server_now:now,
@@ -538,7 +534,7 @@ await (async function () {
   async function speedUp(args) {
     args=args || {};
     if(state.pending)return bad('上一条命令尚未结束','waiting');
-    if(state.uncertain)return bad('前次操作结果未知，已停止自动操作','uncertain');
+    if(state.uncertain && args._automation_epoch===undefined)return bad('前次操作结果未知，已停止自动操作','uncertain');
     state.pending=true;state.dispatched=false;
     try {
       var fresh=await march(args);
@@ -555,29 +551,56 @@ await (async function () {
       // No await between the final state check and dispatch.
       var me=myRole(),data=mapData(),move=data && data.moveInfos && me && data.moveInfos.get(me.id);
       var now=Number(lib.clock.serverTime),remaining=move?num(move.arrive)-now:0;
+      if(args._automation_epoch!==undefined && remaining<num(constants()?.MarchSpeedUpMinTime)*1000)
+        return bad('低于游戏加速时间下限','unavailable');
       if(!me || num(me.state)!==2 || !move || !move.to || !isFinite(now) || now<=0 || remaining<8000 ||
           String(module_().enteredMapId)!==String(fresh.war_id) ||
           marchIdentity(module_(),me,move)!==fresh.march_key)return bad('发送前行军状态已变化','waiting');
       var finalAttempt=remaining<=10000;
       if(finalAttempt && state.finalSpeedAttempted)return bad('本次行军已尝试最后一次赶路','waiting');
       if(finalAttempt)state.finalSpeedAttempted=true;
+      var previousSpeed=state.lastSpeedAt;
       state.lastSpeedAt=now;
       trace('speed.preflight',{warId:fresh.war_id,remaining:remaining,finalAttempt:finalAttempt,
         intervalSeconds:fresh.speed_up.interval_seconds,times:state.speedTimes,limit:limit});
       if(args._automation_epoch!==undefined)automationEvent('speed_sent',{message:'发起赶路',request_seq:++automation.speedSeq,
         march_key:state.marchKey,war_id:fresh.war_id,remaining_ms:remaining,interval_seconds:fresh.speed_up.interval_seconds});
+      noteSpeedSent(move);
+      var arriveBefore=num(move.arrive);
       var receipt=await directRequest('moveSpeedUp',{warId:fresh.war_id});
+      try{collectMoveSamples();}catch(error){traceException('timing.sample.exception',error);}
       var failure=checkReceipt(receipt,'赶路');
+      if(failure && failure.status==='uncertain' && args._automation_epoch!==undefined)
+        return speedOutcomeUnknown(arriveBefore,previousSpeed,failure.message);
       if(failure){
         // A definite rejection consumed no successful speed-up. Recheck after
         // the configured interval; the final-window attempt is never repeated.
-        if(failure.status==='rejected')return {ok:false,status:'retry_later',message:failure.message};
+        if(failure.status==='rejected'){
+          if(args._automation_epoch!==undefined)state.lastSpeedAt=previousSpeed;
+          return {ok:false,status:'retry_later',message:failure.message};
+        }
         return failure;
       }
       state.speedTimes++;
       return done({confirmed:true,times:state.speedTimes,mode:'direct',final_attempt:finalAttempt});
-    }catch(e){return bad((e && e.message)||e,state.dispatched?'uncertain':'unavailable');}
+    }catch(e){
+      if(state.dispatched && args._automation_epoch!==undefined)return speedOutcomeUnknown(arriveBefore,previousSpeed,(e && e.message)||String(e));
+      return bad((e && e.message)||e,state.dispatched?'uncertain':'unavailable');
+    }
     finally{state.pending=false;}
+  }
+  // 自动加速的回执超时或丢失（小概率）：不锁死整场，看到达时刻是否已经提前来判断是否生效；没生效就稍后重试。
+  function speedOutcomeUnknown(arriveBefore, previousSpeed, message) {
+    state.uncertain=false;
+    var me=myRole(), data=mapData(), move=me && data && data.moveInfos && data.moveInfos.get(me.id);
+    if(arriveBefore>0 && move && num(move.arrive)>0 && num(move.arrive)<arriveBefore-500){
+      state.speedTimes++;
+      automationEvent('speed_unknown_applied',{message:String(message),arrive_before:arriveBefore,arrive:num(move.arrive)},'WARNING');
+      return done({confirmed:true,times:state.speedTimes,mode:'direct',verified_by_arrive:true});
+    }
+    state.lastSpeedAt=previousSpeed;
+    automationEvent('speed_unknown_retry',{message:String(message)},'WARNING');
+    return {ok:false,status:'retry_later',wait_ms:2000,message:'赶路回执未知，未见生效，稍后重试'};
   }
 
   // ── 只读：当前节点候选 ──
@@ -606,22 +629,489 @@ await (async function () {
     return {window_ms:10000,sample_count:count,mean_rtt_ms:count?sum/count:null,
       mean_one_way_ms:count?sum/count/2:null};
   }
-  function effectiveAttackLead(args) {
+  // ── 胜率模型（3334 场实战拟合，见 docs/bloodmoon-auto-plan.md）──
+  // 等效战力 = 本体战力 × 赛季伤害倍率^β × 耐力系数；P(攻方胜) = logistic(c + α·ln(攻方等效/守方等效))。
+  // 我方主动出手不计攻方优势（c=0）；判断"会不会被打"时对方是攻方（c=0.819）。
+  var WIN={c:0.8186,alpha:13.2478,beta:0.41217,knots:[1,10,20,30,40,50,60,70,80,90,100],
+    u:[-0.9956,-0.8473,-0.4919,-0.4010,-0.3372,-0.1949,-0.1949,-0.1318,-0.0717,-0.0545,0]};
+  var seasonMultCache={source:null,levels:null};
+  function seasonLevelRows() {
+    var cfg=lib.data && lib.data.SeasonWarRestraintLevelUpCfg;
+    if(!cfg)return null;
+    if(seasonMultCache.source===cfg)return seasonMultCache.levels;
+    // The game reads `SeasonWarRestraintLevelUpCfg.list` filtered by globalSeason.id; we take the newest season present.
+    var src=cfg.list || cfg.config || cfg, rows=[], bySeason={};
+    if(Array.isArray(src))rows=src; else each(src,function(row){if(row && typeof row==='object')rows.push(row);});
+    rows.forEach(function(row){
+      if(row.level===undefined)return;
+      var season=num(row.seasonId), attrs={};
+      (row.attr || []).forEach(function(a){each(a,function(v,k){attrs[k]=num(v)/1e4;});});
+      (bySeason[season]=bySeason[season] || {})[num(row.level)]=attrs;
+    });
+    var seasons=Object.keys(bySeason).map(Number).sort(function(a,b){return a-b;});
+    var wanted=num(module_() && (module_().seasonId || module_().globalSeason && module_().globalSeason.id));
+    seasonMultCache.source=cfg;
+    seasonMultCache.levels=bySeason[wanted] || bySeason[seasons[seasons.length-1]] || null;
+    return seasonMultCache.levels;
+  }
+  function seasonMultiplier(level) {
+    var rows=seasonLevelRows(), a=rows && rows[Math.max(0,Math.round(num(level)))];
+    if(!a)return 1;
+    var dmg=num(a['200103']), rate=num(a['200105']), crit=num(a['200107']);
+    return (1+dmg)*(1+Math.max(0.05,rate)*crit);
+  }
+  function energyFactor(energy) {
+    var e=Math.max(1,Math.min(100,num(energy,100))), k=WIN.knots, u=WIN.u;
+    for(var i=1;i<k.length;i++)if(e<=k[i]){
+      var t=(e-k[i-1])/(k[i]-k[i-1]);return Math.exp(u[i-1]+t*(u[i]-u[i-1]));
+    }
+    return 1;
+  }
+  function effectivePower(role) {
+    var base=num(role && role.planPower && role.planPower[0]) || num(role && role.power);
+    if(base<=0)return 0;
+    return base*Math.pow(seasonMultiplier(role.flagLv),WIN.beta)*energyFactor(role.energy);
+  }
+  // Probability that `attacker` beats `defender` when attacker starts the fight.
+  function attackWinProbability(attacker,defender,attackerBonus) {
+    var a=effectivePower(attacker), d=effectivePower(defender);
+    if(a<=0 || d<=0)return 0;
+    var z=(attackerBonus?WIN.c:0)+WIN.alpha*Math.log(a/d);
+    return 1/(1+Math.exp(-z));
+  }
+  // Win probability when *I* challenge `target` (no attacker bonus, as decided).
+  function myAttackWin(me,target) { return attackWinProbability(me,target,false); }
+  // Probability that I survive when `enemy` challenges me (enemy keeps the attacker bonus).
+  function mySurvival(me,enemy) { return 1-attackWinProbability(enemy,me,true); }
+
+  // Diagnostics: win probability, survival and relation verdict for one role (used by tests and the panel).
+  function winCheck(args) {
+    var data=mapData(), me=myRole(), role=data && data.roles && data.roles.get(num(args && args.roleId)), m=module_();
+    if(!me || !role)return done({ok:false});
+    var side=num(m && m.getSeasonMapMySideId && m.getSeasonMapMySideId()) || num(me.lId);
+    var attack=Object.assign({},automation.config && automation.config.attack || {},args && args.win_rate!==undefined?{win_rate:args.win_rate}:{});
+    return done({ok:true,win:myAttackWin(me,role),survive:mySurvival(me,role),relation:relationOf(role.lId,side),
+      allowed:targetEligible(me,role,attack,side),my_effective:effectivePower(me),effective:effectivePower(role)});
+  }
+  // ── 阴司关系：敌对 / 中立 / 友方（插件管理器里设置）──
+  var relationState={war:null,diggers:{}};
+  function relationConfig() { return automation && automation.config && automation.config.relations || null; }
+  function relationOf(lId, side) {
+    var cfg=relationConfig(), id=num(lId);
+    if(id>0 && id===num(side))return 'self';
+    if(!cfg)return 'enemy';
+    var value=cfg.legions && cfg.legions[String(id)];
+    return value==='ally' || value==='neutral' || value==='enemy' ? value : (cfg.default==='neutral'?'neutral':'enemy');
+  }
+  // Remember ally roles seen fighting guards on buildings owned by my side ("刨我方鼎").
+  function observeAllyDiggers(data, side, now) {
+    var m=module_();
+    if(!data || !data.buildings || side<=0)return;
+    if(relationState.war!==(m && m.enteredMapId)){relationState.war=m && m.enteredMapId;relationState.diggers={};}
+    relationState.observedAt=now || clockNow();
+    data.buildings.forEach(function(building){
+      if(num(building && building.ownerId)!==side || !building.battleInfo || !building.battleInfo.forEach)return;
+      building.battleInfo.forEach(function(battle,rid){
+        var role=data.roles && data.roles.get(rid), tId=num(battle && battle.tId);
+        if(role && tId>0 && tId<100000 && relationOf(role.lId,side)==='ally')relationState.diggers[rid]=now || clockNow();
+      });
+    });
+  }
+  // May I attack this role at all (relations only; win probability is checked separately)?
+  function relationAllows(role, side, now) {
+    var rel=relationOf(role && role.lId, side), cfg=relationConfig();
+    if(rel==='self')return false;
+    if(rel!=='ally')return true;
+    var line=num(cfg && cfg.ally_farm_line_wan)*10000;
+    if(line<=0 || unflaggedPower(role)>=line)return false;
+    var clock=num(now) || clockNow();
+    if(!relationState.observedAt || Math.abs(clock-relationState.observedAt)>500){
+      relationState.observedAt=clock;observeAllyDiggers(mapData(), side, clock);
+    }
+    var seen=relationState.diggers[role.id];
+    if(!seen)return false;
+    return cfg.ally_farm_rule==='grudge' || num(now)-seen<=8000;
+  }
+  function relationRank(role, side) { return relationOf(role && role.lId, side)==='neutral'?1:0; }
+  // Shared eligibility for every target picker: relations, win rate (when configured) and the power cap.
+  function targetEligible(me, role, args, side) {
+    if(!me || !role)return false;
+    var mine=unflaggedPower(me) || num(me.power), power=unflaggedPower(role) || num(role.power), limit=num(args && args.power_limit);
+    var rate=num(args && args.win_rate)/100;
+    if(mine<=0 || power<=0)return false;
+    if(rate>0){
+      if(!relationAllows(role, side, clockNow()))return false;
+      if(limit>0 && power>=limit)return false;
+      return myAttackWin(me,role)>=rate;
+    }
+    var ceiling=limit>0?Math.min(mine,limit):mine;
+    return power<ceiling;
+  }
+
+  // ── 落地延迟校准：发出时刻（游戏时钟）→ 服务器处理时刻 ──
+  // 实测：请求到达即处理（时间戳不对齐任何帧），下发约每 75ms 攒批。RTT/2 混入了攒批等待和游戏时钟偏差，
+  // 所以直接用带服务器时间戳的回执测量：挑战（我方开战时刻）、加速（2×新到达−旧到达）、行军（出发时刻）。
+  var timing={samples:{challenge:[],speed:[],march:[]},pendingSpeed:null,pendingMarch:null,
+    bursts:{},shotStats:{},hook:{map:null,originals:null},patchQueued:false};
+  var KIND_OFFSET={challenge:0,speed:10,march:0};
+  function clockNow() { return num(lib.clock && lib.clock.serverTime); }
+  function percentile(sorted,p) {
+    if(!sorted.length)return 0;
+    return sorted[Math.min(sorted.length-1,Math.max(0,Math.round(p*(sorted.length-1))))];
+  }
+  function addLandingSample(kind,value,meta) {
+    if(!(value>5 && value<3000) || !timing.samples[kind])return false;
+    var list=timing.samples[kind];list.push(Math.round(value));
+    if(list.length>20)list.shift();
+    automationEvent('landing_sample',Object.assign({kind:kind,value:Math.round(value),count:list.length},meta||{}),'DEBUG');
+    return true;
+  }
+  function landingEstimate(kind,fallback) {
+    var own=timing.samples[kind] || [], values=own.slice(), source=kind;
+    if(values.length<5){
+      // Borrow other request kinds, shifted by their measured (or default) systematic offset.
+      var ownMedian=own.length>=3?percentile(own.slice().sort(function(a,b){return a-b;}),.5):null;
+      Object.keys(timing.samples).forEach(function(other){
+        var list=timing.samples[other];
+        if(other===kind || !list.length)return;
+        var shift=KIND_OFFSET[kind]-KIND_OFFSET[other];
+        if(ownMedian!==null && list.length>=3)shift=ownMedian-percentile(list.slice().sort(function(a,b){return a-b;}),.5);
+        list.forEach(function(v){values.push(v+shift);});
+      });
+      source='pooled';
+    }
+    if(values.length<5){
+      var base=Math.max(0,Math.min(10000,num(fallback,150)));
+      return {low:base,high:base+15,median:base,count:own.length,source:'fallback'};
+    }
+    values.sort(function(a,b){return a-b;});
+    return {low:percentile(values,.1),high:percentile(values,.9),median:percentile(values,.5),count:own.length,source:source};
+  }
+  function barrierFor(args,kind) {
+    var tuned=args && args.auto_tune?tuneOffset(kind || 'arrival'):0;
+    if(kind==='guard')return num(args && args.barrier_guard_ms,10)+tuned;
+    if(kind==='battle')return num(args && args.barrier_battle_ms,0)+tuned;
+    return num(args && args.barrier_arrival_ms,0)+tuned;
+  }
+  function shotGap(args) {
+    var configured=num(args && args.shot_gap_ms);
+    if(configured>0)return configured;
+    var e=landingEstimate('challenge',args && args.lead_ms);
+    return Math.max(10,e.high-e.low+5);
+  }
+  // Lead for an event of the given kind: send at event + barrier - low landing delay.
+  function calibratedLead(args,kind,requestKind) {
+    return landingEstimate(requestKind || 'challenge',args && args.lead_ms).low-barrierFor(args,kind);
+  }
+  function battleKindFor(m,role) {
+    try {
+      var battle=m && typeof m.seasonMapFindBattleByRoleId==='function' && m.seasonMapFindBattleByRoleId(role.id);
+      // Same rule as the game's getBuildingOpSnapshot: 0 < tId < 100000 is a guard (robot) defender.
+      return battle && num(battle.tId)>0 && num(battle.tId)<100000 ? 'guard' : 'battle';
+    } catch(error){return 'battle';}
+  }
+  // Busy-wait the last few milliseconds: timers in the game thread can fire a frame late.
+  function spinUntil(target,maxMs) {
+    var stop=latencyNow()+Math.max(0,maxMs||20), guard=0, start=clockNow();
+    // Give up quickly when the clock does not advance inside one task (it never will then).
+    while(clockNow()<target && latencyNow()<stop && ++guard<5000000){
+      if(guard===20000 && clockNow()===start)break;
+    }
+    return clockNow();
+  }
+  function collectChallengeSamples() {
+    var m=module_(), me=myRole();
+    if(!m || !me || typeof m.seasonMapFindBattleByRoleId!=='function')return;
+    var battle;
+    try {battle=m.seasonMapFindBattleByRoleId(me.id);} catch(error){return;}
+    var start=num(battle && battle.startTime);
+    if(!start || num(battle.tId)===num(me.id))return;
+    for(var i=state.attackRequests.length-1;i>=0;i--){
+      var row=state.attackRequests[i];
+      if(row.sampled || !row.sent_clock || row.roleId!==num(battle.tId) || row.selfId!==num(me.id))continue;
+      if(row.status!=='accepted' && row.status!=='late_accepted')continue;
+      if(start<row.sent_clock || start>row.sent_clock+3000)continue;
+      row.sampled=true;row.start_time=start;
+      if(row.event_at)row.landing_offset=start-row.event_at;
+      addLandingSample('challenge',start-row.sent_clock,{request_seq:row.seq,shot:row.shot});
+      automationEvent('shot_landed',{request_seq:row.seq,shot:row.shot,roleId:row.roleId,event:row.event_kind,
+        event_at:row.event_at,start_time:start,landing_offset:row.landing_offset,sent_clock:row.sent_clock,
+        planned_send:row.planned_send,low:row.low,high:row.high});
+      break;
+    }
+  }
+  function noteSpeedSent(move) {
+    timing.pendingSpeed=move?{sent:clockNow(),old:num(move.arrive),at:latencyNow()}:null;
+  }
+  function noteMarchSent(move) {
+    timing.pendingMarch={sent:clockNow(),prevStart:num(move && move.start),at:latencyNow()};
+  }
+  function collectMoveSamples() {
+    var me=myRole(), data=mapData(), move=me && data && data.moveInfos && data.moveInfos.get(me.id);
+    var p=timing.pendingSpeed;
+    if(p && latencyNow()-p.at>5000)p=timing.pendingSpeed=null;
+    if(p && move && num(move.arrive)>0 && num(move.arrive)<p.old){
+      timing.pendingSpeed=null;
+      addLandingSample('speed',2*num(move.arrive)-p.old-p.sent,{old:p.old,arrive:num(move.arrive)});
+    }
+    var q=timing.pendingMarch;
+    if(q && latencyNow()-q.at>5000)q=timing.pendingMarch=null;
+    if(q && move && num(move.start)>0 && num(move.start)!==q.prevStart && num(move.start)>=q.sent-50){
+      timing.pendingMarch=null;
+      addLandingSample('march',num(move.start)-q.sent,{start:num(move.start)});
+    }
+  }
+  // ── 第五期：进场节点与敌方反应学习、复活进场连发（默认关闭）、门槛自动校准（默认关闭）──
+  function freshLearn(war) { return {war:war,states:{},arrive:{},battleEnd:{},available:{},reaction:{},spawns:{},battles:{},spam:{},tune:{}}; }
+  var learn=freshLearn(null);
+  function observeRoles() {
+    var data=mapData(), m=module_();
+    if(!data || !data.roles || !m)return;
+    if(learn.war!==m.enteredMapId)learn=freshLearn(m.enteredMapId);
+    var now=num(lib.clock && lib.clock.serverTime) || clockNow();
+    data.roles.forEach(function(role,id){
+      var st=num(role && role.state), prev=learn.states[id];
+      if(st===2){var mv=data.moveInfos && data.moveInfos.get(id);if(mv)learn.arrive[id]=num(mv.arrive);}
+      if(st===3){var end=num(m.getTimerByRole && m.getTimerByRole(role,null)?.endTime);if(end>0)learn.battleEnd[id]=end;}
+      if(prev!==undefined && prev!==st && st===1){
+        // When did this role become challengeable? Use the server event time, not when we noticed.
+        learn.available[id]=prev===2 && learn.arrive[id]?learn.arrive[id]:prev===3 && learn.battleEnd[id]?learn.battleEnd[id]:now;
+        var p=role.position;
+        if(prev===0 && p){
+          var lid=String(num(role.lId)), key=p.x+'_'+p.y, spawns=learn.spawns[lid]=learn.spawns[lid] || {};
+          spawns[key]=(spawns[key] || 0)+1;
+          automationEvent('spawn_seen',{lId:num(role.lId),node:key,count:spawns[key]},'DEBUG');
+        }
+      }
+      learn.states[id]=st;
+    });
+    each(data.buildings,function(building){
+      if(!building || !building.battleInfo || !building.battleInfo.forEach)return;
+      building.battleInfo.forEach(function(battle,attackerId){
+        var start=num(battle && battle.startTime), key=attackerId+':'+start, def=num(battle && battle.tId);
+        if(!start || learn.battles[key])return;
+        learn.battles[key]=start;
+        var since=learn.available[def];
+        if(def<100000 || !since || start<since-500 || start-since>30000)return;
+        var rows=learn.reaction[attackerId]=learn.reaction[attackerId] || [];
+        rows.push(Math.max(0,start-since));
+        if(rows.length>20)rows.shift();
+      });
+    });
+    for(var k in learn.battles)if(now-learn.battles[k]>120000)delete learn.battles[k];
+  }
+  // Fastest typical reaction (10th percentile, ms) of a role when a target becomes available; null if never seen.
+  function reactionOf(roleId) {
+    var rows=learn.reaction[roleId];
+    return rows && rows.length>=3?percentile(rows,0.1):null;
+  }
+  function reactionSummary() {
+    var ids=Object.keys(learn.reaction), out=[];
+    if(!ids.length)return out;
+    var data=battlefieldPhase()==='battle'?mapData():null;
+    ids.forEach(function(id){
+      var rows=learn.reaction[id], role=data && data.roles && data.roles.get(Number(id));
+      if(rows.length>=3)out.push({roleId:Number(id),name:String(role && role.name || ''),count:rows.length,
+        p10:Math.round(percentile(rows,0.1)),median:Math.round(percentile(rows,0.5))});
+    });
+    return out.sort(function(a,b){return a.p10-b.p10;}).slice(0,20);
+  }
+  // 复活进场连发：只在我站在某阴司实测的进场节点上、且该阴司有能打过的人处于"复活待进场"时，按短间隔连续挑战。
+  var spam={timer:null,epoch:-1};
+  function reviveSpamCandidates(m, me, data, side, args) {
+    var here=me.position && me.position.x+'_'+me.position.y, out=[];
+    if(!here)return out;
+    data.roles.forEach(function(role,id){
+      if(!role || num(role.state)!==0 || num(role.dieNum)<=0 || num(id)===num(me.id))return;
+      var spawns=learn.spawns[String(num(role.lId))] || {}, p=role.position;
+      if(!spawns[here] && !(p && p.x+'_'+p.y===here))return;
+      // Revive refills energy, so judge the entering role at full energy.
+      var entering=Object.assign({},role,{energy:100});
+      if(!targetEligible(me,entering,args,side))return;
+      out.push(role);
+    });
+    return out;
+  }
+  function reviveSpamTick(epoch) {
+    spam.timer=null;
+    var cfg=automation.config, args=cfg && cfg.attack;
+    if(epoch!==automation.epoch || !args || !args.enabled || !args.revive_spam)return;
+    var interval=Math.max(10,num(args.revive_spam_ms,30)), next=200;
+    try {
+      var m=module_(), me=myRole(), data=mapData();
+      if(m && me && data && num(me.state)===1 && !retreat.active && !state.uncertain && typeof m.startPVPBattle==='function'){
+        var side=num(m.getSeasonMapMySideId && m.getSeasonMapMySideId()) || num(me.lId);
+        var rows=reviveSpamCandidates(m,me,data,side,args), now=latencyNow();
+        rows.sort(function(a,b){return args.lowest_power_first?unflaggedPower(a)-unflaggedPower(b):unflaggedPower(b)-unflaggedPower(a);});
+        var target=rows.find(function(role){
+          var episode=learn.spam[role.id];
+          if(!episode || now-episode.last>2000)episode=learn.spam[role.id]={start:now,last:now,shots:0};
+          episode.last=now;
+          return now-episode.start<=15000;   // 每次待进场最多连发 15 秒
+        });
+        if(target && state.outstanding<16){
+          learn.spam[target.id].shots++;
+          dispatchAttack(m,me,{node:{x:me.position.x,y:me.position.y}},num(target.id),{shot:'spam',event_kind:'revive'});
+          if(learn.spam[target.id].shots===1)automationEvent('revive_spam',{roleId:num(target.id),node:me.position,interval_ms:interval});
+          next=interval;
+        }
+      }
+    } catch(error){automationEvent('revive_spam_error',{message:String(error)},'WARNING');}
+    spam.timer=setTimeout(function(){reviveSpamTick(epoch);},next);
+  }
+  function stopReviveSpam() { if(spam.timer!==null)clearTimeout(spam.timer);spam.timer=null; }
+  // 门槛自动校准：同一事件第一发被拒而第二发被受理，说明第一发落地早于门槛 → 该类门槛 +5ms；
+  // 第一发连续 10 次中 9 次以上被受理 → −2ms。只调整加在配置值之上的偏移，范围 0～50ms。
+  function tuneOffset(kind) { return num(learn.tune[kind] && learn.tune[kind].offset); }
+  function noteShotOutcome(record) {
+    var args=automation.config && automation.config.attack;
+    if(!args || !args.auto_tune || !record.burst || !record.event_kind || !(record.shot===1 || record.shot===2))return;
+    var t=learn.tune[record.event_kind]=learn.tune[record.event_kind] || {offset:0,bursts:{},history:[]};
+    var b=t.bursts[record.burst]=t.bursts[record.burst] || {};
+    b[record.shot]=/accepted/.test(record.status)?'ok':record.status==='rejected'?'no':'unknown';
+    if(!b[1] || (b[1]==='no' && !b[2]) || b.done)return;
+    b.done=true;
+    t.history.push(b[1]==='ok'?'first':b[2]==='ok'?'second':'none');
+    if(t.history.length>10)t.history.shift();
+    var before=t.offset;
+    if(b[1]==='no' && b[2]==='ok')t.offset=Math.min(50,t.offset+5);
+    else if(t.history.length>=10 && t.history.filter(function(h){return h==='first';}).length>=9)t.offset=Math.max(0,t.offset-2);
+    if(t.offset!==before)automationEvent('barrier_tuned',{kind:record.event_kind,offset_ms:t.offset,history:t.history.slice()});
+    var keys=Object.keys(t.bursts);
+    if(keys.length>64)delete t.bursts[keys[0]];
+  }
+
+  // 双发试验后改单发（attack.adaptive_shots）：每类事件（到达 / 对战结束 / 守卫结束）先双发 12 次，
+  // 只统计至少一发被受理的那几次（两发都被拒多半是目标被别人抢了，不是时机问题）：
+  // 第一发受理 ≥90% → 只发早的那一发；≤30% → 只发晚的那一发（第一发时刻 + 间隔）；其余继续双发。
+  // 单发期间连续 3 次被拒，或已用单发 5 分钟，就回到双发重新试验（网络抖动会变）。
+  var SHOT_TRIAL=12, SHOT_RETEST_MS=300000, SHOT_MISSES=3;
+  function shotState(kind) {
+    var all=learn.shots=learn.shots || {};
+    return all[kind]=all[kind] || {mode:'double',trial:[],misses:0,since:latencyNow(),bursts:{}};
+  }
+  function shotMode(args, kind) {
+    if(!args || !args.adaptive_shots)return 'double';
+    var st=shotState(kind);
+    if(st.mode!=='double' && latencyNow()-st.since>SHOT_RETEST_MS)setShotMode(kind,'double','定时重新试验');
+    return st.mode;
+  }
+  function setShotMode(kind, mode, why) {
+    var st=shotState(kind), before=st.mode;
+    st.mode=mode;st.since=latencyNow();st.misses=0;
+    if(mode==='double')st.trial=[];
+    if(before!==mode)automationEvent('shot_mode',{kind:kind,mode:mode,from:before,reason:why,trial:st.trial.slice()});
+  }
+  function noteAdaptiveShot(record) {
+    var args=automation.config && automation.config.attack;
+    if(!args || !args.adaptive_shots || !record.burst || !record.event_kind || !(record.shot===1 || record.shot===2))return;
+    var st=shotState(record.event_kind), b=st.bursts[record.burst]=st.bursts[record.burst] || {mode:record.burst_mode || 'double'};
+    var ok=/accepted/.test(record.status), no=record.status==='rejected';
+    if(!ok && !no)return;
+    b[record.shot]=ok?'ok':'no';
+    var keys=Object.keys(st.bursts);
+    if(keys.length>64)delete st.bursts[keys[0]];
+    if(b.done)return;
+    if(b.mode!=='double'){
+      b.done=true;
+      if(st.mode!==b.mode)return;
+      if(ok){st.misses=0;return;}
+      if(++st.misses>=SHOT_MISSES)setShotMode(record.event_kind,'double','单发连续 '+SHOT_MISSES+' 次被拒');
+      return;
+    }
+    var outcome=b[1]==='ok'?'first':b[1]==='no' && b[2]==='ok'?'second':b[1]==='no' && b[2]==='no'?'none':null;
+    if(!outcome)return;
+    b.done=true;
+    if(outcome==='none' || st.mode!=='double')return;
+    st.trial.push(outcome);
+    if(st.trial.length<SHOT_TRIAL)return;
+    var first=st.trial.filter(function(o){return o==='first';}).length/st.trial.length;
+    if(first>=0.9)setShotMode(record.event_kind,'early','第一发受理 '+Math.round(first*100)+'%');
+    else if(first<=0.3)setShotMode(record.event_kind,'late','第一发受理 '+Math.round(first*100)+'%');
+    else st.trial.shift();   // 继续双发，按最近 12 次滚动评估
+  }
+  function shotModes() {
+    var out={};
+    Object.keys(learn.shots || {}).forEach(function(kind){out[kind]=learn.shots[kind].mode;});
+    return out;
+  }
+
+  function onMapPatched() {
+    timing.patchQueued=false;
+    try {observeRoles();} catch(error){traceException('learn.exception',error);}
+    try {collectChallengeSamples();collectMoveSamples();}
+    catch(error){traceException('timing.sample.exception',error);}
+    // Re-plan immediately on every server delta instead of waiting for the next poll.
+    if(automation.config && automation.config.attack.enabled && automation.config.attack.mode==='predictive' &&
+        automation.config.attack.calibrate && !retreat.active){
+      if(automation.attackTimer!==null){clearTimeout(automation.attackTimer);automation.attackTimer=null;}
+      attackTick(automation.epoch);
+    }
+  }
+  function hookTimingMap() {
+    var target=g.SEASON_MAP;
+    if(!target || target===timing.hook.map)return;
+    unhookTimingMap();
+    var originals={};
+    ['setValue','overrideValue'].forEach(function(name){
+      var fn=target[name];
+      if(typeof fn!=='function')return;
+      originals[name]={own:Object.prototype.hasOwnProperty.call(target,name),fn:fn};
+      var wrapper=function(){
+        var result=fn.apply(this,arguments);
+        if(this===g.SEASON_MAP && !timing.patchQueued){
+          timing.patchQueued=true;
+          Promise.resolve().then(onMapPatched);
+        }
+        return result;
+      };
+      wrapper.__e0e1Timing=true;
+      target[name]=wrapper;
+    });
+    timing.hook.map=target;timing.hook.originals=originals;
+  }
+  function unhookTimingMap() {
+    var target=timing.hook.map, originals=timing.hook.originals;
+    if(target && originals)Object.keys(originals).forEach(function(name){
+      // Another wrapper (the recorder) may sit above ours; leave the chain intact then.
+      if(!target[name] || !target[name].__e0e1Timing)return;
+      if(originals[name].own)target[name]=originals[name].fn; else delete target[name];
+    });
+    timing.hook.map=null;timing.hook.originals=null;
+  }
+  function timingSummary(args) {
+    var out={};
+    ['challenge','speed','march'].forEach(function(kind){out[kind]=landingEstimate(kind,args && args.lead_ms);});
+    var rows=state.attackRequests.filter(function(row){return row.shot;}), shots={};
+    [1,2].forEach(function(n){
+      var list=rows.filter(function(row){return row.shot===n && row.finished;});
+      shots[n]={sent:list.length,accepted:list.filter(function(row){return /accepted/.test(row.status);}).length};
+    });
+    var offsets=rows.filter(function(row){return row.landing_offset!==undefined;}).map(function(row){return row.landing_offset;}).sort(function(a,b){return a-b;});
+    out.shots=shots;out.landing_offset_median=offsets.length?percentile(offsets,.5):null;
+    out.gap_ms=shotGap(args);
+    out.shot_modes=args && args.adaptive_shots?shotModes():{};
+    return out;
+  }
+  function effectiveAttackLead(args, kind) {
     if(args && args.mode==='event')return 0;
     var configured=Math.max(0,Math.min(10000,num(args && args.lead_ms)));
-    if(configured===0 || !args || args.dynamic_lead!==true)return configured;
+    if(configured===0)return 0;
+    if(args && args.calibrate===true)return Math.max(0,calibratedLead(args,kind || 'arrival'));
+    if(!args || args.dynamic_lead!==true)return configured;
     var stats=attackLatencyStats();
     return stats.sample_count ? Math.min(10000,Math.ceil(stats.mean_one_way_ms)) : configured;
   }
   function attackContext(m, me, args, now) {
-    var lead = effectiveAttackLead(args), data = mapData();
-    var phase = num(me.state), timer = battleTimerFor(m, me);
+    var phase = num(me.state), timer = battleTimerFor(m, me), data = mapData();
+    var eventKind = phase === 3 ? battleKindFor(m, me) : 'arrival';
+    var lead = effectiveAttackLead(args, eventKind);
     var move = phase === 2 && data && data.moveInfos && data.moveInfos.get(me.id);
     var end = phase === 2 ? num(move && move.arrive) : num(timer && timer.endTime);
     var early = lead > 0 && now > 0 && end > 0 && end - now <= lead && (phase === 2 || phase === 3);
     var position = early && phase === 2 && move && move.to ? move.to : me.position;
     return {x:num(position && position.x), y:num(position && position.y), early:early, lead_ms:lead,
-      kind:early ? (phase === 2 ? 'arrival' : 'battle') : '', end:end,
+      kind:early ? (phase === 2 ? 'arrival' : 'battle') : '', end:end, event_kind:eventKind,
       battle_key:battleKey(m,me)};
   }
 
@@ -656,7 +1146,15 @@ await (async function () {
         var role = item && item.role;
         if (!role) return;
         var targetMove = data && data.moveInfos && data.moveInfos.get(role.id);
-        var targetLead = context.lead_ms;
+        var targetLead = args.calibrate===true ? effectiveAttackLead(args,'arrival') : context.lead_ms;
+        // Calibrated mode predicts the end of the target's own battle/guard from server timestamps.
+        var targetBattle = null;
+        if (args.calibrate===true && args.mode!=='event' && num(role.state)===3 && clock>0 && typeof m.getTimerByRole==='function') {
+          try {
+            var kind = battleKindFor(m, role), timer = m.getTimerByRole(role, null), end = num(timer && timer.endTime);
+            if (end>0) targetBattle = {kind:kind, end:end, lead:effectiveAttackLead(args,kind)};
+          } catch (e) { traceException('target.timer.exception', e, {roleId:role.id}); }
+        }
         var approaching=clock>0 && num(role.state)===2 && targetMove && targetMove.to &&
           num(targetMove.to.x)===x && num(targetMove.to.y)===y && num(targetMove.arrive)>0;
         var incoming=targetLead>0 && approaching && num(targetMove.arrive)-clock<=targetLead;
@@ -673,6 +1171,12 @@ await (async function () {
         if (!inBuilding && !incoming) reasons.push('目标不在此节点驻留');
         if (!incoming && (num(role.state) === 2 || num(item.arriveAt) > clock)) reasons.push('目标正在行军');
         if (args.mode==='event' && num(role.state)!==1) reasons.push('目标不是待命状态');
+        var battleWindow = 0, battleEnding = false;
+        if (targetBattle) {
+          battleWindow = Math.max(0, targetBattle.end - clock - targetBattle.lead);
+          battleEnding = battleWindow===0;
+          if (!battleEnding) reasons.push('目标战斗中');
+        }
         // 隐匿只作为展示信息：可见队列里的目标能不能打，仍按上面的公开资格判断。
         out.push({
           roleId: num(role.id), name: role.name || '', power: num(role.power),
@@ -680,7 +1184,23 @@ await (async function () {
           legionId: num(role.lId), flagId: num(role.flagId), flag: flagName(role.flagId),
           state: num(role.state), stateName: stateName(role.state), stealth: isStealth(role),
           arriveAt: num(item.arriveAt), attackable: reasons.length === 0, reasons: reasons,
-          arrival_window_ms:arrivalWindow,incoming:!!incoming, retry_deferred:!!state.lastAttackRejection && state.lastAttackRejection.roleId===num(role.id)
+          arrival_window_ms:arrivalWindow,incoming:!!incoming,
+          battle_window_ms:battleWindow,battle_ending:battleEnding,
+          event_kind:incoming?'arrival':(battleEnding?targetBattle.kind:''),
+          event_at:incoming?num(targetMove.arrive):(battleEnding?targetBattle.end:0), retry_deferred:!!state.lastAttackRejection && state.lastAttackRejection.roleId===num(role.id)
+        });
+      });
+      return out;
+    }
+    // The game's attack/defense queues omit roles that are fighting. Calibrated mode adds them back
+    // so the end of their battle (server start + duration) can be targeted.
+    function battlingEntries(source) {
+      if (args.calibrate!==true || args.mode==='event' || !source || !Array.isArray(source.battleQueue)) return [];
+      var seen = {}, out = [];
+      source.battleQueue.forEach(function (b) {
+        [b && b.attacker, b && !b.robotDefender ? b.defender : null].forEach(function (role) {
+          if (!role || seen[role.id] || num(role.id)===num(me.id) || (mySide>0 && num(role.lId)===mySide)) return;
+          seen[role.id] = true; out.push({role:role, arriveAt:0});
         });
       });
       return out;
@@ -691,11 +1211,12 @@ await (async function () {
       server_now: clock, battle_end_time: battleTimer ? num(battleTimer.endTime) : 0,
       march_end_time:num(me.state)===2 ? context.end : 0, battle_key:context.battle_key,
       early_attack:context.early, early_kind:context.kind,
+      self_event_kind:context.event_kind, self_event_at:context.end,
       effective_lead_ms:context.lead_ms, attack_latency:attackLatencyStats(),
       node: { x: x, y: y }, in_members: inMembers, self_state: num(me.state),
       self_state_name: stateName(me.state), self_power: num(me.power),
       self_plan_power: Array.isArray(me.planPower) ? num(me.planPower[0]) : 0,
-      attack: rows(snap.attackQueue), defense: rows(snap.defenseQueue),
+      attack: rows((snap.attackQueue || []).concat(battlingEntries(snap))), defense: rows(snap.defenseQueue),
       battles: state.battles, entered_battle: enteredBattle, attack_wave: state.attackWave,
       latest_request_seq: state.attackSeq, attack_last_rejection: state.lastAttackRejection,
       attack_requests: state.attackRequests.slice(-16).map(function(row){return Object.assign({},row);})
@@ -721,13 +1242,17 @@ await (async function () {
     return entered;
   }
 
-  function dispatchAttack(m, me, fresh, roleId) {
+  function dispatchAttack(m, me, fresh, roleId, meta) {
     var sentTick=latencyNow();
     var sequence=++state.attackSeq, wave=state.attackWave;
     state.lastAttackRejection=null;
     var record={request_id:String(m.enteredMapId)+':'+num(me.id)+':'+sequence,
       seq:sequence,wave:wave,warId:String(m.enteredMapId),selfId:num(me.id),roleId:roleId,
-      node:fresh.node.x+'_'+fresh.node.y,sent_at:Date.now(),status:'sent',finished:false};
+      node:fresh.node.x+'_'+fresh.node.y,sent_at:Date.now(),status:'sent',finished:false,
+      sent_clock:clockNow()};
+    if(meta)['shot','event_kind','event_at','barrier','low','high','planned_send','burst','burst_mode'].forEach(function(key){
+      if(meta[key]!==undefined)record[key]=meta[key];
+    });
     state.attackRequests.push(record);
     if(state.attackRequests.length>128)state.attackRequests.shift();
     state.latestTargetRequest[roleId]=sequence;
@@ -735,11 +1260,12 @@ await (async function () {
     state.outstanding++;
     var timer=setTimeout(function(){
       if(!record.finished){record.status='timeout';trace('attack.packetTimeout',record);
+        if(!record.released){record.released=true;state.outstanding--;}
         if(automation && automation.config)automationEvent('challenge_timeout',{request_seq:record.seq,roleId:record.roleId,stopped:false},'WARNING');}
     },8000);
     function settle(value, error) {
       if(record.finished)return;
-      record.finished=true;clearTimeout(timer);state.outstanding--;
+      record.finished=true;clearTimeout(timer);if(!record.released){record.released=true;state.outstanding--;}
       var late=record.status==='timeout';record.settled_at=Date.now();
       if(!error && value && Object.prototype.hasOwnProperty.call(value,'err') &&
           (value.err===null || value.err)){
@@ -760,6 +1286,12 @@ await (async function () {
       } else if(value.err===null)record.status=late?'late_accepted':'accepted';
       else record.status='malformed';
       trace('attack.packetReceipt',record);
+      if(record.shot)try{noteShotOutcome(record);noteAdaptiveShot(record);}catch(error){traceException('tune.exception',error);}
+      if(record.shot)automationEvent('shot_result',{request_seq:record.seq,shot:record.shot,roleId:record.roleId,
+        status:record.status,message:record.message,event:record.event_kind,event_at:record.event_at,
+        sent_clock:record.sent_clock,planned_send:record.planned_send,low:record.low,high:record.high,rtt_ms:record.rtt_ms},
+        /accepted/.test(record.status)?'INFO':'DEBUG');
+      if(/accepted/.test(record.status)){try{collectChallengeSamples();}catch(error){traceException('timing.sample.exception',error);}}
       if(automation && automation.config && (record.status==='network_error' || record.status==='malformed'))
         automationEvent('challenge_error',{request_seq:record.seq,roleId:record.roleId,status:record.status,message:record.message,stopped:false},'ERROR');
     }
@@ -826,15 +1358,29 @@ await (async function () {
   }
   function mergeControls(args) {
     if(num(args.control_ack)>=controls.seq){controls.ack=controls.seq;controls.patch={};}
-    var next=Object.assign({},args,{attack:Object.assign({},args.attack),speed_up:Object.assign({},args.speed_up)});
-    ['attack','speed_up'].forEach(function(key){Object.assign(next[key],controls.patch[key] || {});});
+    var next=Object.assign({},args);
+    for(const key of ['attack','speed_up','farm','auto'])next[key]=Object.assign({},args[key],controls.patch[key]);
     return next;
   }
   async function overlayControl(args) {
     args=args || {};
     if(!automation.enabled || !automation.config)return {ok:false,status:'unavailable',message:'血月总开关未开启'};
     var section=args.control==='speed'?'speed_up':'attack', field=args.control==='mode'?'lowest_power_first':'enabled';
-    if(!['speed','attack','mode'].includes(args.control) || typeof args.value!=='boolean')
+    var farming=automation.config.profile==='farm', autoMode=automation.config.profile==='auto';
+    if(autoMode && ['seek','avoid','revive','pill_plus','energy_up','energy_down','low_energy'].includes(args.control)){
+      var au=automation.config.auto, value=args.value;
+      if(args.control==='pill_plus'){field='pill_limit';value=au.pill_limit+10;autoPilot.manual=false;}
+      else if(args.control==='energy_up' || args.control==='energy_down'){field='min_energy';value=Math.max(0,Math.min(100,au.min_energy+(args.control==='energy_up'?5:-5)));}
+      else if(args.control==='low_energy'){field='low_energy';value=au.low_energy==='crash'?'rebirth':'crash';}
+      else {field=args.control;if(typeof value!=='boolean')return {ok:false,status:'unavailable',message:'悬浮窗控制参数无效'};}
+      section='auto';
+      controls.seq++;controls.patch.auto=Object.assign({},controls.patch.auto);controls.patch.auto[field]=value;
+      automationEvent('overlay_control',{seq:controls.seq,control:args.control,value:value});
+      return await automationConfigure(Object.assign({},automation.config,{enabled:true,controller:automation.controller,
+        revision:automation.revision,control_ack:controls.ack}));
+    }
+    if(farming){section='farm';field={speed:'march',dig:'enabled',escape:'escape'}[args.control];}
+    if(!(farming?['speed','dig','escape']:['speed','attack','mode']).includes(args.control) || typeof args.value!=='boolean')
       return {ok:false,status:'unavailable',message:'悬浮窗控制参数无效'};
     if(args.control==='attack' && args.value) {
       if(!retreat.active)retreat.target=null;
@@ -845,25 +1391,234 @@ await (async function () {
     return await automationConfigure(Object.assign({},automation.config,{enabled:true,controller:automation.controller,
       revision:automation.revision,control_ack:controls.ack}));
   }
+  // Use the same odd-column hex neighbours as the season map, excluding its
+  // special-case reachable salt pans. Only labels depend on the viewport.
+  function borderDing(source,x,y,side) {
+    var grid=source.forceMap;
+    if(!grid)return !!source.isPointReachable?.(x,y);
+    if(num(grid[x]?.[y])===side)return false;
+    var dy=(x&1)?1:-1;
+    return [[0,-1],[0,1],[-1,0],[1,0],[-1,dy],[1,dy]].some(
+      ([dx,offset])=>num(grid[x+dx]?.[y+offset])===side);
+  }
+  function incomingByNode(data,side) {
+    var result=new Map();
+    each(data.moveInfos,function(move,id){
+      var role=data.roles?.get(id), to=move?.to;
+      if(!to || num(role?.lId)===side || (role && num(role.state)!==2))return;
+      var key=to.x+'_'+to.y, rows=result.get(key) || [];
+      rows.push({role:role,arrive:num(move.arrive)});
+      result.set(key,rows);
+    });
+    return result;
+  }
+  function nodeRisk(data,building,side,mine,incoming) {
+    var danger=false, occupied=false, unknown=false, first=Infinity;
+    function inspect(role,resident) {
+      if(!role || !num(role.lId)){unknown=true;return;}
+      if(num(role.lId)===side)return;
+      if(resident)occupied=true;
+      var power=unflaggedPower(role) || num(role.power);
+      if(!power || !mine)unknown=true;
+      if(power>mine)danger=true;
+    }
+    each(building.members,function(_,id){
+      var role=data.roles?.get(id);
+      if(!role || [1,3].includes(num(role.state)))inspect(role,true);
+    });
+    for(const row of incoming || []){
+      inspect(row.role,false);
+      first=Math.min(first,row.arrive);
+    }
+    return {danger,occupied,unknown,first};
+  }
+
+  var farmState={bindings:[],timer:null,queued:null,waiting:false,native:null,
+    target:null,accepted:false,last:-Infinity,pending:false,leaving:null,scope:null};
+  function restoreGuard() {
+    var saved=farmState.native;
+    farmState.native=null;
+    if(saved && saved.m===module_() && saved.war===saved.m.enteredMapId &&
+        saved.id===myRole()?.id && !saved.m.isAutoAttackGuardEnabled?.()){
+      saved.m.setAutoAttackGuardEnabled(true,saved.x,saved.y);
+    }
+  }
+  function suspendGuard(m,me) {
+    if(!m.isAutoAttackGuardEnabled?.())return;
+    farmState.native={m,war:m.enteredMapId,id:me.id,x:m._autoAttackGuardBx,y:m._autoAttackGuardBy};
+    m.setAutoAttackGuardEnabled(false);
+  }
+  function detachFarm() {
+    for(const {signal,fn} of farmState.bindings)signal.off(fn,farmState);
+    farmState.bindings=[];
+    clearTimeout(farmState.timer);
+    farmState.timer=farmState.queued=null;
+    farmState.waiting=false;
+  }
+  function wakeFarm(epoch) {
+    if(epoch!==automation.epoch || farmState.queued===epoch)return;
+    farmState.queued=epoch;
+    Promise.resolve().then(function(){
+      if(epoch!==automation.epoch)return;
+      farmState.queued=null;
+      farmTick(epoch);
+    });
+  }
+  function bindFarm(epoch) {
+    var signals=lib.signalMod?.SeasonMapInnerSignal;
+    for(const name of ['buildingUpdated','roleUpdated','marchUpdated','mySeasonRoleStateChanged',
+                       'mySeasonRoleEnteredBattle','mySeasonRoleExitedBattle']){
+      var signal=signals?.[name];
+      if(!signal?.on || !signal.off)continue;
+      var fn=()=>wakeFarm(epoch);
+      signal.on(fn,farmState);
+      farmState.bindings.push({signal,fn});
+    }
+    wakeFarm(epoch);
+  }
+  function farmTick(epoch) {
+    var cfg=automation.config;
+    if(epoch!==automation.epoch || !cfg || !(cfg.farm.enabled || cfg.farm.escape))return;
+    clearTimeout(farmState.timer);
+    var direct=cfg.execution==='predictive';
+    var delay=direct?Math.min(250,cfg.attack.interval_ms):0;
+    try {
+      var m=module_(), me=myRole(), data=mapData(), now=num(lib.clock?.serverTime);
+      farmState.waiting=battlefieldPhase()!=='battle' || !activeBattleRole(me) || !data || !now;
+      if(farmState.waiting){
+        farmState.target=farmState.leaving=null;
+        automationStatus('attack','等待入场');return;
+      }
+      var scope=m.enteredMapId+':'+me.id;
+      if(farmState.scope!==scope){
+        farmState.scope=scope;farmState.target=farmState.leaving=null;farmState.last=-Infinity;
+      }
+      suspendGuard(m,me);
+      if(state.uncertain){automationStatus('attack','操作结果未知，等待复位');return;}
+      var phase=num(me.state), moving=phase===2, fighting=phase===3;
+      var move=moving && data.moveInfos?.get(me.id), pos=moving?move?.to:me.position;
+      var side=num(m.getSeasonMapMySideId?.() ?? me.lId);
+      if(!pos || !side)return;
+      var key=pos.x+'_'+pos.y, building=data.buildings?.get(key);
+      if(!building)return;
+      if(retreat.active)return;
+      if(farmState.leaving===key){automationStatus('attack','已请求撤离，等待行军');return;}
+      farmState.leaving=null;
+      if(num(building.ownerId)===side){
+        farmState.target=null;automationStatus('attack','己方建筑，等待选择目标');return;
+      }
+      var end=moving?num(move.arrive):fighting?num(battleTimerFor(m,me)?.endTime):now;
+      var target=key+':'+phase+':'+(fighting?battleKey(m,me):moving?num(move.start):0);
+      // An accepted early challenge still owns the idle frame between arrival
+      // (or previous battle exit) and the next battle entry.
+      if(target!==farmState.target){
+        var carry=phase===1 && farmState.target?.startsWith(key+':');
+        if(!carry){farmState.accepted=false;farmState.last=-Infinity;}
+        farmState.target=target;
+      }
+      var risk=nodeRisk(data,building,side,unflaggedPower(me),incomingByNode(data,side).get(key));
+      var snapshot=m.getBuildingOpSnapshot(pos.x,pos.y);
+      var blocker=risk.occupied || snapshot?.atkType==='Other';
+      var incoming=Number.isFinite(risk.first);
+      var duration=incoming?lib.seasonHelper?.getSeasonBattleTimeInMs?.(0,me,m.getCurrentSeasonBattleType?.()):0;
+      var noTime=incoming && (!Number.isFinite(duration) || !end ||
+        risk.first-Math.max(now,end)<=duration+cfg.farm.reserve_ms);
+      var lead=direct?effectiveAttackLead(cfg.attack):0;
+      if(direct && end-now>lead)delay=Math.min(delay,end-now-lead);
+      if(blocker || noTime || risk.unknown || (!cfg.farm.escape && risk.danger)){
+        var reason=blocker?'敌人驻守':risk.unknown?'数据不全':'时间不足';
+        automationStatus('attack',reason+(cfg.farm.escape?'，准备撤离':'，暂停刨地'));
+        if(!cfg.farm.escape)return;
+        // While still moving, another speed-up may buy time for a guard battle.
+        if(moving && (!end || end-now>lead))return;
+        if(fighting && !blocker && (!end || end-now>lead))return;
+        farmState.leaving=key;
+        emergencyRetreat({on:true,automatic:true}).catch(function(error){
+          automationEvent('farm_retreat_error',{message:String(error)},'ERROR');
+        });
+        return;
+      }
+      if(!cfg.farm.enabled){automationStatus('attack','监测撤离时机');return;}
+      if((moving || fighting) && (!direct || !end || end-now>lead)){
+        automationStatus('attack',moving?'等待抵达':'等待战斗结束');return;
+      }
+      if(!moving && !building.members?.has(me.id))return;
+      if(snapshot?.atkType!=='Robot'){automationStatus('attack','等待可攻击的守卫');return;}
+      if(farmState.pending || farmState.accepted)return;
+      if(direct && now-farmState.last<cfg.attack.interval_ms){
+        delay=Math.min(delay,cfg.attack.interval_ms-(now-farmState.last));return;
+      }
+      var op;
+      if(!direct){
+        op=selectBuilding(num(pos.x),num(pos.y));
+        if(!op || !op.onAttackGuardClick || !op.getAttackGuardDisabledReason)return;
+        op.refresh?.();
+        if(op.getAttackGuardDisabledReason(snapshot,me,true) || op._attackGuardDisabledReason ||
+           op.btn_attack_guard?.node?.active===false)return;
+      }
+      if(epoch!==automation.epoch || retreat.active)return;
+      farmState.pending=true;farmState.last=now;
+      automationStatus('attack','正在挑战守卫');
+      sendGuard(epoch,target,direct,m,op);
+    } catch(error){
+      automationEvent('farm_error',{message:String(error)},'ERROR');
+      automationStatus('attack','刨地检查异常');
+    } finally {
+      if(epoch===automation.epoch && delay>0 && !farmState.waiting)
+        farmState.timer=setTimeout(()=>farmTick(epoch),Math.max(delay,10));
+    }
+  }
+  async function sendGuard(epoch,target,direct,m,op) {
+    var started=latencyNow();
+    state.outstanding++;
+    try {
+      var ok=direct?await m.startAttackBuilding():await op.onAttackGuardClick();
+      var tick=latencyNow();
+      var sameWindow=farmState.target===target || farmState.target===target.split(':')[0]+':1:0';
+      if(epoch!==automation.epoch || !sameWindow)return;
+      state.attackLatencySamples.push({at:tick,rtt:tick-started});
+      farmState.accepted=ok===true || ok===1;
+      automationStatus('attack',farmState.accepted?'已请求刨地，等待开战':'守卫暂不可攻击');
+    } catch(error){
+      bad(String(error),'uncertain');
+      automationStatus('attack','刨地结果未知，等待复位');
+    } finally {
+      state.outstanding--;farmState.pending=false;
+      if(farmState.target!==target && automation.config?.farm.enabled && !farmState.accepted)
+        wakeFarm(automation.epoch);
+    }
+  }
+
   function retreatRoute(m,me) {
     var data=mapData(), moving=num(me.state)===2 && data && data.moveInfos && data.moveInfos.get(me.id);
     var origin=moving && moving.to || me.position, side=typeof m.getSeasonMapMySideId==='function'?num(m.getSeasonMapMySideId()):num(me.lId);
     var scene=currentMarchScene(), source=scene && scene.sourceMap;
     if(!origin || !side || !source || typeof source.navPath!=='function')return null;
-    var friendly=[],ownership=[];
+    var friendly=[],ownership=[], farming=automation.config?.profile==='farm';
+    var incoming=farming?incomingByNode(data,side):null;
     each(data && data.buildings,function(building,key){
       if(!building)return;
       ownership.push([String(building.id || key),num(building.ownerId)]);
       if(num(building.ownerId)!==side)return;
       var parts=String(key).match(/^(-?\d+)_(-?\d+)$/) || String(building.id || '').match(/^(-?\d+)_(-?\d+)$/);
       var p=building.position || (parts && {x:Number(parts[1]),y:Number(parts[2])});
-      if(p && Number.isFinite(Number(p.x)) && Number.isFinite(Number(p.y)))friendly.push({x:Number(p.x),y:Number(p.y)});
+      if(p && Number.isFinite(Number(p.x)) && Number.isFinite(Number(p.y))){
+        var priority=0;
+        if(farming){
+          var risk=nodeRisk(data,building,side,unflaggedPower(me),incoming.get(key));
+          var name=source.BuildingTileMap?.get(key)?.buildingCfg?.buildingName ?? m.buildingNameMap?.get(key)?.[0];
+          priority=risk.danger || risk.unknown?2:/鼎$/.test(name)?0:1;
+          ownership.push([key,priority]);
+        }
+        friendly.push({x:Number(p.x),y:Number(p.y),priority:priority});
+      }
     });
     var signature=JSON.stringify([origin.x,origin.y,num(me.state)===3,ownership]);
     if(retreat.cache && retreat.cache.signature===signature && retreat.cache.source===source &&
       latencyNow()-retreat.cache.at<1000)return retreat.cache.route;
     var best=null;
-    friendly.forEach(function(to){
+    friendly.forEach(function(candidate){
+      var to={x:candidate.x,y:candidate.y}, priority=candidate.priority;
       try {
       var same=Number(origin.x)===to.x && Number(origin.y)===to.y;
       if(same && num(me.state)===3)return; // Being attacked at a friendly node still requires leaving that node.
@@ -875,8 +1630,9 @@ await (async function () {
       if(path.some(function(p){return !Number.isFinite(p.x)||!Number.isFinite(p.y);}) ||
         path[0].x!==Number(origin.x) || path[0].y!==Number(origin.y) || path[path.length-1].x!==to.x || path[path.length-1].y!==to.y)return;
       var steps=path.length-1;
-      if(!best || steps<best.steps || steps===best.steps && (to.x<best.to.x || to.x===best.to.x && to.y<best.to.y))
-        best={from:{x:Number(origin.x),y:Number(origin.y)},to:to,path:path,steps:steps};
+      if(!best || priority<best.priority || priority===best.priority &&
+          (steps<best.steps || steps===best.steps && (to.x<best.to.x || to.x===best.to.x && to.y<best.to.y)))
+        best={from:{x:Number(origin.x),y:Number(origin.y)},to:to,path:path,steps:steps,priority:priority};
       } catch(error){automationEvent('retreat_route_error',{to:to,message:String(error)},'WARNING');}
     });
     retreat.cache={signature:signature,source:source,route:best,at:latencyNow()};
@@ -915,6 +1671,70 @@ await (async function () {
       if(epoch===retreat.epoch && retreat.active)retreat.timer=setTimeout(function(){retreatTick(epoch);},delay);
     });
   }
+  async function predictiveRetreat(epoch,m,me,route) {
+    var timing=automation.config.attack, now=num(lib.clock?.serverTime);
+    if(num(me.state)!==1){
+      var end=me.state===2?num(mapData()?.moveInfos?.get(me.id)?.arrive):num(battleTimerFor(m,me)?.endTime);
+      var lead=timing.calibrate===true && num(timing.lead_ms)>0 ?
+        Math.max(0,landingEstimate('march',timing.lead_ms).low-barrierFor(timing,me.state===2?'arrival':battleKindFor(m,me))) :
+        effectiveAttackLead(timing);
+      var wait=end-now-lead;
+      if(wait>0 && wait<=15 && timing.calibrate===true){spinUntil(end-lead,20);wait=0;}
+      retreat.status='等待撤离窗口';
+      if(!now || !end || wait>0)return Math.max(1,Math.min(wait || 200,500));
+    }
+    if(typeof m.startMove!=='function'){stopRetreat('行军接口不可用');return 0;}
+    if(retreat.attempts>=5 && num(me.state)===1){stopRetreat('连续5次行军未成功，停止撤离');return 0;}
+    if(num(me.state)===1)retreat.attempts++;
+    retreat.status='撤往 '+route.to.x+','+route.to.y;
+    state.outstanding++;
+    try {
+      noteMarchSent(mapData()?.moveInfos?.get(me.id));
+      noteOwnMarch(route.to);
+      var result=await withTimeout(m.startMove({warId:m.enteredMapId,path:route.path,to:route.to}),AUTO_TIMEOUT_MS,'撤离行军回执超时');
+      try{collectMoveSamples();}catch(error){traceException('timing.sample.exception',error);}
+      if(epoch!==retreat.epoch)return 0;
+      if(!result || result.err===undefined)throw Error('行军回执缺失');
+      if(result.err===null){
+        stopRetreat('已向己方节点行军，撤离完成');
+        automationEvent('retreat_marching',{to:route.to});
+        return 0;
+      }
+      return timing.interval_ms;
+    } catch(error){
+      // 回执超时或丢失（小概率）：已经在行军就算撤离成功，否则按间隔重试。
+      if(epoch!==retreat.epoch)return 0;
+      var after=myRole();
+      if(after && num(after.state)===2){stopRetreat('撤离回执未知，但已在行军');automationEvent('retreat_marching',{to:route.to,unknown:true});return 0;}
+      retreat.status='撤离回执未知，重试';
+      automationEvent('retreat_unknown_retry',{message:String(error)},'WARNING');
+      return Math.max(300,num(timing.interval_ms));
+    } finally {state.outstanding--;}
+  }
+
+  async function predictiveSpeed(epoch,args) {
+    var timing=automation.config.attack;
+    var interval=Math.max(args.interval_seconds,num(constants()?.MarchSpeedUpCD));
+    var fresh=await march({interval_seconds:interval});
+    if(epoch!==automation.epoch || !fresh.ok || !fresh.move || fresh.self.state!==2)return;
+    var remain=fresh.move.remain_ms;
+    if(fresh.speed_up.final_attempted || remain<Math.max(8000,num(fresh.constants.MarchSpeedUpMinTime)*1000) || !fresh.speed_up.item_ready){
+      automationStatus('speed','剩余时间或道具不足');return;
+    }
+    // A confirmed rejection can be retried; never overlap consumable requests.
+    var speedLead=timing.calibrate===true && num(timing.lead_ms)>0 ? landingEstimate('speed',timing.lead_ms).low : effectiveAttackLead(timing);
+    var wait=fresh.speed_up.cool_down_until-fresh.server_now-speedLead;
+    if(wait>0){scheduleSpeed(epoch,wait);return;}
+    var hold=strikeSpeedHold(fresh.server_now,speedLead);
+    if(hold<0){automationStatus('speed','强攻：已能按时到达，暂不加速');scheduleSpeed(epoch,1000);return;}
+    if(hold>0){automationStatus('speed','强攻：推迟 '+Math.round(hold)+'ms 加速以对准到达');scheduleSpeed(epoch,Math.min(hold,5000));return;}
+    var result=await speedUp({_automation_epoch:epoch,interval_seconds:interval,lead_ms:speedLead});
+    if(epoch!==automation.epoch)return;
+    automationStatus('speed',result.ok?'已加速 '+state.speedTimes+' 次':result.message);
+    if(result.ok || result.status==='retry_later' || result.status==='waiting')
+      scheduleSpeed(epoch,Math.max(timing.interval_ms,result.wait_ms || 0));
+  }
+
   async function uiRetreatOnce(epoch) {
     if(battlefieldPhase()!=='battle'){stopRetreat('当前无法撤离，等待血月正式开战');return 0;}
     var m=module_(),me=myRole();
@@ -929,6 +1749,7 @@ await (async function () {
       stopRetreat('已向己方节点行军，撤离完成');
       automationEvent('retreat_marching',{to:route.to});return 0;
     }
+    if(automation.config.execution==='predictive')return predictiveRetreat(epoch,m,me,route);
     if(num(me.state)!==1){retreat.status='等待'+stateName(me.state)+'结束后点击行军（目标 '+route.to.x+','+route.to.y+'）';return 1000;}
     var op=selectBuilding(route.to.x,route.to.y);
     if(!op || typeof op.onStartMarch!=='function'){retreat.status='建筑面板未就绪，稍后重试';return 500;}
@@ -940,6 +1761,7 @@ await (async function () {
     retreat.attempts++;
     var seq=++retreat.seq, accepted=false, proxyScene=Object.create(scene), view=Object.create(op);
     proxyScene.requestMarchTo=function(x,y){
+      noteMarchSent(mapData()?.moveInfos?.get(me.id));noteOwnMarch({x:x,y:y});
       return Promise.resolve(scene.requestMarchTo(x,y)).then(function(value){accepted=value===true;return value;});
     };
     view._seasonMap=proxyScene;
@@ -981,7 +1803,8 @@ await (async function () {
   }
   function renderBloodmoonOverlay() {
     var cc=lib.cc,me=myRole(),host=g.UIManager && g.UIManager.ins && g.UIManager.ins.system;
-    if(!automation.enabled || g.__e0e1GameOverlaysEnabled===false || !me || ![1,2,3].includes(num(me.state)) ||
+    var shown=automation.config?.profile==='auto'?[0,1,2,3,4]:[1,2,3];
+    if(!automation.enabled || g.__e0e1GameOverlaysEnabled===false || !me || !shown.includes(num(me.state)) ||
       !module_() || !module_().enteredMapId || !host || host.isValid===false ||
       !cc || !cc.Node || !cc.Graphics || !cc.Label || !cc.UITransform || !cc.view) {
       unmountBloodmoonOverlay();return;
@@ -989,7 +1812,9 @@ await (async function () {
     var visible=cc.view.getVisibleSize(), transform=host.getComponent(cc.UITransform);
     var size={width:transform && transform.width || visible.width,height:transform && transform.height || visible.height};
     var minimized=bloodmoonOverlay.minimized;
-    var width=minimized?72:Math.min(310,size.width-16),height=minimized?72:250;
+    var farming=automation.config?.profile==='farm', autoMode=automation.config?.profile==='auto';
+    var layoutKey=minimized+':'+farming+':'+autoMode;
+    var width=minimized?72:Math.min(farming?208:252,size.width-16),height=minimized?72:autoMode?150:114;
     function place() {
       var p=bloodmoonOverlay.position;
       p.x=Math.max(-size.width/2+width/2,Math.min(size.width/2-width/2,p.x));
@@ -997,9 +1822,9 @@ await (async function () {
       bloodmoonOverlay.panel.setPosition(p.x,p.y,0);
     }
     if(!bloodmoonOverlay.panel || bloodmoonOverlay.panel.isValid===false || bloodmoonOverlay.host!==host ||
-      bloodmoonOverlay.mountedMode!==minimized) {
+      bloodmoonOverlay.mountedMode!==layoutKey) {
       unmountBloodmoonOverlay();bloodmoonOverlay.host=host;
-      bloodmoonOverlay.mountedMode=minimized;
+      bloodmoonOverlay.mountedMode=layoutKey;
       function node(name,parent,w,h,x,y) {
         var n=new cc.Node(name);n.layer=host.layer;n.addComponent(cc.UITransform).setContentSize(w,h);
         parent.addChild(n);n.setPosition(x,y,0);return n;
@@ -1022,8 +1847,9 @@ await (async function () {
       if(!bloodmoonOverlay.position)bloodmoonOverlay.position={x:size.width/2-width/2-12,y:size.height/2-310};
       if(minimized) {
         var ball=node('bloodmoon_ball',panel,width,height,0,0),circle=ball.addComponent(cc.Graphics);
-        circle.fillColor=new cc.Color(45,88,135,235);circle.circle(0,0,width/2);circle.fill();
-        label(ball,'血月展开',width-8,52,0,16).string='血月\n展开';
+        circle.fillColor=farming?new cc.Color(32,106,85,235):autoMode?new cc.Color(112,58,150,235):new cc.Color(45,88,135,235);
+        circle.circle(0,0,width/2);circle.fill();
+        label(ball,'血月展开',width-8,52,0,16).string=farming?'刨地\n展开':autoMode?'全自动\n展开':'血月\n展开';
         var travel=0;
         ball.on(cc.Node.EventType.TOUCH_START,function(event){travel=0;if(event)event.propagationStopped=true;});
         ball.on(cc.Node.EventType.TOUCH_MOVE,function(event){
@@ -1039,51 +1865,77 @@ await (async function () {
         place();return;
       }
       paint(panel,width,height,[24,30,42]);
-      var title=label(panel,'血月控制（拖动）',width-92,30,102,19);title.string='血月控制（拖动）';
-      title.node.setPosition(-34,102,0);
+      var top=height/2-20;
+      var title=label(panel,'血月控制（拖动）',width-80,26,top,16);title.string=farming?'刨地模式':autoMode?'全自动模式':'半自动模式';
+      title.node.setPosition(-34,top,0);
       title.node.on(cc.Node.EventType.TOUCH_MOVE,function(event){
         var delta=event.getUIDelta();bloodmoonOverlay.position.x+=delta.x;bloodmoonOverlay.position.y+=delta.y;
         place();event.propagationStopped=true;
       });
-      var collapse=node('bloodmoon_collapse',panel,64,28,width/2-42,102);
+      var collapse=node('bloodmoon_collapse',panel,64,28,width/2-42,top);
       paint(collapse,64,28,[58,68,86]);label(collapse,'收起',60,26,0,16).string='收起';
       collapse.on(cc.Node.EventType.TOUCH_END,function(event){
         if(event)event.propagationStopped=true;
         bloodmoonOverlay.minimized=true;refreshBloodmoonOverlay();
       });
-      ['speed','attack','mode','retreat'].forEach(function(kind,index){
-        var button=node('bloodmoon_'+kind,panel,width-24,32,0,65-index*38);
-        var text=label(button,'文字',width-32,30,0,17);
+      var rows=farming?[['speed','dig','escape']]:autoMode?[['seek','avoid','revive','speed'],['energy_down','energy_up','low_energy','pill_plus']]:
+        [['speed','attack','mode','retreat']];
+      var kinds=[].concat.apply([],rows);
+      kinds.forEach(function(kind,index){
+        var row=rows.findIndex(function(r){return r.includes(kind);}), list=rows[row], col=list.indexOf(kind);
+        var bw=(width-12)/list.length;
+        var button=node('bloodmoon_'+kind,panel,bw-4,32,(col+.5)*bw-(width-12)/2,autoMode?(row?-20:16):1);
+        var text=label(button,'文字',bw-6,30,0,16);
         button.on(cc.Node.EventType.TOUCH_END,function(event){
           if(event)event.propagationStopped=true;
           var config=automation.config;if(!config)return;
-          var job=kind==='retreat'?emergencyRetreat({on:!retreat.active}):overlayControl({control:kind,
-            value:kind==='speed'?!config.speed_up.enabled:kind==='attack'?!config.attack.enabled:!config.attack.lowest_power_first});
+          var au=config.auto;
+          var job=kind==='retreat'?emergencyRetreat({on:!retreat.active}):au && kind!=='speed'?overlayControl({control:kind,
+            value:['seek','avoid','revive'].includes(kind)?!au[kind]:true}):overlayControl({control:kind,
+            value:kind==='dig'?!config.farm.enabled:kind==='escape'?!config.farm.escape:kind==='speed'?!config.speed_up.enabled:kind==='attack'?!config.attack.enabled:!config.attack.lowest_power_first});
           Promise.resolve(job).then(refreshBloodmoonOverlay,function(error){
             retreat.status='操作失败：'+String(error);automationEvent('overlay_error',{message:String(error)},'WARNING');refreshBloodmoonOverlay();
           });
         });
-        bloodmoonOverlay.widgets.push({node:button,label:text,paint:function(color){paint(button,width-24,32,color);},signature:''});
+        bloodmoonOverlay.widgets.push({node:button,label:text,paint:function(color){paint(button,bw-4,32,color);},signature:''});
       });
-      bloodmoonOverlay.detail=label(panel,'状态',width-24,42,-98,14);
+      bloodmoonOverlay.detail=label(panel,'状态',width-12,34,autoMode?-54:-36,13);
     }
     if(minimized){place();return;}
     var config=automation.config;if(!config)return;
-    var texts=['行军加速：'+(config.speed_up.enabled?'开':'关'),'自动攻击：'+(config.attack.enabled?'开':'关'),
-      '攻击模式：'+(config.attack.lowest_power_first?'最低战力优先':'最高战力优先'),retreat.active?'停止撤离':'紧急撤离'];
+    if(autoMode && config.auto){
+      var au=config.auto, flags=[au.seek,au.avoid,au.revive,config.speed_up.enabled];
+      var autoTexts=['寻敌','避战','复活','加速','耐力−','耐力'+au.min_energy+'+',au.low_energy==='crash'?'撞死':'自复活','+10丹'];
+      bloodmoonOverlay.widgets.forEach(function(widget,index){
+        if(widget.label.string!==autoTexts[index])widget.label.string=autoTexts[index];
+        if(index===7)widget.node.active=!!autoPilot.manual;
+        var signature=index<4?String(flags[index]):index===7?'pill':'neutral';
+        if(widget.signature!==signature){widget.signature=signature;
+          widget.paint(signature==='true'?[39,101,86]:signature==='pill'?[150,110,30]:[58,68,86]);}
+      });
+      var ledger=g.__e0e1PillLedger, autoDetail=(automation.strike?'★'+automation.strike.x+','+automation.strike.y+' ':'')+autoPilot.status+'\n丹 '+num(ledger && ledger.used)+'/'+au.pill_limit+' · '+automation.attackStatus;
+      if(bloodmoonOverlay.detail.string!==autoDetail)bloodmoonOverlay.detail.string=autoDetail;
+      place();return;
+    }
+    var texts=farming?['行军','刨地','自撤']:['行军','挑战',config.attack.lowest_power_first?'低战':'高战',retreat.active?'停止':'撤离'];
+    var switches=[config.speed_up.enabled,farming?config.farm.enabled:config.attack.enabled,
+      farming?config.farm.escape:config.attack.lowest_power_first];
     bloodmoonOverlay.widgets.forEach(function(widget,index){
       if(widget.label.string!==texts[index])widget.label.string=texts[index];
-      var signature=index===3?'retreat':String(index===0?config.speed_up.enabled:index===1?config.attack.enabled:config.attack.lowest_power_first);
+      var signature=index===3?'retreat':String(switches[index]);
       if(widget.signature!==signature){widget.signature=signature;widget.paint(index===3?[166,57,57]:signature==='true'?[39,101,86]:[58,68,86]);}
     });
-    var detail=retreat.active || retreat.target?retreat.status:automation.attackStatus;
+    var detail=retreat.active || (!farming && retreat.target)?retreat.status:automation.attackStatus;
+    if(automation.strike && !retreat.active)detail='★强攻 '+automation.strike.x+','+automation.strike.y+' · '+(autoPilot.status || detail);
+    else if(automation.marchTarget && !retreat.active)detail='→目标 '+automation.marchTarget.x+','+automation.marchTarget.y+' · '+(autoPilot.status || detail);
     if(bloodmoonOverlay.detail.string!==detail)bloodmoonOverlay.detail.string=detail;
     place();
   }
   function refreshBloodmoonOverlay() {
-    if(battlefieldPhase()!=='battle'){unmountBloodmoonOverlay();clearDingPower();return;}
+    if(battlefieldPhase()!=='battle'){unmountBloodmoonOverlay();clearDingPower();destroyTargetButton();return;}
     try {renderBloodmoonOverlay();}
     catch(error){unmountBloodmoonOverlay();automationEvent('overlay_render_error',{message:String(error)},'WARNING');}
+    try {refreshTargetButton();} catch(error){destroyTargetButton();traceException('target_button.exception',error);}
     try {refreshDingPower();dingPower.error=null;}
     catch(error){
       clearDingPower();
@@ -1110,10 +1962,12 @@ await (async function () {
   function stopAutomation(reason, keepRetreat) {
     if(automation.config)automationEvent('automation_stopped',{reason:reason || '配置变更',attack:automation.config.attack.enabled,speed:automation.config.speed_up.enabled});
     automation.epoch++;
-    detachEventAttack();detachSpeedSignals();
+    detachEventAttack();detachSpeedSignals();detachFarm();
+    if(!automation.enabled){restoreGuard();farmState.scope=null;}
     if(automation.attackTimer!==null)clearTimeout(automation.attackTimer);
     if(automation.speedTimer!==null)clearTimeout(automation.speedTimer);
     automation.attackTimer=automation.speedTimer=null;
+    stopAutoPilot();
     automation.config=null;
     automation.target=null;
     automationStatus('attack','未启用');automationStatus('speed','未启用');
@@ -1123,35 +1977,68 @@ await (async function () {
     var after=args && args.stream_id && args.stream_id!==automation.stream?0:num(args && args.after_seq), config=automation.config;
     var batch=automation.events.filter(function(e){return e.seq>after;}).slice(0,512);
     var phase=battlefieldPhase();
+    if(phase==='battle' && farmState.waiting)wakeFarm(automation.epoch);
     if(phase==='battle' && eventAttack.waitingForBattle)queueEventAttack(true,'battle_started');
     if(phase==='battle' && uiSpeed.waitingForBattle && config && config.speed_up.enabled){uiSpeed.waitingForBattle=false;speedTick(automation.epoch);}
-    return done({stream_id:automation.stream,revision:automation.revision, battle_live:phase==='battle',
+    var me=phase==='battle' && myRole();
+    return done({self_id:num(me?.id),self_power:unflaggedPower(me),stream_id:automation.stream,revision:automation.revision, battle_live:phase==='battle',
       scan_ready:phase==='preentry' || (phase==='battle' && !!activeBattleRole(myRole())),
-      running:!!(retreat.active || config && (config.attack.enabled || config.speed_up.enabled)),
+      running:!!(retreat.active || config && (config.attack.enabled || config.speed_up.enabled || config.farm.enabled || config.farm.escape)),
       events:batch, cursor:batch.length?batch[batch.length-1].seq:automation.eventSeq,
       dropped:automation.events.length?Math.max(0,automation.events[0].seq-after-1):0,
-      attack_status:automation.attackStatus,speed_status:automation.speedStatus,
+      attack_status:retreat.active?retreat.status:automation.attackStatus,speed_status:automation.speedStatus,
       battles:state.battles, speed_times:state.speedTimes,
       attack_latency:attackLatencyStats(),effective_lead_ms:config?effectiveAttackLead(config.attack):0,
+      timing:timingSummary(config && config.attack),calibrate:!!(config && config.attack.calibrate),
+      legions:phase==='battle'?mapLegions():[],
+      auto:config && config.profile==='auto'?{status:autoPilot.status,manual:autoPilot.manual,
+        pills_used:num(g.__e0e1PillLedger && g.__e0e1PillLedger.used),pill_limit:config.auto.pill_limit,
+        target:automation.autoTarget && automation.autoTarget.to || null}:null,
+      strike:targetInfo(automation.strike),march_target:targetInfo(automation.marchTarget),
+      learned:{reaction:reactionSummary(),spawns:learn.spawns,
+        tune:Object.keys(learn.tune).reduce(function(o,k){o[k]=learn.tune[k].offset;return o;},{})},
       overlay_controls:{seq:controls.seq,patch:JSON.parse(JSON.stringify(controls.patch))},
       retreat:{active:retreat.active,status:retreat.status,target:retreat.target}});
   }
+  function rowEligible(row, args) {
+    var data=mapData(), m=module_(), me=myRole(), role=data && data.roles && data.roles.get(row.roleId);
+    var side=num(m && m.getSeasonMapMySideId && m.getSeasonMapMySideId()) || num(me && me.lId);
+    return targetEligible(me, role, args, side);
+  }
+  var legionCache={at:0,rows:[]};
+  function mapLegions() {
+    var data=mapData(), out={}, now=latencyNow();
+    if(now-legionCache.at<5000)return legionCache.rows;
+    try {
+      each(data && data.roles,function(role){
+        var id=num(role && role.lId);
+        if(id<=0)return;
+        if(!out[id]){
+          var legion=data.legions && typeof data.legions.get==='function'?data.legions.get(id):null;
+          out[id]={id:id,name:String((legion && (legion.name || legion.img)) || ''),members:0};
+        }
+        out[id].members++;
+      });
+    } catch(error){traceException('legions.exception',error);}
+    legionCache={at:now,rows:Object.keys(out).map(function(k){return out[k];})};
+    return legionCache.rows;
+  }
   function pickAttackTarget(snapshot, args) {
-    var mine=num(snapshot.self_plan_power)||num(snapshot.self_power), limit=num(args.power_limit);
-    var ceiling=limit>0?Math.min(mine,limit):mine;
+    var mine=num(snapshot.self_plan_power)||num(snapshot.self_power);
     if(mine<=0)return null;
-    var m=module_(), data=mapData(), best=null, bestRank=null;
+    var m=module_(), data=mapData(), best=null, bestRank=null, me=myRole();
+    var side=num(m && m.getSeasonMapMySideId && m.getSeasonMapMySideId()) || num(me && me.lId);
     if(!m || typeof m.canAttack!=='function' || typeof m.startPVPBattle!=='function')return null;
+    observeAllyDiggers(data, side, num(snapshot.server_now));
     (snapshot.attack || []).concat(snapshot.defense || []).forEach(function(row){
       var power=num(row.planPower)||num(row.power),role=data && data.roles && data.roles.get(row.roleId);
-      if(!row.attackable || power<=0 || power>=ceiling || !role)return;
+      if(!row.attackable || !role || !targetEligible(me, role, args, side))return;
       try {if(snapshot.early_kind!=='arrival' && !row.incoming && !m.canAttack(snapshot.node.x,snapshot.node.y,role))return;}
       catch(error){automationEvent('eligibility_error',{roleId:row.roleId,message:String(error)},'ERROR');return;}
-      var rank=[row.incoming?1:0,row.retry_deferred?1:0,args.lowest_power_first?power:-power];
-      if(!bestRank || rank[0]<bestRank[0] || (rank[0]===bestRank[0] &&
-          (rank[1]<bestRank[1] || (rank[1]===bestRank[1] && rank[2]<bestRank[2])))){
-        best=row;bestRank=rank;
-      }
+      var rank=[relationRank(role, side),row.incoming?1:0,row.retry_deferred?1:0,args.lowest_power_first?power:-power];
+      var better=!bestRank;
+      for(var i=0;!better && i<rank.length;i++){if(rank[i]!==bestRank[i]){better=rank[i]<bestRank[i];break;}}
+      if(better){best=row;bestRank=rank;}
     });
     return best;
   }
@@ -1337,7 +2224,8 @@ await (async function () {
       if(!role)return;
       var power=num(role.planPower && role.planPower[0])||num(role.power);
       var move=data && data.moveInfos && data.moveInfos.get(role.id);
-      if(num(role.id)<=0 || num(role.id)===num(me.id) || num(role.state)!==1 || power<=0 || power>=ceiling)return;
+      var side=num(module_() && module_().getSeasonMapMySideId && module_().getSeasonMapMySideId()) || num(me.lId);
+      if(num(role.id)<=0 || num(role.id)===num(me.id) || num(role.state)!==1 || !targetEligible(me, role, args, side))return;
       if(move && num(move.arrive)>clock)return;  // 行军记录尚未结算，服务器大概率拒绝
       if(uiAttack.deferred[role.id]===uiRoleKey(role))return;
       try {if(!canAttack(role))return;}
@@ -1364,6 +2252,7 @@ await (async function () {
     if(phase!=='battle'){automationStatus('attack',phase==='preentry'?'等待血月正式开战':'等待血月地图');return;}
     var m=module_(), me=myRole();
     if(!m || !activeBattleRole(me)){automationStatus('attack','等待战场角色入场');return;}
+    if(automation.config.power_role && automation.config.power_role!==String(me.id))return;
     if(uiAttack.pending && uiAttack.pending.wave!==state.attackWave)uiAttack.pending=null;
     if(uiAttack.pending){automationStatus('attack','已点击攻击，等待战场确认');return;}
     if(num(me.state)!==1){automationStatus('attack','等待'+stateName(me.state)+'结束');return;}
@@ -1393,7 +2282,8 @@ await (async function () {
     if(!target){automationStatus('attack','当前没有合法目标，等待节点刷新');return;}
     var role=target.role, roleId=num(role.id), seq=++uiAttack.seq;
     var record={request_id:String(m.enteredMapId)+':'+num(me.id)+':ui'+seq,seq:++state.attackSeq,wave:state.attackWave,
-      warId:String(m.enteredMapId),selfId:num(me.id),roleId:roleId,node:x+'_'+y,sent_at:Date.now(),status:'sent',finished:false,mode:'ui'};
+      warId:String(m.enteredMapId),selfId:num(me.id),roleId:roleId,node:x+'_'+y,sent_at:Date.now(),status:'sent',finished:false,mode:'ui',
+      sent_clock:clockNow()};
     state.attackRequests.push(record);
     if(state.attackRequests.length>128)state.attackRequests.shift();
     state.lastAttackAt=record.sent_at;
@@ -1420,6 +2310,7 @@ await (async function () {
       else record.status='accepted';
       trace('attack.packetReceipt',record);
       if(record.status==='accepted'){
+        try{collectChallengeSamples();}catch(error){traceException('timing.sample.exception',error);}
         // Accepted but no battle observed: release this target after a short grace period.
         setTimeout(function(){uiReleaseAttack(seq,roleId,role,'no_battle','challenge_no_battle');},3000);
       } else {
@@ -1489,14 +2380,20 @@ await (async function () {
       do {uiSpeed.again=false;await uiSpeedOnce(epoch);}
       while(uiSpeed.again && epoch===automation.epoch);
     } catch(error){automationEvent('speed_error',{message:String(error),stack:error && error.stack},'ERROR');}
-    finally {uiSpeed.busy=false;}
+    finally {
+      uiSpeed.busy=false;
+      if(uiSpeed.again && epoch!==automation.epoch && automation.config?.speed_up.enabled)
+        speedTick(automation.epoch);
+    }
   }
   async function uiSpeedOnce(epoch) {
     var phase=battlefieldPhase();
     uiSpeed.waitingForBattle=phase!=='battle';
     if(phase!=='battle'){automationStatus('speed',phase==='preentry'?'等待血月正式开战':'等待血月地图');return;}
     if(!activeBattleRole(myRole())){automationStatus('speed','等待战场角色入场');return;}
-    var args=automation.config.speed_up, fresh=await march({interval_seconds:0});
+    var args=automation.config.speed_up;
+    if(automation.config.execution==='predictive')return predictiveSpeed(epoch,args);
+    var fresh=await march(args);
     if(epoch!==automation.epoch || !automation.config || !automation.config.speed_up.enabled)return;
     if(!fresh.ok){automationStatus('speed',fresh.message || '等待战场数据');return;}
     if(!fresh.move || fresh.self.state!==2){automationStatus('speed','等待开始行军');return;}
@@ -1504,6 +2401,9 @@ await (async function () {
     if(limit>0 && state.speedTimes>=limit){automationStatus('speed','本次行军赶路已达上限（'+limit+'次）');return;}
     var conf=constants() || {}, minMs=num(conf.MarchSpeedUpMinTime)*1000, cdMs=num(conf.MarchSpeedUpCD)*1000;
     if(fresh.move.remain_ms<minMs){automationStatus('speed','剩余不足'+num(conf.MarchSpeedUpMinTime)+'秒，本次行军不再赶路');return;}
+    cdMs=Math.max(cdMs,args.interval_seconds*1000);
+    var waitMs=state.lastSpeedAt+cdMs-fresh.server_now;
+    if(state.lastSpeedAt && waitMs>0){scheduleSpeed(epoch,waitMs+1);return;}
     var to=fresh.move.to, op=selectBuilding(num(to.x),num(to.y));
     if(!op || typeof op.performSpeedUp!=='function' || typeof op.getSpeedUpDisabledReason!=='function'){
       automationStatus('speed','建筑面板未就绪，稍后重试');scheduleSpeed(epoch,1000);return;
@@ -1516,7 +2416,9 @@ await (async function () {
     }
     automationEvent('speed_sent',{message:'UI点击加速行军',request_seq:++automation.speedSeq,march_key:state.marchKey,
       war_id:fresh.war_id,remaining_ms:fresh.move.remain_ms,mode:'ui'});
+    noteSpeedSent((function(){var d=mapData(),r=myRole();return d && d.moveInfos && r ? d.moveInfos.get(r.id) : null;})());
     var result=await op.performSpeedUp(true);
+    try{collectMoveSamples();}catch(error){traceException('timing.sample.exception',error);}
     if(epoch!==automation.epoch)return;
     if(result && result.ok){
       state.speedTimes++;state.lastSpeedAt=num(lib.clock && lib.clock.serverTime);
@@ -1551,6 +2453,7 @@ await (async function () {
         if(me)observeAttackPhase(module_(),me,{x:num(me.position?.x),y:num(me.position?.y)});
         automationStatus('attack','等待战场角色入场');return;
       }
+      if(automation.config.power_role && automation.config.power_role!==String(me.id))return;
       // One synchronous local snapshot, selection and dispatch: no bridge or await.
       var snapshot=candidateSnapshot(Object.assign({compact:true},args),me);
       if(!snapshot.ok){automationStatus('attack','等待战场数据');return;}
@@ -1569,6 +2472,7 @@ await (async function () {
         automationEvent('battle_entered',{battles:state.battles,battle_key:snapshot.battle_key});
         automationStatus('attack','已进入战斗');return;
       }
+      if(!isEvent && args.calibrate===true){delay=calibratedAttack(snapshot,args,delay,me,false);return;}
       if(snapshot.self_state!==1 && !snapshot.early_attack){
         var end=num(snapshot.battle_end_time)||num(snapshot.march_end_time);
         var remaining=end-num(snapshot.server_now)-snapshot.effective_lead_ms;
@@ -1590,8 +2494,7 @@ await (async function () {
         var mine=num(snapshot.self_plan_power)||num(snapshot.self_power);
         var cap=args.power_limit>0?Math.min(mine,args.power_limit):mine;
         (snapshot.attack || []).concat(snapshot.defense || []).forEach(function(r){
-          var power=num(r.planPower)||num(r.power);
-          if(r.arrival_window_ms>0 && power>0 && power<cap)delay=Math.min(delay,r.arrival_window_ms);
+          if(r.arrival_window_ms>0 && rowEligible(r,args))delay=Math.min(delay,r.arrival_window_ms);
         });
       }
       if(!target){automation.target=null;automationStatus('attack',isEvent?'当前没有合法目标，等待节点刷新':'当前没有合法目标，持续扫描');return;}
@@ -1612,6 +2515,77 @@ await (async function () {
         automation.attackTimer=setTimeout(function(){attackTick(epoch);},Math.max(1,Math.ceil(delay)));
     }
   }
+  // Two shots per predictable event: the first lands at event+barrier using the low landing delay,
+  // the second one gap later covers uplink jitter. Targets that are simply idle use the interval train.
+  function calibratedAttack(snapshot,args,delay,me,respun) {
+    hookTimingMap();  // SEASON_MAP may be replaced when a new war is entered.
+    var now=num(snapshot.server_now)||clockNow(), est=landingEstimate('challenge',args.lead_ms), gap=shotGap(args);
+    var mine=num(snapshot.self_plan_power)||num(snapshot.self_power);
+    var cap=args.power_limit>0?Math.min(mine,args.power_limit):mine;
+    var rows=(snapshot.attack || []).concat(snapshot.defense || []);
+    Object.keys(timing.bursts).forEach(function(key){if(timing.bursts[key].at<now-60000)delete timing.bursts[key];});
+    var next=Infinity;
+    if(snapshot.self_state!==1 && !snapshot.early_attack){
+      var end=num(snapshot.battle_end_time)||num(snapshot.march_end_time);
+      if(end>0)next=end-now-snapshot.effective_lead_ms;
+    }
+    rows.forEach(function(r){
+      if(!rowEligible(r,args))return;
+      if(r.arrival_window_ms>0)next=Math.min(next,r.arrival_window_ms);
+      if(r.battle_window_ms>0)next=Math.min(next,r.battle_window_ms);
+    });
+    // Timers can fire a frame late: spin the last few milliseconds, then re-read the map once.
+    if(!respun && next>0 && next<=15){
+      spinUntil(now+next,20);
+      var fresh=candidateSnapshot(Object.assign({compact:true},args),myRole() || me);
+      if(fresh.ok && !fresh.entered_battle)return calibratedAttack(fresh,args,delay,me,true);
+      return 1;
+    }
+    if(next>0 && next<Infinity)delay=Math.min(delay,Math.max(1,next-8));
+    if(snapshot.self_state!==1 && !snapshot.early_attack){
+      automationStatus('attack','等待'+(snapshot.self_state_name || '状态变化')+'的提前窗口');return delay;
+    }
+    var target=pickAttackTarget(snapshot,args);
+    if(!target){automation.target=null;automationStatus('attack','当前没有合法目标，持续扫描');return delay;}
+    if(automation.target!==target.roleId){
+      automation.target=target.roleId;
+      automationEvent('target_changed',{roleId:target.roleId,name:target.name,incoming:target.incoming});
+    }
+    var ev=null;
+    if(snapshot.early_attack)ev={who:'self',kind:snapshot.self_event_kind || 'arrival',at:num(snapshot.self_event_at)};
+    if(num(target.event_at)>0 && (!ev || num(target.event_at)>ev.at))ev={who:'target',kind:target.event_kind || 'arrival',at:num(target.event_at)};
+    var m=module_(), self=myRole();
+    if(ev && ev.at>0){
+      var key=ev.who==='self'?'self:'+ev.kind+':'+ev.at:'target:'+target.roleId+':'+ev.kind+':'+ev.at;
+      var burst=timing.bursts[key] || (timing.bursts[key]={shots:0,first:0,at:ev.at,mode:shotMode(args,ev.kind)});
+      var maxShots=burst.mode==='double'?2:1;
+      if(burst.shots>=maxShots){automationStatus('attack',maxShots===2?'两发已发出，等待结果':'单发已发出，等待结果');return Math.min(delay,args.interval_ms);}
+      var barrier=barrierFor(args,ev.kind), early=ev.at+barrier-est.low;
+      // 单发"晚"= 双发里第二发的时刻；记录里仍标为第 2 发，便于和双发统计对照。
+      var planned=burst.shots===0?(burst.mode==='late'?early+gap:early):burst.first+gap;
+      var shotNo=burst.mode==='late'?2:burst.shots+1;
+      var wait=planned-clockNow();
+      if(wait>15){automationStatus('attack','第'+shotNo+'发待发 '+target.roleId);return Math.min(delay,Math.max(1,wait-8));}
+      if(wait>0)spinUntil(planned,20);
+      burst.shots++;if(burst.shots===1)burst.first=early;
+      var receipt=dispatchAttack(m,self,snapshot,target.roleId,{shot:shotNo,event_kind:ev.kind,event_at:ev.at,
+        barrier:barrier,low:est.low,high:est.high,planned_send:Math.round(planned),burst:key,burst_mode:burst.mode});
+      automation.lastAttack=latencyNow();
+      automationEvent('challenge_sent',{message:'发起挑战（第'+shotNo+'发'+(maxShots===1?'，单发':'')+'）',shot_mode:burst.mode,request_seq:receipt.request_seq,roleId:target.roleId,
+        name:target.name,power:target.planPower||target.power,node:snapshot.node,event:ev.kind,event_at:ev.at,
+        planned_send:Math.round(planned),low:est.low,high:est.high,source:est.source,gap_ms:gap,mode:args.mode});
+      automationStatus('attack','第'+shotNo+'发已发出 '+target.roleId);
+      return burst.shots<maxShots?Math.max(1,gap-8):Math.min(delay,args.interval_ms);
+    }
+    var due=automation.lastAttack+args.interval_ms-latencyNow();
+    if(due>0)return Math.min(delay,due);
+    var plain=dispatchAttack(m,self,snapshot,target.roleId,{shot:0,low:est.low,high:est.high});
+    automation.lastAttack=latencyNow();
+    automationEvent('challenge_sent',{message:'发起挑战',request_seq:plain.request_seq,roleId:target.roleId,
+      name:target.name,power:target.planPower||target.power,node:snapshot.node,interval_ms:args.interval_ms,mode:args.mode});
+    automationStatus('attack','持续挑战 '+target.roleId+'；间隔 '+args.interval_ms+'ms');
+    return Math.min(delay,args.interval_ms);
+  }
   async function automationConfigure(args) {
     args=args || {};
     var controller=String(args.controller || 'local');
@@ -1621,31 +2595,652 @@ await (async function () {
     }
     if(num(args.revision)<automation.revision)return automationEvents(args);
     args=mergeControls(args);
-    var a=args.attack || {},s=args.speed_up || {};
+    var a=args.attack, farming=args.profile==='farm', auto=args.profile==='auto', f=args.farm;
+    if(auto){a=Object.assign({},a,{enabled:true,win_rate:num(a.win_rate) || 95});}
+    var s=farming?{enabled:f.march,interval_seconds:f.interval_seconds}:args.speed_up;
+    var execution=args.execution==='predictive'?'predictive':'event';
+    if(args.execution)a.mode=execution;
+    if(farming)a.enabled=false;
     var config={attack:{enabled:!!args.enabled && !!a.enabled,mode:a.mode==='predictive'?'predictive':'event',lead_ms:num(a.lead_ms,200),
       dynamic_lead:a.dynamic_lead===true,interval_ms:Math.max(1,Math.min(10000,num(a.interval_ms,200))),
-      power_limit:num(a.power_limit),max_battles:0,lowest_power_first:a.lowest_power_first===true},
+      power_limit:num(a.power_limit),max_battles:0,lowest_power_first:a.lowest_power_first===true,
+      win_rate:Math.max(0,Math.min(99,num(a.win_rate))),
+      revive_spam:a.revive_spam===true,revive_spam_ms:Math.max(10,Math.min(1000,num(a.revive_spam_ms,30))),auto_tune:a.auto_tune===true,adaptive_shots:a.adaptive_shots===true,
+      calibrate:a.calibrate===true,shot_gap_ms:Math.max(0,Math.min(1000,num(a.shot_gap_ms))),
+      barrier_arrival_ms:Math.max(0,Math.min(1000,num(a.barrier_arrival_ms))),
+      barrier_battle_ms:Math.max(0,Math.min(1000,num(a.barrier_battle_ms))),
+      barrier_guard_ms:Math.max(0,Math.min(1000,num(a.barrier_guard_ms,10)))},
       speed_up:{enabled:!!args.enabled && !!s.enabled,max_times:num(s.max_times),interval_seconds:num(s.interval_seconds)}};
+    config.execution=args.execution?execution:null;
+    config.profile=farming?'farm':auto?'auto':'semi';
+    config.power_role=args.power_role || '';
+    var r=args.relations || {};
+    // Same keys as the stored settings, so overlay controls can feed this config back in unchanged.
+    config.relations={legions:Object.assign({},r.legions || {}),default:r.default==='neutral'?'neutral':'enemy',
+      priority:r.priority==='strict'?'strict':'weighted',neutral_weight:Math.max(0,Math.min(100,num(r.neutral_weight,50))),
+      ally_threat:r.ally_threat===true,ally_farm_line_wan:Math.max(0,num(r.ally_farm_line_wan)),
+      ally_farm_rule:r.ally_farm_rule==='grudge'?'grudge':'digging',ally_cover:r.ally_cover!==false};
+    var au=args.auto || {};
+    config.auto=auto?{seek:au.seek!==false,avoid:au.avoid!==false,revive:au.revive!==false,
+      pill_limit:Math.max(0,Math.min(999,num(au.pill_limit,10))),min_energy:Math.max(0,Math.min(100,num(au.min_energy))),
+      low_energy:au.low_energy==='crash'?'crash':'rebirth',gold_reserve:Math.max(0,num(au.gold_reserve))}:null;
+    config.farm={enabled:farming && !!args.enabled && !!f.enabled,escape:farming && !!args.enabled && !!f.escape,
+      mark:farming && f.mark!==false,march:!!f.march,interval_seconds:num(f.interval_seconds),reserve_ms:num(f.reserve_ms,1000)};
     automation.revision=num(args.revision);
     var masterChanged=automation.enabled!==!!args.enabled;
     automation.enabled=!!args.enabled;
     if(JSON.stringify(config)===JSON.stringify(automation.config) && !masterChanged)return automationEvents(args);
     var previousLast=automation.lastAttack;
-    stopAutomation('配置变更',!!args.enabled);
+    var old=automation.config;
+    // 切换模式或执行方式时，正在进行的撤离继续完成（撤离是保命动作）。
+    var keep=!!args.enabled && !!old && (!farming || config.farm.escape);
+    stopAutomation('配置变更',keep);
     var epoch=automation.epoch;
+    if(!config.farm.enabled && !config.farm.escape){restoreGuard();farmState.scope=null;}
+    if(!keep)farmState.leaving=null;
     automation.config=config;automation.lastAttack=previousLast;
-    automationEvent('configured',{attack:config.attack,speed_up:config.speed_up});
+    automationEvent('configured',{profile:config.profile,execution:config.execution,
+      farm:config.farm,attack:config.attack,speed_up:config.speed_up});
     if(!args.enabled){removeBloodmoonOverlay();return automationEvents(args);}
-    try {await libs();await serverNow(true);}
+    try {
+      await libs();await serverNow(true);
+      if(farming && !lib.seasonHelper)lib.seasonHelper=(await chunk('season-helper.ts')).seasonHelper;
+    }
     catch(error){if(epoch===automation.epoch){automationEvent('initialization_error',{message:String(error),stopped:true},'ERROR');stopAutomation('初始化异常');}throw error;}
     if(epoch!==automation.epoch)return automationEvents(args);
     startBloodmoonOverlay();
+    if(config.farm.enabled || config.farm.escape)bindFarm(epoch);
     if(config.attack.enabled && !retreat.active)retreat.target=null;
+    hookTimingMap();
     if(config.attack.enabled){if(config.attack.mode==='event')bindEventAttack(epoch);else attackTick(epoch);}
     if(config.speed_up.enabled){bindSpeedSignals(epoch);speedTick(epoch);}
+    hookStrikeDoubleTap();
+    if(config.profile==='auto' || automation.strike || automation.marchTarget)autoTick(epoch);
+    if(config.attack.enabled && config.attack.revive_spam)reviveSpamTick(epoch);
     return automationEvents(args);
   }
 
+
+  // ── 全自动：复活、低耐力、避战、寻敌（攻击仍由 attackTick 负责）──
+  var autoPilot={timer:null,epoch:-1,status:'未启用',lastSend:{},manual:false,busy:false,rejected:{},noKillSince:0,noKillNotified:false};
+  var AUTO_REJECT_MS=30000, AUTO_STARVE_ENERGY=50, AUTO_STARVE_MS=20000;
+  // 本脚本发出的行军目的地；不在这里的行军就是玩家在游戏里手动点的。
+  var ownMarches={};
+  function noteOwnMarch(to) { if(to)ownMarches[to.x+'_'+to.y]=latencyNow(); }
+  // 全自动下玩家手动行军：把目的地当作指定目标，到达后照常打。
+  function adoptManualMarch(data, me) {
+    var move=data.moveInfos && data.moveInfos.get(me.id), to=move && move.to;
+    if(!to)return;
+    var key=to.x+'_'+to.y, sent=ownMarches[key];
+    if(sent!==undefined && latencyNow()-sent<60000)return;
+    if(autoPilot.manualMove===key+':'+num(move.start))return;
+    autoPilot.manualMove=key+':'+num(move.start);
+    if(automation.marchTarget && automation.marchTarget.key===key)return;
+    automationEvent('manual_march',{to:{x:num(to.x),y:num(to.y)}});
+    setTarget({x:num(to.x),y:num(to.y)});
+  }
+  // 行军被服务器拒绝的目的地暂时不再选（30 秒），下一轮直接换一个重新规划。
+  function marchRejected(key) {
+    var until=autoPilot.rejected[key];
+    if(!until)return false;
+    if(latencyNow()>=until){delete autoPilot.rejected[key];return false;}
+    return true;
+  }
+  // 驻留存活率：敌人在节点上再停留 t 秒的概率（12-19 实战统计）。
+  var STAY=[[0,1],[10,.63],[15,.53],[20,.43],[30,.29],[60,.14]];
+  function stayProbability(sec) {
+    sec=Math.max(0,num(sec));
+    for(var i=1;i<STAY.length;i++)if(sec<=STAY[i][0]){
+      var a=STAY[i-1],b=STAY[i];return a[1]+(b[1]-a[1])*(sec-a[0])/(b[0]-a[0]);
+    }
+    return STAY[STAY.length-1][1]*Math.pow(0.5,(sec-60)/60);
+  }
+  function autoGoldReserve() {
+    var au=automation.config && automation.config.profile==='auto' && automation.config.auto;
+    return au?num(au.gold_reserve):0;
+  }
+  function autoStatus(text) {
+    if(autoPilot.status===text)return;
+    autoPilot.status=text;automationEvent('auto_state',{status:text});
+  }
+  function autoOnce(key, ms) {
+    var now=latencyNow();
+    if(now-(autoPilot.lastSend[key] || -1e12)<ms)return false;
+    autoPilot.lastSend[key]=now;return true;
+  }
+  // 复活丹账本：按道具数量的减少计数（手动吃的也算），按战场保存在页面全局上。
+  function pillLedger(m) {
+    var war=String(m && m.enteredMapId), ledger=g.__e0e1PillLedger;
+    if(!ledger || ledger.war!==war)ledger=g.__e0e1PillLedger={war:war,used:0,last:null};
+    var item=(constants() || {}).ReviveCostItem || [0,1], count=-1;
+    try {count=num(lib.helper.getItemCount(item[0]),-1);} catch(error){traceException('pill.exception',error);}
+    ledger.cost=Math.max(1,num(item[1],1));ledger.count=count;
+    if(count>=0){
+      if(ledger.last!==null && count<ledger.last){
+        ledger.used+=Math.max(1,Math.round((ledger.last-count)/ledger.cost));
+        automationEvent('pill_used',{used:ledger.used,count:count});
+      }
+      ledger.last=count;
+    }
+    return ledger;
+  }
+  var AUTO_TIMEOUT_MS=10000;
+  function withTimeout(job, ms, message) {
+    var timer=null;
+    return Promise.race([Promise.resolve(job),new Promise(function(resolve,reject){
+      timer=setTimeout(function(){reject(new Error(message || '请求超时'));},ms);
+    })]).finally(function(){clearTimeout(timer);});
+  }
+  // 全自动请求：10 秒没回执按失败处理，下一轮重新判断状态后重试，不会卡住循环。
+  function autoSend(kind, job) {
+    state.outstanding++;
+    return withTimeout(job,AUTO_TIMEOUT_MS,'请求超时').then(function(result){
+      var ok=result===true || (result && result.err===null);
+      automationEvent('auto_'+kind,{ok:ok,error:result && result.err ? String(result.err.error || result.err.code || result.err) : ''},ok?'INFO':'WARNING');
+      return ok;
+    },function(error){automationEvent('auto_'+kind,{ok:false,error:String(error)},'WARNING');return false;})
+      .finally(function(){state.outstanding--;});
+  }
+  function speedPlan() {
+    var conf=constants() || {}, item=conf.MarchSpeedUpItem, cfg=automation.config;
+    if(!cfg || !cfg.speed_up.enabled || !Array.isArray(item))return null;
+    var count=-1;
+    try {count=num(lib.helper.getItemCount(item[0]),-1);} catch(error){return null;}
+    if(count<num(item[1])+autoGoldReserve())return null;
+    return {cd:Math.max(1,num(conf.MarchSpeedUpCD,30)),min:Math.max(1,num(conf.MarchSpeedUpMinTime,10))};
+  }
+  // Seconds to arrive, assuming each speed-up halves the remaining time (CD and minimum-time rules apply).
+  function travelSeconds(m, me, steps, speed) {
+    var base=typeof m.getSeasonMapMarchTimeByLength==='function'?num(m.getSeasonMapMarchTimeByLength(steps,me)):
+      steps*num((constants() || {}).MarchSpeed,10);
+    if(!speed)return base;
+    var t=0, rem=base;
+    for(var i=0;i<12 && rem>=speed.min;i++){
+      rem=rem/2;
+      if(rem<=speed.cd){t+=rem;rem=0;break;}
+      t+=speed.cd;rem-=speed.cd;
+    }
+    return t+rem;
+  }
+  function pathTo(source, from, to) {
+    try {
+      var path=source.navPath(from.x,from.y,to.x,to.y);
+      if(!Array.isArray(path) || path.length<2)return null;
+      path=path.map(function(p){return {x:Number(p.x),y:Number(p.y)};});
+      var last=path[path.length-1];
+      return path[0].x===Number(from.x) && path[0].y===Number(from.y) && last.x===Number(to.x) && last.y===Number(to.y)?path:null;
+    } catch(error){return null;}
+  }
+  function nodePos(building, key) {
+    var parts=String(key).match(/^(-?\d+)_(-?\d+)$/);
+    var p=building && building.position || (parts && {x:Number(parts[1]),y:Number(parts[2])});
+    return p && Number.isFinite(Number(p.x)) && Number.isFinite(Number(p.y))?{x:Number(p.x),y:Number(p.y)}:null;
+  }
+  function isMarchVisible(role, id) {
+    return !isStealth(role) || !!currentMarchScene()?._flyFishManager?._flyFishMap?.has(id);
+  }
+  // Threats and kills at one node, relative to the time I would arrive there (server ms).
+  function assessNode(key, building, data, me, side, args, arriveAt) {
+    var rate=num(args.win_rate)/100 || 0.95, cfg=relationConfig() || {}, out={value:0,threat:false,kills:0,allies:0};
+    var travel=Math.max(0,(arriveAt-num(lib.clock && lib.clock.serverTime))/1000);
+    each(building.members,function(_,id){
+      var role=data.roles.get(id);
+      if(!role || num(role.id)===num(me.id) || ![1,3].includes(num(role.state)))return;
+      var rel=relationOf(role.lId,side);
+      if(rel==='self' || rel==='ally'){if(rel==='self' && unflaggedPower(role)>=unflaggedPower(me))out.allies++;}
+      if(dingThreat(me,role,side,rate)){out.threat=true;return;}
+      if(rel==='self' || !targetEligible(me,role,args,side))return;
+      var weight=rel==='neutral'?(cfg.priority==='strict'?0.01:num(cfg.neutral_weight,50)/100):1;
+      out.kills++;out.value+=weight*stayProbability(travel);
+    });
+    each(data.moveInfos,function(move,id){
+      var role=data.roles.get(id), to=move && move.to;
+      if(!to || to.x+'_'+to.y!==key || num(role && role.state)!==2 || num(role.id)===num(me.id) || !isMarchVisible(role,id))return;
+      var arrive=num(move.arrive), rel=relationOf(role.lId,side);
+      if(rel==='self'){if(arrive<=arriveAt && unflaggedPower(role)>=unflaggedPower(me))out.allies++;return;}
+      if(dingThreat(me,role,side,rate)){if(arrive<=arriveAt+10000)out.threat=true;return;}
+      if(!targetEligible(me,role,args,side) || arrive>arriveAt+25000)return;
+      var weight=rel==='neutral'?(cfg.priority==='strict'?0.01:num(cfg.neutral_weight,50)/100):1;
+      out.kills++;out.value+=0.8*weight;
+    });
+    if(out.allies && cfg.ally_cover!==false)out.value*=0.5;
+    return out;
+  }
+  // Rank every reachable ding by expected kills per second; enemy-held origin means "home first".
+  function planSeek(m, me, data, side, args, ownOnly) {
+    var source=currentMarchScene()?.sourceMap, origin=me.position;
+    if(!source || typeof source.navPath!=='function' || !origin)return null;
+    var now=num(lib.clock && lib.clock.serverTime), speed=speedPlan(), here=origin.x+'_'+origin.y;
+    var hereBuilding=data.buildings.get(here), onEnemy=hereBuilding && num(hereBuilding.ownerId)!==side;
+    var best=null, homes=[];
+    data.buildings.forEach(function(building,key){
+      var p=nodePos(building,key);
+      if(p && num(building.ownerId)===side && key!==here)homes.push({key:key,pos:p,building:building});
+    });
+    data.buildings.forEach(function(building,key){
+      if(key===here || !building || marchRejected(key))return;
+      var name=source.BuildingTileMap?.get(key)?.buildingCfg?.buildingName ?? m.buildingNameMap?.get(key)?.[0];
+      var own=num(building.ownerId)===side;
+      if(ownOnly && !own)return;
+      if(!/鼎$/.test(String(name || '')) && !own)return;
+      var to=nodePos(building,key);if(!to)return;
+      var path=pathTo(source,origin,to), first=path, steps=path?path.length-1:0;
+      if(!path && onEnemy && !own){
+        // Two legs: back to one of our nodes, then out. Only the first leg is sent now.
+        homes.forEach(function(home){
+          var a=pathTo(source,origin,home.pos);if(!a)return;
+          var b=pathTo(source,home.pos,to);if(!b)return;
+          var total=a.length-1+b.length-1;
+          if(!first || total<steps){first=a;steps=total;}
+        });
+      }
+      if(!first)return;
+      if(!speed && steps>2)return;
+      var seconds=travelSeconds(m,me,steps,speed), arriveAt=now+seconds*1000;
+      var node=assessNode(key,building,data,me,side,args,arriveAt);
+      if(node.threat || (!ownOnly && node.value<=0))return;
+      var score=ownOnly?(node.value+0.01)/(seconds+5):node.value/(seconds+5);
+      if(!best || score>best.score)best={key:key,to:to,path:first,steps:steps,seconds:seconds,score:score,kills:node.kills,
+        leg:first!==path?'home':'direct',dest:first[first.length-1]};
+    });
+    return best;
+  }
+  async function autoMarch(m, me, plan, why) {
+    if(!autoOnce('march',1500) || typeof m.startMove!=='function')return;
+    automation.autoTarget={key:plan.key,to:plan.to,at:latencyNow()};
+    autoStatus(why+' → '+plan.to.x+','+plan.to.y+(plan.leg==='home'?'（先回己方）':'')+'，约'+Math.round(plan.seconds)+'秒');
+    noteMarchSent(mapData()?.moveInfos?.get(me.id));
+    noteOwnMarch(plan.dest);
+    var ok=await autoSend('march',m.startMove({warId:m.enteredMapId,path:plan.path,to:plan.dest}));
+    try{collectMoveSamples();}catch(error){traceException('timing.sample.exception',error);}
+    if(!ok){
+      automation.autoTarget=null;
+      var after=myRole();
+      // 已经在走（回执丢了）就不算被拒；否则暂时拉黑这个目的地，下一轮重新规划。
+      if(!after || num(after.state)!==2){
+        autoPilot.rejected[plan.key]=latencyNow()+AUTO_REJECT_MS;
+        autoPilot.lastSend.march=-Infinity;
+        automationEvent('auto_replan',{key:plan.key,why:why},'WARNING');
+      }
+    }
+  }
+  async function autoStep(m, me, data, side, cfg) {
+    var au=cfg.auto || {}, now=num(lib.clock && lib.clock.serverTime), st=num(me.state);
+    if(cfg.profile!=='auto' && (st===4 || st===0))return;
+    pillLedger(m);
+    if(st===4){
+      automation.autoTarget=null;autoPilot.noKillSince=0;autoPilot.noKillNotified=false;
+      if(!au.revive){autoStatus('阵亡，自动复活已关闭');return;}
+      if(me.allowRevive){
+        var left=Math.ceil((num(me.reTime)-now)/1000);
+        autoStatus(left>0?'等待免费复活 '+left+' 秒':'等待复活生效');return;
+      }
+      var ledger=pillLedger(m);
+      if(ledger.used>=au.pill_limit){autoPilot.manual=true;autoStatus('复活丹已用 '+ledger.used+'/'+au.pill_limit+'，请手动复活');return;}
+      if(ledger.count>=0 && ledger.count<ledger.cost){autoStatus('复活丹不足，请手动处理');return;}
+      if(typeof m.resurrection!=='function' || !autoOnce('resurrection',3000))return;
+      autoStatus('吃复活丹（已用 '+ledger.used+'/'+au.pill_limit+'）');
+      await autoSend('resurrection',m.resurrection({warId:m.enteredMapId}));
+      return;
+    }
+    if(st===0){
+      if(num(me.dieNum)>0 && au.revive && typeof m.confirmEnter==='function' && autoOnce('enter',2000)){
+        autoStatus('复活完成，确认进场');await autoSend('enter',m.confirmEnter());
+      }
+      return;
+    }
+    autoPilot.manual=false;
+    if(st===2 && cfg.profile==='auto')adoptManualMarch(data,me);
+    if(st!==1 || retreat.active)return;
+    var args=cfg.attack, here=me.position && me.position.x+'_'+me.position.y, building=data.buildings.get(here);
+    var spot=building?assessNode(here,building,data,me,side,args,now):{value:0,threat:false,kills:0};
+    // 半自动：只执行玩家指定的目标与强攻（同样自动行军），其余由玩家决定。
+    if(cfg.profile!=='auto'){
+      if(automation.strike)await strikeStep(m,me,data,side,cfg,spot);
+      else if(automation.marchTarget)await targetStep(m,me,data,side,cfg);
+      return;
+    }
+    if(automation.strike && await strikeStep(m,me,data,side,cfg,spot))return;
+    if(automation.marchTarget && !automation.strike && await targetStep(m,me,data,side,cfg))return;
+    // 有没有可杀的人：本节点能杀，或者寻敌找得到。
+    var plan=spot.kills>0 || !au.seek?null:planSeek(m,me,data,side,args,false);
+    var energy=num(me.energy,100), clock=latencyNow();
+    if(spot.kills>0 || plan){autoPilot.noKillSince=0;autoPilot.noKillNotified=false;}
+    else if(!autoPilot.noKillSince)autoPilot.noKillSince=clock;
+    var idle=autoPilot.noKillSince?clock-autoPilot.noKillSince:0;
+    // 兜底：低于最低耐力且没人可杀立即执行；开着寻敌时，低于 50 耐力且连续 20 秒没人可杀也执行
+    // （关寻敌说明玩家在人工介入，不用这条）。
+    if(autoPilot.noKillSince && ((au.min_energy>0 && energy<au.min_energy) ||
+        (au.seek && energy<AUTO_STARVE_ENERGY && idle>=AUTO_STARVE_MS))){
+      await lowEnergyFallback(m,me,data,side,args,au,energy);return;
+    }
+    if(au.avoid && spot.threat){
+      var safe=planSeek(m,me,data,side,args,true) || retreatRoute(m,me);
+      if(safe){await autoMarch(m,me,{key:safe.key || safe.to.x+'_'+safe.to.y,to:safe.to,dest:safe.dest || safe.to,path:safe.path,
+        seconds:safe.seconds || 0,leg:'direct'},'避战撤离');return;}
+      autoStatus('有威胁但没有可撤节点');return;
+    }
+    if(spot.kills>0){automation.autoTarget=null;autoStatus((autoPilot.targetBlocked && automation.marchTarget?'指定目标暂不可行军；':'')+'本节点可杀 '+spot.kills+' 人');return;}
+    if(!au.seek){autoStatus('待命（寻敌已关闭）');return;}
+    if(plan){await autoMarch(m,me,plan,'寻敌');return;}
+    if(!autoPilot.noKillNotified){
+      autoPilot.noKillNotified=true;
+      automationEvent('auto_no_target',{energy:energy},'WARNING');
+    }
+    var countdown=energy<AUTO_STARVE_ENERGY?'，'+Math.max(0,Math.ceil((AUTO_STARVE_MS-idle)/1000))+' 秒后执行兜底':'';
+    autoStatus((autoPilot.targetBlocked && automation.marchTarget?'指定目标暂不可行军；':'')+'找不到可杀的人（耐力 '+energy+'）'+countdown);
+  }
+  // 低耐力兜底：按配置去撞强敌，或主动复活（复活后耐力补满）。丹到上限时不处理，由玩家手动决定。
+  async function lowEnergyFallback(m, me, data, side, args, au, energy) {
+    if(au.low_energy==='crash'){
+      var crash=planCrash(m,me,data,side,args);
+      if(crash && crash.stay){autoStatus('耐力 '+energy+'，留在强敌所在节点等待被击杀');return;}
+      if(crash){await autoMarch(m,me,crash,'耐力 '+energy+'，去撞强敌');return;}
+    }
+    var free=num((constants() || {}).ReviveCountFree)-num(me.reTimes)>0, ledger=pillLedger(m);
+    if(!free && ledger.used>=au.pill_limit){autoPilot.manual=true;autoStatus('耐力 '+energy+'，复活丹已达上限，请手动处理');return;}
+    if(typeof m.rebirth==='function' && autoOnce('rebirth',5000)){
+      autoStatus('耐力 '+energy+'，找不到可杀的人，主动复活');await autoSend('rebirth',m.rebirth());
+    }
+  }
+  // Route to a node: direct, or (standing on an enemy node) back to one of our nodes first.
+  function routeTo(m, me, data, side, to) {
+    var source=currentMarchScene()?.sourceMap, origin=me.position;
+    if(!source || typeof source.navPath!=='function' || !origin)return null;
+    var path=pathTo(source,origin,to);
+    if(path)return {path:path,dest:to,steps:path.length-1,leg:'direct'};
+    var best=null;
+    data.buildings.forEach(function(building,key){
+      var home=nodePos(building,key);
+      if(!home || num(building && building.ownerId)!==side || key===origin.x+'_'+origin.y)return;
+      var a=pathTo(source,origin,home), b=a && pathTo(source,home,to);
+      if(!b)return;
+      var steps=a.length-1+b.length-1;
+      if(!best || steps<best.steps)best={path:a,dest:home,steps:steps,leg:'home'};
+    });
+    return best;
+  }
+  // 指定目标：行军可用时立即前往（不看危险）；到达即完成；暂时不可行军就照常杀敌、寻敌。
+  async function targetStep(m, me, data, side, cfg) {
+    var t=automation.marchTarget, here=me.position && me.position.x+'_'+me.position.y;
+    if(here===t.key){
+      automation.marchTarget=null;
+      automationEvent('march_target',{target:null,reached:{x:t.x,y:t.y}});
+      autoStatus('已到达指定目标');
+      return false;
+    }
+    var route=marchRejected(t.key)?null:routeTo(m,me,data,side,{x:t.x,y:t.y});
+    if(!route){autoPilot.targetBlocked=true;return false;}
+    autoPilot.targetBlocked=false;
+    await autoMarch(m,me,{key:t.key,to:{x:t.x,y:t.y},dest:route.dest,path:route.path,
+      seconds:travelSeconds(m,me,route.steps,speedPlan()),leg:route.leg},'前往指定目标');
+    return true;
+  }
+  // 撞死：找一个能稳赢我的敌人所在节点（2 步内），没有就返回 null（改为主动复活）。
+  function planCrash(m, me, data, side, args) {
+    var source=currentMarchScene()?.sourceMap, origin=me.position, best=null;
+    if(!source || !origin)return null;
+    data.buildings.forEach(function(building,key){
+      var to=nodePos(building,key);if(!to || marchRejected(key))return;
+      var strong=false;
+      each(building.members,function(_,id){
+        var role=data.roles.get(id);
+        if(role && num(role.state)===1 && relationOf(role.lId,side)!=='self' && mySurvival(me,role)<0.2)strong=true;
+      });
+      if(!strong)return;
+      if(key===origin.x+'_'+origin.y){best={key:key,to:to,stay:true,path:[origin],seconds:0,leg:'stay'};return;}
+      if(best && best.stay)return;
+      var path=pathTo(source,origin,to);
+      if(!path || path.length-1>2)return;
+      if(!best || path.length<best.path.length)best={key:key,to:to,dest:to,path:path,seconds:travelSeconds(m,me,path.length-1,null),leg:'direct'};
+    });
+    return best;
+  }
+  function autoTick(epoch) {
+    if(epoch!==automation.epoch || !automation.config || automation.config.profile==='farm')return;
+    if(automation.config.profile!=='auto' && !automation.strike && !automation.marchTarget){autoPilot.timer=null;return;}
+    hookStrikeDoubleTap();
+    autoPilot.timer=setTimeout(function(){autoTick(epoch);},300);
+    if(autoPilot.busy)return;
+    var m=module_(), me=myRole(), data=mapData();
+    if(m && m.enteredMapId)dropStaleTargets(m);
+    if(!m || !me || !data || !data.buildings || battlefieldPhase()!=='battle'){autoStatus(pauseReason(m));return;}
+    var side=num(m.getSeasonMapMySideId && m.getSeasonMapMySideId()) || num(me.lId);
+    autoPilot.busy=true;
+    Promise.resolve().then(function(){return autoStep(m,me,data,side,automation.config);})
+      .catch(function(error){automationEvent('auto_error',{message:String(error),stack:String(error && error.stack || '')},'ERROR');})
+      .finally(function(){autoPilot.busy=false;});
+  }
+  // 暂停原因：让玩家知道为什么没在动。
+  function pauseReason(m) {
+    if(!m || !m.enteredMapId)return '等待进入血月战场';
+    if(m.isPureWatcher?.())return '观战中，已暂停';
+    if(!openSeasonMap())return '血月地图界面未打开，已暂停（回到地图后继续）';
+    return '等待血月开战';
+  }
+  // 目标与强攻只属于设置它们的那一场血月；换了战场就清掉。
+  function dropStaleTargets(m) {
+    var war=String(m.enteredMapId);
+    if(automation.marchTarget && automation.marchTarget.war && automation.marchTarget.war!==war){
+      automation.marchTarget=null;automationEvent('march_target',{target:null,reason:'换了战场'});
+    }
+    if(automation.strike && automation.strike.war && automation.strike.war!==war){
+      automation.strike=null;automationEvent('strike',{target:null,reason:'换了战场'});
+    }
+    if(autoPilot.war!==war){autoPilot.war=war;autoPilot.rejected={};ownMarches={};autoPilot.noKillSince=0;}
+  }
+  function currentWar() { var m=module_();return m && m.enteredMapId?String(m.enteredMapId):''; }
+  function stopAutoPilot() {
+    unhookStrikeDoubleTap();stopReviveSpam();destroyTargetButton();
+    if(autoPilot.timer!==null)clearTimeout(autoPilot.timer);
+    autoPilot.timer=null;automation.autoTarget=null;
+  }
+
+  // ── 强攻：双击鼎设目标；全自动下持续向目标行军，挑战落空且有威胁就撤，撤完再回 ──
+  var strikeTap=null, strikeHook=null;
+  function targetInfo(t) { return t?{x:t.x,y:t.y}:null; }
+  function ensureAutoTick() {
+    if(automation.config && autoPilot.timer===null && (automation.config.profile==='auto' || automation.strike || automation.marchTarget))autoTick(automation.epoch);
+  }
+  // 双击建筑：设为下一个进攻目标（全自动下行军可用时立即前往）；再双击同一建筑取消。
+  // 换目标时，原来的强攻随之取消（强攻只能挂在当前目标上）。
+  function setTarget(args) {
+    args=args || {};
+    var before=automation.marchTarget;
+    if(args.clear || !Number.isFinite(Number(args.x)) || !Number.isFinite(Number(args.y))){
+      automation.marchTarget=null;
+      if(automation.strike)setStrike({clear:true});
+    } else {
+      automation.marchTarget={key:Number(args.x)+'_'+Number(args.y),x:Number(args.x),y:Number(args.y),at:latencyNow(),war:currentWar()};
+      if(automation.strike && automation.strike.key!==automation.marchTarget.key)setStrike({clear:true});
+    }
+    if(JSON.stringify(targetInfo(before))!==JSON.stringify(targetInfo(automation.marchTarget)))
+      automationEvent('march_target',{target:targetInfo(automation.marchTarget)});
+    ensureAutoTick();
+    try {refreshTargetButton();} catch(error){traceException('target_button.exception',error);}
+    return done({target:targetInfo(automation.marchTarget),strike:targetInfo(automation.strike)});
+  }
+  // 强攻：挂在当前目标上（鼎上的「设为强攻」按钮）；直接给坐标时同时设为目标。
+  function setStrike(args) {
+    args=args || {};
+    var before=automation.strike;
+    if(args.clear || !Number.isFinite(Number(args.x)) || !Number.isFinite(Number(args.y)))automation.strike=null;
+    else {
+      var key=Number(args.x)+'_'+Number(args.y);
+      if(!automation.marchTarget || automation.marchTarget.key!==key)
+        automation.marchTarget={key:key,x:Number(args.x),y:Number(args.y),at:latencyNow(),war:currentWar()};
+      automation.strike={key:key,x:Number(args.x),y:Number(args.y),at:latencyNow(),war:currentWar()};
+    }
+    autoPilot.strikeArrived=null;
+    if(JSON.stringify(before && before.key)!==JSON.stringify(automation.strike && automation.strike.key))
+      automationEvent('strike',{target:automation.strike?{x:automation.strike.x,y:automation.strike.y}:null});
+    ensureAutoTick();
+    return done({target:targetInfo(automation.marchTarget),strike:targetInfo(automation.strike)});
+  }
+  // Double tap on the same building (the map opens its op panel on every tap) toggles the next target.
+  function hookStrikeDoubleTap() {
+    var op=mapOpPanel(), proto=op && Object.getPrototypeOf(op);
+    if(!proto || typeof proto.openBuilding!=='function' || proto.openBuilding.__e0e1Strike)return;
+    var original=proto.openBuilding;
+    var wrapped=function(x,y){
+      try {
+        var now=latencyNow(), last=strikeTap;strikeTap={x:x,y:y,at:now};
+        if(automation.enabled && automation.config && last && last.x===x && last.y===y && now-last.at<450){
+          strikeTap=null;
+          var same=automation.marchTarget && automation.marchTarget.x===Number(x) && automation.marchTarget.y===Number(y);
+          setTarget(same?{clear:true}:{x:x,y:y});
+        }
+      } catch(error){traceException('strike.exception',error);}
+      return original.apply(this,arguments);
+    };
+    wrapped.__e0e1Strike=true;proto.openBuilding=wrapped;strikeHook={proto:proto,original:original,wrapped:wrapped};
+  }
+  function unhookStrikeDoubleTap() {
+    if(strikeHook && strikeHook.proto.openBuilding===strikeHook.wrapped)strikeHook.proto.openBuilding=strikeHook.original;
+    strikeHook=null;strikeTap=null;
+  }
+  // 目标鼎上的按钮：「设为强攻」/「取消强攻」。只在有目标时出现，挂在建筑名称节点上，点击不传给地图。
+  var targetButton={node:null,host:null,text:null,graph:null,striking:null,key:null};
+  function destroyTargetButton() {
+    if(targetButton.node && targetButton.node.isValid!==false){
+      try {targetButton.node.destroy();} catch(error){/* map teardown may already own the node */}
+    }
+    targetButton={node:null,host:null,text:null,graph:null,striking:null,key:null};
+  }
+  function pressTargetButton() {
+    var t=automation.marchTarget;
+    if(!t)return null;
+    var result=automation.strike && automation.strike.key===t.key?setStrike({clear:true}):setStrike({x:t.x,y:t.y});
+    refreshTargetButton();
+    return result;
+  }
+  function refreshTargetButton() {
+    var t=automation.marchTarget, cc=lib.cc, source=currentMarchScene()?.sourceMap;
+    if(!automation.enabled || g.__e0e1GameOverlaysEnabled===false || !t || !source || !source.BuildingTileMap || !cc || !cc.Node){
+      destroyTargetButton();return;
+    }
+    var tile=source.BuildingTileMap.get(t.key), top=tile && tile.getTopUI && tile.getTopUI();
+    var host=top && (top.buildingNameLabel && top.buildingNameLabel.node || top.node);
+    if(!host || host.isValid===false){destroyTargetButton();return;}
+    var striking=!!(automation.strike && automation.strike.key===t.key);
+    if(targetButton.host!==host || targetButton.key!==t.key || !targetButton.node || targetButton.node.isValid===false){
+      destroyTargetButton();
+      var node=new cc.Node('e0e1_strike_button');node.layer=host.layer;
+      node.addComponent(cc.UITransform).setContentSize(104,34);
+      var graph=cc.Graphics?node.addComponent(cc.Graphics):null;
+      var textNode=new cc.Node('e0e1_strike_text');textNode.layer=host.layer;
+      textNode.addComponent(cc.UITransform).setContentSize(104,34);
+      var text=textNode.addComponent(cc.Label);
+      text.fontSize=17;text.lineHeight=22;text.color=new cc.Color(255,255,255,255);
+      node.addChild(textNode);host.addChild(node);node.setPosition(0,58,0);
+      var stop=function(event){if(event)event.propagationStopped=true;};
+      if(cc.Node.EventType){
+        node.on(cc.Node.EventType.TOUCH_START,stop);
+        node.on(cc.Node.EventType.TOUCH_END,function(event){
+          stop(event);
+          try {pressTargetButton();} catch(error){traceException('target_button.exception',error);}
+        });
+      }
+      targetButton={node:node,host:host,text:text,graph:graph,striking:null,key:t.key};
+    }
+    if(targetButton.striking!==striking){
+      targetButton.striking=striking;
+      targetButton.text.string=striking?'取消强攻':'设为强攻';
+      if(targetButton.graph){
+        var gph=targetButton.graph;gph.clear();
+        gph.fillColor=striking?new cc.Color(150,110,30,235):new cc.Color(166,57,57,235);
+        gph.roundRect(-52,-17,104,34,8);gph.fill();
+      }
+    }
+  }
+  // When should I land on the strike node? Now if a beatable enemy is idle there; otherwise just before the
+  // earliest beatable farmer's guard battle ends (−100ms) or when a beatable enemy arrives.
+  function strikeDesiredArrival(me, data, side, args) {
+    var s=automation.strike, b=s && data && data.buildings && data.buildings.get(s.key), m=module_();
+    var now=num(lib.clock && lib.clock.serverTime), best=null;
+    if(!b)return null;
+    each(b.members,function(_,id){
+      var role=data.roles.get(id);
+      if(!role || num(role.id)===num(me.id) || relationOf(role.lId,side)==='self' || !targetEligible(me,role,args,side))return;
+      var at=num(role.state)===1?now:num(role.state)===3?num(m.getTimerByRole && m.getTimerByRole(role,null)?.endTime)-100:0;
+      if(at>0 && (best===null || at<best))best=at;
+    });
+    each(data.moveInfos,function(move,id){
+      var role=data.roles.get(id), to=move && move.to;
+      if(!to || to.x+'_'+to.y!==s.key || num(role && role.state)!==2 || relationOf(role.lId,side)==='self' || !targetEligible(me,role,args,side))return;
+      var at=num(move.arrive);
+      if(at>now && (best===null || at<best))best=at;
+    });
+    return best;
+  }
+  // >0: hold the speed-up this many ms (speeding at time s lands at s + (arrive−s)/2); −1: do not speed at all.
+  function strikeSpeedHold(now, lead) {
+    var s=automation.strike, me=myRole(), data=mapData(), move=me && data && data.moveInfos && data.moveInfos.get(me.id);
+    if(!s || !move || !move.to || move.to.x+'_'+move.to.y!==s.key || !automation.config)return 0;
+    var m=module_(), side=num(m && m.getSeasonMapMySideId && m.getSeasonMapMySideId()) || num(me.lId);
+    var want=strikeDesiredArrival(me,data,side,automation.config.attack);
+    if(!want || want<=now)return 0;
+    var arrive=num(move.arrive);
+    if(arrive<=want+50)return -1;
+    var hold=2*want-arrive-now-num(lead);
+    return hold>20?hold:0;
+  }
+  function nearestSafeOwn(m, me, data, side, args, around) {
+    var source=currentMarchScene()?.sourceMap, origin=me.position, best=null, now=num(lib.clock && lib.clock.serverTime);
+    if(!source || !origin)return null;
+    data.buildings.forEach(function(building,key){
+      if(num(building && building.ownerId)!==side || key===origin.x+'_'+origin.y)return;
+      var to=nodePos(building,key), path=to && pathTo(source,origin,to);
+      if(!path)return;
+      var steps=path.length-1, seconds=travelSeconds(m,me,steps,speedPlan());
+      if(assessNode(key,building,data,me,side,args,now+seconds*1000).threat)return;
+      var near=around?Math.abs(to.x-around.x)+Math.abs(to.y-around.y):0;
+      if(!best || near<best.near || near===best.near && steps<best.steps)
+        best={key:key,to:to,dest:to,path:path,steps:steps,seconds:seconds,near:near,leg:'direct'};
+    });
+    return best;
+  }
+  // Returns true when the strike logic handled this tick.
+  async function strikeStep(m, me, data, side, cfg, spot) {
+    var s=automation.strike, args=cfg.attack, now=num(lib.clock && lib.clock.serverTime);
+    var b=data.buildings.get(s.key), here=me.position && me.position.x+'_'+me.position.y;
+    if(!b){autoStatus('强攻目标不存在');return true;}
+    var target=assessNode(s.key,b,data,me,side,args,now);
+    if(here===s.key){
+      if(autoPilot.strikeArrived===null)autoPilot.strikeArrived=latencyNow();
+      var waited=latencyNow()-autoPilot.strikeArrived, grace=landingEstimate('challenge',num(args.lead_ms,150)).high*2+200;
+      // Threats we have watched react slowly leave more time; never-seen threats count as fast.
+      var slowest=Infinity;
+      each(b.members,function(_,id){
+        var role=data.roles.get(id);
+        if(role && num(role.state)===1 && dingThreat(me,role,side,num(args.win_rate)/100 || 0.95)){
+          var r=reactionOf(id);slowest=Math.min(slowest,r===null?0:r);
+        }
+      });
+      if(slowest!==Infinity)grace=Math.max(grace,Math.min(3000,slowest-300));
+      if(spot.threat && (target.kills===0 || waited>grace)){
+        var away=nearestSafeOwn(m,me,data,side,args,s);
+        if(away){await autoMarch(m,me,away,'强攻落空，撤离');autoPilot.strikeArrived=null;return true;}
+        autoStatus('强攻落空且无处可撤');return true;
+      }
+      autoStatus(target.kills?'强攻：目标鼎可杀 '+target.kills+' 人':'强攻：目标鼎暂无能打过的人，原地待命');
+      return true;
+    }
+    autoPilot.strikeArrived=null;
+    if(target.kills===0){
+      autoStatus('强攻目标没有能打过的人，附近待命');
+      if(spot.threat){var wait=nearestSafeOwn(m,me,data,side,args,s);if(wait)await autoMarch(m,me,wait,'强攻待命避险');}
+      return true;
+    }
+    var source=currentMarchScene()?.sourceMap, path=source && me.position && pathTo(source,me.position,{x:s.x,y:s.y}), plan=null;
+    if(path)plan={key:s.key,to:{x:s.x,y:s.y},dest:{x:s.x,y:s.y},path:path,seconds:travelSeconds(m,me,path.length-1,speedPlan()),leg:'direct'};
+    else {
+      var home=nearestSafeOwn(m,me,data,side,args,s);
+      if(home)plan=Object.assign({},home,{key:s.key,to:{x:s.x,y:s.y},leg:'home'});
+    }
+    if(plan){await autoMarch(m,me,plan,'强攻');return true;}
+    autoStatus('强攻目标暂时无法行军');return true;
+  }
 
   // ── 隐匿显示：原生队列头像、行军路线及状态标注 ──
 
@@ -1674,6 +3269,37 @@ await (async function () {
     var power = Number(role?.planPower?.[0]);
     return Number.isFinite(power) && power > 0 ? power : 0;
   }
+  // 鼎标注（半自动/全自动）：★强攻 / →目标 / 危险 / 可杀N / 友方刨地，可组合。
+  function dingThreat(me, role, side, rate) {
+    var rel=relationOf(role && role.lId, side), cfg=relationConfig();
+    if(rel==='self' || (rel==='ally' && !(cfg && cfg.ally_threat)))return false;
+    return mySurvival(me, role)<rate;
+  }
+  function dingLabel(key, building, data, me, side, args, now) {
+    var rate=num(args.win_rate)/100, kill=0, danger=false, allyDig=false, parts=[];
+    each(building.members,function(_,id){
+      var role=data.roles.get(id);
+      if(!role || num(role.id)===num(me.id) || ![1,3].includes(num(role.state)))return;
+      if(dingThreat(me,role,side,rate))danger=true;
+      else if(relationAllows(role,side,now) && targetEligible(me,role,args,side))kill++;
+      if(relationOf(role.lId,side)==='ally' && relationState.diggers[role.id] && now-relationState.diggers[role.id]<=8000)allyDig=true;
+    });
+    // Threats already marching here count as danger too.
+    each(data.moveInfos,function(move,id){
+      var role=data.roles.get(id), to=move && move.to;
+      if(!to || to.x+'_'+to.y!==key || num(move.arrive)<=now || num(role && role.state)!==2)return;
+      if(isStealth(role) && !(currentMarchScene()?._flyFishManager?._flyFishMap?.has(id)))return;
+      if(dingThreat(me,role,side,rate))danger=true;
+    });
+    var strike=automation.strike && automation.strike.key;
+    var march=automation.marchTarget && automation.marchTarget.key || automation.autoTarget && automation.autoTarget.key;
+    if(strike===key)parts.push('★强攻');
+    else if(march===key)parts.push('→目标');
+    if(danger)parts.push('危险');
+    if(kill)parts.push('可杀'+kill);
+    if(allyDig)parts.push('友方刨地');
+    return parts.join(' ');
+  }
   function refreshDingPower() {
     if (!automation.enabled || g.__e0e1GameOverlaysEnabled===false || !openSeasonMap()) {
       if (dingPower.source) clearDingPower();
@@ -1697,6 +3323,12 @@ await (async function () {
       dingPower.source=source;
       dingPower.war=m.enteredMapId;
     }
+    var farming=automation.config?.profile==='farm';
+    if(farming && !automation.config.farm.mark){clearDingPower();return;}
+    var incoming=farming?incomingByNode(data,side):null;
+    var attackArgs=automation.config && automation.config.attack || {};
+    var modeled=!farming && num(attackArgs.win_rate)>0;
+    if(modeled)observeAllyDiggers(data, side, now);
     var gold=new Map();
     function consider(entry,role,incoming) {
       if (!role || num(role.id)===num(me.id) || num(role.lId)<=0 || num(role.lId)===side) return;
@@ -1705,20 +3337,31 @@ await (async function () {
     }
     source.BuildingTileMap.forEach(function(tile,key) {
       var building=data.buildings.get(key), name=tile?.buildingCfg?.buildingName ?? m.buildingNameMap?.get(key)?.[0];
-      if (!building || name!=='金鼎') return;
-      var pos=building.position;
+      if(!building || (farming || modeled?!/鼎$/.test(name):name!=='金鼎'))return;
+      var [x,y]=String(key).split('_').map(Number);
+      var pos=building.position || {x,y};
+      if(farming && (num(building.ownerId)===side || !borderDing(source,pos.x,pos.y,side)))return;
       if (pos && typeof source.isVecVisible==='function' && !source.isVecVisible(pos.x,pos.y)) return;
       var top=tile.getTopUI?.(), host=top?.buildingNameLabel?.node || top?.node;
       if (!host || host.isValid===false || host.activeInHierarchy===false) return;
       var entry={host:host,power:mine,incoming:false};
       gold.set(key,entry);
+      if(farming){
+        var risk=nodeRisk(data,building,side,mine,incoming.get(key));
+        entry.label=risk.danger?'危险':risk.unknown?'未知':'安全';
+        return;
+      }
+      if(modeled){
+        entry.label=dingLabel(key,building,data,me,side,attackArgs,now);
+        return;
+      }
       each(building.members,function(_,id) {
         var role=data.roles.get(id);
         if ([1,3].includes(num(role?.state))) consider(entry,role,false);
       });
     });
     var rendered=scene?._flyFishManager?._flyFishMap;
-    if (gold.size && now>0) each(data.moveInfos,function(move,id) {
+    if (!farming && !modeled && gold.size && now>0) each(data.moveInfos,function(move,id) {
       var target=move?.to;
       if (!target || num(move.arrive)<=now) return;
       var entry=gold.get(target.x+'_'+target.y), role=data.roles.get(id);
@@ -1729,16 +3372,16 @@ await (async function () {
     });
     dingPower.labels.forEach(function(label,key) {
       var entry=gold.get(key);
-      if (entry && entry.power>mine && label.node.parent===entry.host && label.node.isValid!==false) return;
+      if (entry && (entry.label || (!modeled && entry.power>mine)) && label.farming===farming && label.node.parent===entry.host && label.node.isValid!==false) return;
       destroyDingLabel(label);
       dingPower.labels.delete(key);
     });
     var cc=lib.cc;
     gold.forEach(function(entry,key) {
-      if (entry.power<=mine) return;
+      if (!entry.label && (modeled || entry.power<=mine)) return;
       var mark=dingPower.labels.get(key);
       if (!mark) {
-        var node=new cc.Node('e0e1_gold_ding_power');
+        var node=new cc.Node(farming?'e0e1_border_ding':'e0e1_gold_ding_power');
         node.layer=entry.host.layer;
         node.addComponent(cc.UITransform).setContentSize(144,26);
         var text=node.addComponent(cc.Label);
@@ -1750,10 +3393,15 @@ await (async function () {
         text.outlineWidth=2;
         entry.host.addChild(node);
         node.setPosition(0,24,0);
-        mark={node:node,text:text};
+        mark={node:node,text:text,farming:farming};
         dingPower.labels.set(key,mark);
       }
-      var display=Math.floor(entry.power/10000)+'万'+(entry.incoming?'在途':'');
+      if(entry.label && mark.text.string!==entry.label){
+        mark.text.color=/危险/.test(entry.label)?new cc.Color(255,82,82,255):/^★/.test(entry.label)?new cc.Color(255,196,0,255):
+          /可杀/.test(entry.label)?new cc.Color(73,237,128,255):/友方刨地/.test(entry.label)?new cc.Color(110,190,255,255):
+          entry.label==='安全'?new cc.Color(73,237,128,255):new cc.Color(220,220,220,255);
+      }
+      var display=entry.label || Math.floor(entry.power/10000)+'万'+(entry.incoming?'在途':'');
       if (mark.text.string!==display) mark.text.string=display;
     });
   }
@@ -1926,8 +3574,10 @@ await (async function () {
   }
 
   function stop() {
+    automation.enabled=false;
     stopAutomation('用户停用或会话关闭');
-    automation.enabled=false;removeBloodmoonOverlay();
+    unhookTimingMap();
+    removeBloodmoonOverlay();
     state.attackWave++;state.attackScope='';state.lastAttackRejection=null;
     ++marksEpoch;
     if (state.markTimer) { clearInterval(state.markTimer); state.markTimer = null; }
@@ -1938,6 +3588,8 @@ await (async function () {
 
   function reset() {
     if (state.pending || state.outstanding) return bad('仍有操作或请求在途，不能复位', 'uncertain');
+    farmState.leaving=farmState.target=null;
+    if(automation.config?.farm.enabled || automation.config?.farm.escape)wakeFarm(automation.epoch);
     state.uncertain = false; state.speedTimes = 0; state.marchKey = ''; state.battles = 0; state.finalSpeedAttempted = false;
     state.attackWave++;state.attackScope='';state.lastBattleIdentity='';
     state.countedBattleKeys={};state.lastAttackRejection=null;
@@ -1947,9 +3599,9 @@ await (async function () {
   }
 
   g.e0e1Season = { ready: true, version: VERSION, detachBattleObserver: detachBattleObserver, pendingState: function(){return {pending:state.pending,uncertain:state.uncertain,outstanding:state.outstanding};} };
-  var methods = { flags: flags, playerPower: playerPower, voiceSnapshot:voiceSnapshot, voiceRoster:voiceRoster,
+  var methods = { flags: flags, voiceSnapshot:voiceSnapshot, voiceRoster:voiceRoster,
     march: march, speedUp: speedUp, candidates: candidates,
-    automationConfigure:automationConfigure, automationEvents:automationEvents,
+    automationConfigure:automationConfigure, automationEvents:automationEvents, winCheck:winCheck, strike:setStrike, target:setTarget, pressTargetButton:function(){return pressTargetButton();},
     overlayControl:overlayControl, emergencyRetreat:emergencyRetreat,
     attack: attack, marks: marks, diagnose: diagnose, stop: stop, reset: reset };
   Object.keys(methods).forEach(function (name) { g.e0e1Season[name] = exportCall(name, methods[name]); });

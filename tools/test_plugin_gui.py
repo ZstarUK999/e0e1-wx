@@ -60,7 +60,7 @@ def test_store_defaults_independent_and_only_configuration(app, tmp_path):
     assert state["treasure"] == {"enabled": False, "auto_dump": False, "overlay": False, "refresh_seconds": 30}
     assert state["damage"] == {"enabled": False, "auto_csv": True}
     assert not state["daily"]["enabled"]
-    assert len(state["daily"]["tasks"]) == 17
+    assert len(state["daily"]["tasks"]) == 19
     assert not any(t["enabled"] for t in state["daily"]["tasks"].values())
     assert not state["player"]["enabled"]
     assert not store.path.exists()
@@ -79,7 +79,7 @@ def test_new_gui_defaults_do_not_depend_on_editable_cli_configuration(app, tmp_p
             raise ValueError("旧CLI配置损坏")
         monkeypatch.setattr(s, "load_config", invalid_legacy)
     store = s.PluginConfigStore(tmp_path / "plugins.json")
-    assert len(store.snapshot()["daily"]["tasks"]) == 17
+    assert len(store.snapshot()["daily"]["tasks"]) == 19
     assert store.snapshot()["daily"]["tasks"]["energy"]["params"]["trigger_ratio"] == 0.9
     assert not store.snapshot()["daily"]["enabled"]
 
@@ -117,12 +117,15 @@ def test_tree_navigation_and_truthful_unconnected_state(window):
     tree = window.tree
     assert [tree.topLevelItem(i).text(0) for i in range(tree.topLevelItemCount())] == ["全局设置", "日常自动化", "PVE辅助", "血月战场", "玩家信息透视", "拍卖助手", "PVP伤害分析", "摸金地图", "三尸合成", "调试信息"]
     children = lambda key: [window.items[key].child(i).text(0) for i in range(window.items[key].childCount())]
-    assert children("bloodmoon") == ["血月数据透视", "血月积极度考核", "战旗升级", "语音配置"]
+    assert children("bloodmoon") == ["血月数据透视", "血月积极度考核", "战旗升级"]
+    assert 'voice' not in window.items
     assert children("player") == ["阴司透视"]
     assert children("auction") == ["酆都拍卖"]
     root = tree.topLevelItem(1)
-    assert [root.child(i).text(0) for i in range(root.childCount())] == ["日常扫荡", "鬼仆", "阴墟墓葬", "黄泉集市", "固定玩法", "阴司日常", "定时斗法", "定时拍卖准备"]
-    assert set(window.pages) == {"global", "daily", "energy", "pet_hatch", "mines", "arena", "daily_auctions", "routine_market", "routine_fixed", "routine_legion", "battle_assist", "control_chain", "zhongkui", "bloodmoon", "voice", "season_insight", "season_activity", "flag_upgrade", "player", "treasure", "legion", "auction", "fengdu_auction", "damage", "desire", "debug"}
+    assert [root.child(i).text(0) for i in range(root.childCount())] == ["日常扫荡", "鬼仆", "阴墟墓葬", "黄泉集市", "固定玩法", "阴司日常", "首领对战", "堵门玩法", "定时斗法", "定时拍卖准备"]
+    assert children("damage") == ["斗法模拟器"]
+    assert not window.pages["friend_sim"].simulate.isEnabled()
+    assert set(window.pages) == {"global", "daily", "energy", "pet_hatch", "mines", "arena", "daily_auctions", "routine_market", "routine_fixed", "routine_legion", "boss_daily", "pve_daily", "battle_assist", "control_chain", "zhongkui", "bloodmoon", "voice", "season_insight", "season_activity", "flag_upgrade", "player", "treasure", "legion", "auction", "fengdu_auction", "damage", "friend_sim", "desire", "debug"}
     assert "未接入" in window.connection_label.text()
     assert not window.game_connected
     # 血月页已接入：有开关，但游戏与插件未就绪时按钮一律不可用。
@@ -140,7 +143,7 @@ def test_tree_navigation_and_truthful_unconnected_state(window):
 
 def test_root_only_switches_and_child_switch_sync(window):
     root = window.pages["daily"]
-    assert len(root.findChildren(QCheckBox)) == 19
+    assert len(root.findChildren(QCheckBox)) == 21
     assert not root.findChildren(QSpinBox)
     root.toggles["energy"].setChecked(True)
     child = window.task_panels["energy"]
@@ -183,13 +186,30 @@ def test_global_settings_edits_ui_delay(window):
     assert "已保存" in global_panel.message.text()
 
 
-def test_global_scan_auto_start_defaults_off_and_persists(window):
+def test_hidden_activity_defers_rebuild_until_visible(window, app):
+    panel = window.pages['season_activity']
+    panel.show_bucket({'activity_members':['1'], 'activity_wars':{
+        'w': {'warId':'w', 'rows':[{'id':1, 'name':'A'}]}}})
+    assert panel.summary.rowCount() == 0
+    window.show_main_ui()
+    window.stack.setCurrentWidget(panel)
+    window.show()
+    app.processEvents()
+    assert panel.summary.rowCount() == 1
+    assert panel.summary.item(0,1).text() == 'A'
+
+
+def test_retired_scan_stays_hidden_and_legacy_setting_persists(window):
     from package.plugin_manager.store import PluginConfigStore,default_config,validate_config
     box=window.pages['global'].legion_scan_auto_start
     assert not box.isChecked()
     legacy=default_config();legacy['ui'].pop('legion_scan_auto_start')
     assert validate_config(legacy)['ui']['legion_scan_auto_start'] is False
-    box.click()
+    assert box.isHidden() and not box.isEnabled()
+    scan = window.pages['legion'].scan
+    assert scan.isHidden() and not scan.relative_timer.isActive()
+    assert scan.tree.topLevelItemCount() == 0
+    window.store.set_legion_scan_auto_start(True)
     assert window.store.snapshot()['ui']['legion_scan_auto_start'] is True
     assert PluginConfigStore(window.store.path).snapshot()['ui']['legion_scan_auto_start'] is True
     window.store.set_legion_scan_auto_start(False)
@@ -529,12 +549,35 @@ print(json.dumps({"exit":result,"closed":len(closed)}))
     assert json.loads(result.stdout)=={'exit':0,'closed':1}
 
 
+def test_expanding_advanced_settings_keeps_neighbour_stable(window, app):
+    window.show_main_ui()
+    window.stack.setCurrentWidget(window.pages["mines"])
+    window.show()
+    app.processEvents()
+    peer = window.task_panels["sanshi_raid"]
+    card = window.task_panels["artifact_raid"]
+    before = peer.height()
+    card.advanced_toggle.click()
+    app.processEvents()
+    assert card.advanced.isVisible()
+    assert peer.height() == before
+    card.advanced_toggle.click()
+    app.processEvents()
+    assert card.advanced.isHidden()
+    assert peer.height() == before
+
+
 def test_task_buttons_replace_context_menus_and_advanced_fields_start_collapsed(window, monkeypatch):
     from PySide6.QtCore import Qt
     from PySide6.QtWidgets import QMessageBox
     spy = QSignalSpy(window.test_requested)
-    for panel in window.task_panels.values():
-        assert panel.test_button.text() == '测试执行'
+    for task_id, panel in window.task_panels.items():
+        if task_id == 'boss_daily':
+            assert panel.test_button.text() == '测试首领对战（本地演练）'
+        elif task_id in {'arena','sanshi_raid','artifact_raid','routine_legion','routine_fixed'}:
+            assert panel.test_button.text() == '测试流程（本地样例）'
+        else:
+            assert panel.test_button.text() == '测试执行'
         assert not panel.test_button.isEnabled()
         assert panel.advanced.isHidden()
         assert not panel.advanced_toggle.isChecked()
@@ -564,7 +607,7 @@ def test_task_buttons_replace_context_menus_and_advanced_fields_start_collapsed(
 
 def test_main_ui_stays_hidden_until_gate_releases(window, monkeypatch):
     from package.plugin_manager.build_info import BuildInfo
-    monkeypatch.setattr("package.plugin_manager.window.build_info", lambda: BuildInfo("release", "1", ""))
+    monkeypatch.setattr("package.plugin_manager.window.build_info", lambda: BuildInfo("release", "1"))
     """启动只显示门禁占位面板；主 UI 必须显式放行后才切过去。"""
     assert window.main_ui_shown is False
     root = window.centralWidget()
@@ -593,25 +636,28 @@ def test_gate_phase_text_and_spinner(window):
     window.set_gate(gate_module.PHASE_MOUNTING, '大厅已确认，正在挂载插件脚本')
     assert panel.title.text() == '游戏已打开，正在挂载脚本'
     assert panel.spinner.isHidden()
-    window.set_gate(gate_module.PHASE_DENIED, 'license 绑定账号 1，当前登录账号 2')
+    window.set_gate(gate_module.PHASE_DENIED, '账号不在白名单内\n当前登录账号ID：2')
     assert panel.title.text() == '此账号未授权'
     assert panel.spinner.isHidden()
 
 
-def test_bound_player_id_never_trusts_unsigned_payload(tmp_path, monkeypatch):
-    """没签名的 license 改 player_id 就能白用，所以必须先验签再取绑定ID。"""
-    import package.plugin_manager.license as license_module
+def test_whitelist_reads_project_config_and_frozen_build_ignores_files(monkeypatch):
+    """源码读 tools/config/players.json；打包后只认编进 exe 的名单，外部文件不能覆盖。"""
+    import sys
+    import types
+    from package.plugin_manager import whitelist
 
-    monkeypatch.setattr(license_module, 'license_path', lambda: tmp_path / 'license.bin')
-    bound, reason = license_module.bound_player_id()
-    assert bound is None and reason
-    (tmp_path / 'license.bin').write_text('{"player_id": "123"}', encoding='utf-8')
-    assert license_module.bound_player_id()[0] is None
-    monkeypatch.setattr(license_module, 'verify', lambda payload: True)
-    assert license_module.bound_player_id() == ('123', '')
-    monkeypatch.setattr(license_module, 'verify', lambda payload: True)
-    (tmp_path / 'license.bin').write_text('{"license_id": "x"}', encoding='utf-8')
-    assert license_module.bound_player_id()[0] is None       # 验过了但没有 player_id
+    ids = whitelist.load_file()
+    assert '12402987' in ids and len(ids) >= 17
+    assert whitelist.is_allowed('12402987')
+    assert not whitelist.is_allowed('99999999') and not whitelist.is_allowed('')
+    assert whitelist.parse({'players': ['1', {'id': ' 2 '}, {'id': ''}]}) == {'1', '2'}
+
+    monkeypatch.setattr(sys, 'frozen', True, raising=False)
+    monkeypatch.setitem(sys.modules, 'package.plugin_manager.whitelist_data', types.SimpleNamespace(PLAYER_IDS=frozenset({'42'})))
+    assert whitelist.allowed_ids() == {'42'}
+    monkeypatch.setitem(sys.modules, 'package.plugin_manager.whitelist_data', None)   # 产物里没有名单
+    assert whitelist.allowed_ids() == frozenset()
 
 
 def test_launch_entry_does_not_import_old_main_window(app):
@@ -636,7 +682,7 @@ def test_debug_platform_selection_keeps_main_ui_visible(window, monkeypatch, pla
     import package.plugin_manager.app as app_module
     monkeypatch.setattr(app_module.window_module, "PluginWindow", lambda store: window)
     monkeypatch.setattr(app_module, "PluginConfigStore", lambda path: window.store)
-    debug_info = lambda: BuildInfo("debug", "dev", "")
+    debug_info = lambda: BuildInfo("debug", "dev")
     monkeypatch.setattr(app_module, "build_info", debug_info)
     monkeypatch.setattr("package.plugin_manager.window.build_info", debug_info)
     # 在构造实际运行服务之前检查 UI，避免测试连接宿主进程。

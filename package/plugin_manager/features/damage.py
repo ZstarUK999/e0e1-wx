@@ -29,6 +29,7 @@ class DamageFeature:
         self.store = store
         self._injected = False
         self.forced_replay = False
+        self._duel_capture = False
         self._pending = None      # 当前（或刚结束）这一场最后一次快照
         self._last = None         # 最近一次取到的快照，仅用于展示
         self._battle_key = None   # 当前这一场的标识，变了就是新一场
@@ -125,13 +126,58 @@ class DamageFeature:
         if result.get('log'):
             LOG.info('%s', result['log'])
 
+    async def trace_simulation(self, token, play):
+        """Run a single local duel, keeping the normal capture switch unchanged."""
+        session = self.state.installed
+        if self.forced_replay:
+            raise RuntimeError('已有临时伤害分析正在进行，请稍后重试')
+        self.forced_replay = self._duel_capture = True
+        try:
+            try:
+                async with self._take_lock:
+                    await self._ensure_injected()
+            except Exception as exc:
+                return await play(), None, f'伤害采集启动失败：{exc}'
+            result = await play()
+            if not result or 'scores' not in result:
+                return result, None, ''
+            try:
+                async with self._take_lock:
+                    for _ in range(16):
+                        if self.state.closing or session != self.state.installed:
+                            return result, None, '连接已变化'
+                        status = await self.transport.damage_status() or {}
+                        sides = status.get('sides') or {}
+                        if all((sides.get(key) or {}).get('simulationId') == token for key in ('self','other')):
+                            # The score callback can precede native World detach.
+                            await self._take(force=True, simulation_id=token)
+                            if (self._written and self._report_path and
+                                    ((self._pending or {}).get('self') or {}).get('simulationId') == token):
+                                return result, self._report_path, ''
+                            break
+                        await asyncio.sleep(.2)
+            except Exception as exc:
+                LOG.exception('单局模拟伤害分析失败')
+                return result, None, f'伤害报告生成失败：{exc}'
+            return result, None, '未取得本局双方伤害报告，请检查 PVP 伤害分析页'
+        finally:
+            try:
+                if (session == self.state.installed and self._injected and
+                        not self.store.snapshot()['damage']['enabled']):
+                    await self.transport.damage_stop()
+                    self._injected = False
+            except Exception:
+                LOG.exception('单局模拟临时采集停止失败')
+            finally:
+                self.forced_replay = self._duel_capture = False
+
     # ── 每秒轮询 ──
 
     async def poll(self, config: dict) -> None:
         damage = config.get('damage') or {}
         ready = self.state.installed and not self.state.closing
         self.panel.set_ready(ready)
-        if not ready:
+        if not ready or self._duel_capture:
             return
         if not damage.get('enabled') and not self.forced_replay:
             if self._injected:
@@ -164,12 +210,12 @@ class DamageFeature:
 
     async def take(self, *, force: bool = False) -> None:
         # Polling and manual refresh share a single fetch/report operation.
-        if self._take_lock.locked():
+        if self._duel_capture or self._take_lock.locked():
             return
         async with self._take_lock:
             await self._take(force=force)
 
-    async def _take(self, *, force: bool = False) -> None:
+    async def _take(self, *, force: bool = False, simulation_id=None) -> None:
         capture_generation=self._capture_generation
         capture_context=getattr(self.transport,'context_id',None)
         def current():
@@ -207,6 +253,9 @@ class DamageFeature:
             else:
                 data = await self.transport.damage_snapshot()
             if not current():return
+            if simulation_id and (not isinstance(data,dict) or any(
+                    (data.get(k) or {}).get('simulationId') != simulation_id for k in ('self','other'))):
+                return
             if isinstance(data, dict) and self._has_data(data):
                 self._snapshot_signature = signature
                 self._snapshot_ids = identities
@@ -241,6 +290,8 @@ class DamageFeature:
             return False
         config = self.store.snapshot().get('damage') or {}
         stamp = datetime.now().strftime('%Y%m%d_%H%M%S_%f')
+        if (data.get('self') or {}).get('simulationId'):
+            stamp = '模拟_' + stamp
         started = time.monotonic()
         self.panel.message.setText('正在后台生成伤害报告…')
         try:

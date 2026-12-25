@@ -20,7 +20,7 @@ DEFAULT_TIMING = {'110100': (8, 6), '110200': (16, 4), '110300': (20, 4), '11040
 
 
 def default_battle_assist():
-    return {"enabled": False, "shijue": False, "auto_speed": False, "ghost_gate_finish": False,
+    return {"enabled": False, "shijue": False, "shijue_wanshi_sync": False, "auto_speed": False, "gate_auto": False, "ghost_gate_finish": False,
             "shijue_settings": {"count": 0, "interval": 0.0},
             "zhongkui": {"enabled": False, "show_monsters": True, "monster_count": 5, "unlock_speed": True, "lantern_auto_pet": False, "lantern_pet_lead": 0.5},
             "books": {str(key): {"enabled": False, "count": count, "interval": 0.0}
@@ -32,9 +32,9 @@ def validate_battle_assist(raw):
     if raw is None:
         return default
     if not isinstance(raw, dict) or set(raw) - set(default):
-        raise ValueError("battle_assist 只接受 enabled/shijue/shijue_settings/auto_speed/ghost_gate_finish/books/zhongkui")
+        raise ValueError("battle_assist 只接受 enabled/shijue/shijue_wanshi_sync/shijue_settings/auto_speed/gate_auto/ghost_gate_finish/books/zhongkui")
     result = copy.deepcopy(default)
-    for key in ("enabled", "shijue", "auto_speed", "ghost_gate_finish"):
+    for key in ("enabled", "shijue", "shijue_wanshi_sync", "auto_speed", "gate_auto", "ghost_gate_finish"):
         value = raw.get(key, result[key])
         if type(value) is not bool:
             raise ValueError(f"battle_assist.{key} 必须是布尔开关")
@@ -79,7 +79,7 @@ def validate_battle_assist(raw):
 
 def create_battle_assist_panel(store, *, root=False):
     from PySide6.QtCore import QSignalBlocker
-    from PySide6.QtWidgets import QCheckBox, QFormLayout, QFrame, QHBoxLayout, QLabel, QScrollArea, QPushButton, QSpinBox, QDoubleSpinBox, QVBoxLayout, QWidget
+    from PySide6.QtWidgets import QCheckBox, QComboBox, QFormLayout, QFrame, QHBoxLayout, QLabel, QScrollArea, QPushButton, QSpinBox, QDoubleSpinBox, QVBoxLayout, QWidget
     from .build_info import current as build_info
 
     panel = QWidget()
@@ -96,6 +96,39 @@ def create_battle_assist_panel(store, *, root=False):
         auto_speed.setObjectName("battle_assist.auto_speed")
         auto_speed.setToolTip("需要启用PVE辅助；仅解锁倍率按钮，点击最高档可切换3倍速，也可手动切回其他倍率。不会自动切换或锁定倍率。")
         layout.addWidget(auto_speed)
+    gate_auto = None
+    if root:
+        gate_auto = QCheckBox("自动堵门（鬼门关、诡道深渊、钟馗伏魔普通25关）")
+        gate_auto.setObjectName("battle_assist.gate_auto")
+        gate_auto.setToolTip("手动进场后在出怪口轮放天书、打符腾位。鬼门关自动斩杀，等待正常结算。优先于控制链和提前退出。")
+        layout.addWidget(gate_auto)
+        gate_note = QLabel("自动堵门：需同时勾选「启用PVE辅助」，由你手动进入鬼门关、诡道深渊或钟馗伏魔普通版（进阶无尽版不接管），插件不进场、不换装、不追残怪。\n"
+                           "在出怪口轮放全部合法可付的天书（放得少的先放），火土富余时复放铜钱鬼剑、断佛手；"
+                           "满手前只打必要的散牌，保留对子与即将三合一的牌；接管阵眼鬼仆。\n"
+                           "鬼门关出现斩杀线时斩杀一次并等待正常结算；原生已自动斩杀则不接管。"
+                           "人工拖牌、弹窗时让出控制；关闭开关立即停手。每场摘要写入插件日志（战斗诊断 gate-summary）。")
+        gate_note.setWordWrap(True)
+        layout.addWidget(gate_note)
+        drill = QWidget()
+        drill_line = QHBoxLayout(drill)
+        drill_line.setContentsMargins(0, 0, 0, 0)
+        drill_kind = QComboBox()
+        drill_kind.setObjectName("battle_assist.gate_drill.kind")
+        drill_kind.addItem("鬼门关", "gate")
+        drill_kind.addItem("诡道深渊", "abyss")
+        drill_kind.addItem("钟馗伏魔普通版", "zhongkui")
+        drill_button = QPushButton("测试自动堵门（本地演练）")
+        drill_button.setObjectName("battle_assist.gate_drill")
+        drill_button.setToolTip("用实战时保存的本角色阵容在本地战场跑一局，不进正式入口、不消耗次数、不上报成绩。"
+                                "没打过对应关卡时借用首领演练阵容、用默认关卡。")
+        drill_button.setEnabled(False)
+        drill_line.addWidget(drill_kind)
+        drill_line.addWidget(drill_button, 1)
+        layout.addWidget(drill)
+        drill_status = QLabel("")
+        drill_status.setObjectName("battle_assist.gate_drill.status")
+        drill_status.setWordWrap(True)
+        layout.addWidget(drill_status)
     ghost_gate = None
     if root and not build_info().is_release:
         # 仅开发版：发行版既不显示开关，运行时也不会执行（见 battle_assist_runtime.js）。
@@ -150,6 +183,12 @@ def create_battle_assist_panel(store, *, root=False):
     shijue = QCheckBox("显示十绝阵悬浮开关（每场默认关闭）")
     shijue.setObjectName("battle_assist.shijue")
     layout.addWidget(shijue)
+    wanshi_sync = QCheckBox("十绝阵万尸水卡秒（每次都比万尸水晚0.1秒放）")
+    wanshi_sync.setObjectName("battle_assist.shijue_wanshi_sync")
+    wanshi_sync.setToolTip("适合只放一个万尸水（万尸瀑）：以本场第一个万尸水为准，它每轮出手后0.1战斗秒放十绝。\n"
+                           "还没放万尸水时十绝先等；没带万尸水时按原设置释放。释放间隔改作两次十绝的最短间隔。\n"
+                           "只影响悬浮开关打开后的自动释放，手动拖放不受影响。")
+    layout.addWidget(wanshi_sync)
     shijue_count = QSpinBox()
     shijue_count.setObjectName('battle_assist.shijue.count')
     shijue_count.setRange(0, 10000)
@@ -201,10 +240,12 @@ def create_battle_assist_panel(store, *, root=False):
 
     def sync(state):
         data = state["battle_assist"]
-        pairs = [(enabled, data["enabled"]), (shijue, data["shijue"]),
+        pairs = [(enabled, data["enabled"]), (shijue, data["shijue"]), (wanshi_sync, data["shijue_wanshi_sync"]),
                  (shijue_count, data['shijue_settings']['count']), (shijue_interval, data['shijue_settings']['interval'])]
         if auto_speed is not None:
             pairs.append((auto_speed, data["auto_speed"]))
+        if gate_auto is not None:
+            pairs.append((gate_auto, data["gate_auto"]))
         if ghost_gate is not None:
             pairs.append((ghost_gate, data["ghost_gate_finish"]))
         for key, (toggle, count, interval) in fields.items():
@@ -216,9 +257,10 @@ def create_battle_assist_panel(store, *, root=False):
         refresh_previews()
 
     def save():
-        data = {"enabled": enabled.isChecked(), "shijue": shijue.isChecked(),
+        data = {"enabled": enabled.isChecked(), "shijue": shijue.isChecked(), "shijue_wanshi_sync": wanshi_sync.isChecked(),
                 "shijue_settings": {'count': shijue_count.value(), 'interval': shijue_interval.value()},
                 "auto_speed": auto_speed.isChecked() if auto_speed is not None else store.snapshot()["battle_assist"]["auto_speed"],
+                "gate_auto": gate_auto.isChecked() if gate_auto is not None else store.snapshot()["battle_assist"]["gate_auto"],
                 "ghost_gate_finish": ghost_gate.isChecked() if ghost_gate is not None else store.snapshot()["battle_assist"]["ghost_gate_finish"],
                 "zhongkui": store.snapshot()["battle_assist"]["zhongkui"],
                 "books": {key: {"enabled": toggle.isChecked(), "count": count.value(), "interval": interval.value()}
@@ -233,9 +275,12 @@ def create_battle_assist_panel(store, *, root=False):
     enabled.toggled.connect(save)
     if auto_speed is not None:
         auto_speed.toggled.connect(save)
+    if gate_auto is not None:
+        gate_auto.toggled.connect(save)
     if ghost_gate is not None:
         ghost_gate.toggled.connect(save)
     shijue.toggled.connect(save)
+    wanshi_sync.toggled.connect(save)
     shijue_count.valueChanged.connect(save)
     shijue_interval.valueChanged.connect(save)
     for toggle, count, interval in fields.values():
@@ -249,6 +294,10 @@ def create_battle_assist_panel(store, *, root=False):
     scroll.setFrameShape(QFrame.Shape.NoFrame)
     scroll.setWidget(panel)
     scroll.set_timing_preview = set_timing_preview
+    if root:
+        scroll.gate_drill_button = drill_button
+        scroll.gate_drill_kind = drill_kind
+        scroll.gate_drill_status = drill_status
     return scroll
 
 

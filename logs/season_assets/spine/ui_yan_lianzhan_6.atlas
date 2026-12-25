@@ -1,0 +1,125 @@
+
+ui_yan_lianzhan_6.png
+size: 1156,1052
+format: RGBA8888
+filter: Linear,Linear
+repeat: none
+Blizzard_cloud
+  rotate: true
+  xy: 2, 121
+  size: 445, 405
+  orig: 512, 512
+  offset: 34, 52
+  index: -1
+bao
+  rotate: false
+  xy: 2, 568
+  size: 462, 482
+  orig: 531, 490
+  offset: 28, 8
+  index: -1
+di
+  rotate: false
+  xy: 710, 799
+  size: 291, 251
+  orig: 300, 254
+  offset: 1, 2
+  index: -1
+huaban-3251132788-2
+  rotate: false
+  xy: 466, 888
+  size: 242, 162
+  orig: 276, 181
+  offset: 17, 13
+  index: -1
+huaban-5216298871
+  rotate: false
+  xy: 466, 634
+  size: 241, 252
+  orig: 256, 256
+  offset: 0, 4
+  index: -1
+huaban-6073151783
+  rotate: false
+  xy: 409, 266
+  size: 298, 300
+  orig: 330, 327
+  offset: 12, 12
+  index: -1
+huaban-6148933418
+  rotate: true
+  xy: 921, 49
+  size: 236, 226
+  orig: 256, 256
+  offset: 13, 14
+  index: -1
+huaban-7130231069
+  rotate: true
+  xy: 710, 287
+  size: 253, 256
+  orig: 256, 256
+  offset: 3, 0
+  index: -1
+shenti
+  rotate: true
+  xy: 710, 542
+  size: 255, 262
+  orig: 260, 302
+  offset: 5, 34
+  index: -1
+shentiguang
+  rotate: true
+  xy: 409, 2
+  size: 262, 299
+  orig: 262, 299
+  offset: 0, 0
+  index: -1
+shou
+  rotate: false
+  xy: 1003, 875
+  size: 151, 175
+  orig: 158, 185
+  offset: 5, 7
+  index: -1
+shouguang
+  rotate: false
+  xy: 1003, 698
+  size: 150, 175
+  orig: 155, 180
+  offset: 4, 1
+  index: -1
+shoupiao
+  rotate: true
+  xy: 2, 14
+  size: 105, 58
+  orig: 105, 58
+  offset: 0, 0
+  index: -1
+shouying
+  rotate: true
+  xy: 62, 33
+  size: 86, 123
+  orig: 94, 132
+  offset: 7, 0
+  index: -1
+tou
+  rotate: true
+  xy: 968, 379
+  size: 155, 172
+  orig: 158, 175
+  offset: 2, 2
+  index: -1
+touguang
+  rotate: true
+  xy: 974, 536
+  size: 160, 173
+  orig: 163, 175
+  offset: 2, 0
+  index: -1
+zhuan
+  rotate: true
+  xy: 710, 36
+  size: 249, 209
+  orig: 258, 283
+  offset: 8, 22
+  index: -1

@@ -4,20 +4,31 @@
 // 这里只在游戏统一的服务出口 Isolate.prototype.send 上挂一个只读钩子：玩家在游戏里打开对应界面时，
 // 游戏自己发出的请求一回来，就把回包（游戏调用 getData 时拿到的同一份数据）复制一份记下来。
 // 钩子不发请求、不改参数和回包，异常一律吞掉；读数据的各个 op 只查这里的缓存。
-const E0E1_PASSIVE_VERSION='2026-12-14-passive-v1';
+const E0E1_PASSIVE_VERSION='2026-12-21-passive-v5';
 const E0E1_PASSIVE_CMDS=['legion_getlegionseasoninfo','legion_getseasonbflegionrank','legion_getseasonbfrolerank',
   'legion_getseasonbfroleresult','legion_getseasonbattlereportdetail','legion_getlegionpreview','legion_getlegioninfo',
-  'legion_getbattlefieldinfo','battlefield_getbattlefieldrolebossdmgrank','battlefield_getbattlefieldrolerank',
-  'battlefield_getlegionbattlelog','game_getrolepreviewinfo','goodfriend_search'];
+  'goodfriend_getmembershow','legion_getbattlefieldinfo','battlefield_getbattlefieldrolebossdmgrank','battlefield_getbattlefieldrolerank',
+  'battlefield_getlegionbattlelog','game_getrolepreviewinfo','goodfriend_search',
+  // 砍一刀页：打开时游戏拉一次信息，砍价时收到新的砍价记录。只在砍一刀页开着时记录（见 record）。
+  'legion_getgroupbuyinginfo','legion_groupbuyingbargaining'];
 const E0E1_PASSIVE_LIMIT=600;
-function e0e1PassivePlain(value){
+const E0E1_PASSIVE_BYTES=32*1024*1024;
+function e0e1PassiveEncode(value){
   const isMap=x=>x && typeof x.get==='function' && typeof x.entries==='function' && typeof x.set==='function';
-  return JSON.parse(JSON.stringify(value===undefined?null:value,(k,v)=>{
+  return JSON.stringify(value===undefined?null:value,(k,v)=>{
     if(typeof v==='bigint')return String(v);
     if(isMap(v))return Object.fromEntries(v.entries());
     if(v instanceof Set)return [...v];
     return v;
-  }));
+  });
+}
+// Capture an immutable string now. Only parse replies a reader actually uses.
+function e0e1PassiveEntry(cmd,params,account,encoded,bytes){
+  return {cmd,params,account,bytes,at:Date.now(),get data(){
+    const value=JSON.parse(encoded);
+    Object.defineProperty(this,'data',{value,enumerable:true});
+    return value;
+  }};
 }
 function e0e1PassiveKind(cmd){
   if(cmd.startsWith('battlefield_') || cmd==='legion_getbattlefieldinfo')return 'boss';
@@ -25,12 +36,13 @@ function e0e1PassiveKind(cmd){
   if(cmd==='legion_getseasonbflegionrank' || cmd==='legion_getseasonbfrolerank')return 'ranks';
   if(cmd==='legion_getseasonbfroleresult' || cmd==='legion_getlegionseasoninfo')return 'activity';
   if(cmd==='legion_getlegioninfo' || cmd==='legion_getlegionpreview')return 'legion';
+  if(cmd==='legion_getgroupbuyinginfo' || cmd==='legion_groupbuyingbargaining')return 'bargain';
   return 'player';
 }
 function e0e1PassiveInstall(g,defs){
   let store=g.__e0e1Passive;
   if(!store || store.version!==E0E1_PASSIVE_VERSION){
-    store={version:E0E1_PASSIVE_VERSION,seq:0,replies:new Map(),kinds:{},errors:0,lastError:''};
+    store={version:E0E1_PASSIVE_VERSION,seq:0,replies:new Map(),kinds:{},bytes:0,evicted:0,errors:0,lastError:''};
     g.__e0e1Passive=store;
   }
   const proto=defs && defs.Isolate && defs.Isolate.prototype;
@@ -40,15 +52,36 @@ function e0e1PassiveInstall(g,defs){
   let original=proto.send;
   while(original && original.__e0e1Passive && original.__e0e1Original)original=original.__e0e1Original;
   const watched=new Set(E0E1_PASSIVE_CMDS);
+  // 游戏登录、跨天、通关时也会在后台自己刷新砍一刀信息；这些回包不算，只认玩家正看着砍一刀页时收到的。
+  const bargainPageOpen=s=>{
+    const ui=g.UIManager && g.UIManager.ins;
+    const screen=s.canteenId!=null && ui && typeof ui.findOpen==='function' ? ui.findOpen(s.canteenId) : null;
+    return !!(screen && screen.curSelectedIndex===3);
+  };
   const record=(cmd,params,data)=>{
     const s=g.__e0e1Passive;if(!s)return;
+    // 好友名单由 FriendModule 保存，只通知面板读取，忽略黑名单等其他分组。
+    if(cmd==='goodfriend_getmembershow'){
+      if(Number(params?.memberType)===0)s.kinds.friends=++s.seq;
+      return;
+    }
+    if(e0e1PassiveKind(cmd)==='bargain' && !bargainPageOpen(s))return;
     const legion=Number(g.ROLE && g.ROLE.legion && g.ROLE.legion.legionId)||0;
-    const entry={seq:++s.seq,cmd,params:e0e1PassivePlain(params||{}),data:e0e1PassivePlain(data),
-      at:Date.now(),account:String(g.ROLE && g.ROLE.id)+':'+String(legion)};
+    const args=e0e1PassiveEncode(params||{}),encoded=e0e1PassiveEncode(data);
+    const account=String(g.ROLE && g.ROLE.id)+':'+String(legion);
     // 同一命令同一参数只留最新一份；总量有上限，最旧的先丢。
-    const key=cmd+'|'+JSON.stringify(entry.params);
-    s.replies.delete(key);s.replies.set(key,entry);
-    while(s.replies.size>E0E1_PASSIVE_LIMIT)s.replies.delete(s.replies.keys().next().value);
+    const key=account+'|'+cmd+'|'+args;
+    // Budget UTF-16 payload size, not the engine's object heap.
+    const bytes=2*(key.length+encoded.length);
+    const previous=s.replies.get(key);
+    if(previous){s.bytes-=previous.bytes;s.replies.delete(key);}
+    if(bytes>E0E1_PASSIVE_BYTES){s.evicted++;s.errors++;s.lastError='reply exceeds cache budget';return;}
+    const entry=e0e1PassiveEntry(cmd,JSON.parse(args),account,encoded,bytes);
+    entry.seq=++s.seq;s.bytes+=bytes;s.replies.set(key,entry);
+    while(s.replies.size>E0E1_PASSIVE_LIMIT || s.bytes>E0E1_PASSIVE_BYTES){
+      const oldest=s.replies.keys().next().value;
+      s.bytes-=s.replies.get(oldest).bytes;s.replies.delete(oldest);s.evicted++;
+    }
     s.kinds[e0e1PassiveKind(cmd)]=entry.seq;
   };
   const wrapper=function(cmd,params){
@@ -64,7 +97,10 @@ function e0e1PassiveInstall(g,defs){
             reply.__e0e1Passive=true;
             reply.getData=function(){
               const data=getData.apply(this,arguments);
-              if(!copied){copied=true;try{record(name,params,data);}catch(e){const s=g.__e0e1Passive;if(s){s.errors++;s.lastError=String(e&&e.message||e);}}}
+              if(!copied){copied=true;try{
+                if(g.e0e1Perf?.measure)g.e0e1Perf.measure('passive.copy.'+name,record,null,[name,params,data]);
+                else record(name,params,data);
+              }catch(e){const s=g.__e0e1Passive;if(s){s.errors++;s.lastError=String(e&&e.message||e);}}}
               return data;
             };
           }catch(e){}
@@ -98,21 +134,46 @@ function e0e1PassiveAll(g,cmd,where,account){
 async function seasonInsight(g, op, args) {
   args=args||{};
   const chunk=n=>g.System.import('chunks:///_virtual/'+n);
-  const defs=await chunk('define-index.ts'), configs=await chunk('configs.ts');
-  const m=g.seasonModule || (await chunk('module-manager.ts')).GET_MODULE((await chunk('base-module.ts')).ModuleLocalType.SEASON);
+  const defs=await chunk('define-index.ts');
   const isMap=x=>x && typeof x.get==='function' && typeof x.entries==='function';
   const plain=x=>JSON.parse(JSON.stringify(x,(k,v)=>isMap(v)?Object.fromEntries(v.entries()):v));
   const entries=x=>isMap(x)?[...x.entries()]:Object.entries(x||{});
   const passive=e0e1PassiveInstall(g,defs);
+  // 钩子判断砍一刀页是否开着要用界面 ID；只是读配置，不发请求。
+  if(passive.canteenId==null){
+    try{passive.canteenId=(await chunk('ui-common-cfg.ts'))?.CommonUICfgId?.LegionCanteenUI ?? null;}catch(e){}
+  }
+  // 只有用户明确点击读取按钮才会走这里。轮询只检查回包缓存。
+  if(op==='open_view'){
+    const {CommonUICfgId:c}=await chunk('ui-common-cfg.ts');
+    const ui=g.UIManager?.ins;
+    const views={history:['SeasonMainUI'],activity:['SeasonMainUI'],boss:['LegionTheaterBossRankUI'],
+      ranks:['SeasonWarRankUI',Number(args.bTimeId),0],statistics:['SeasonLegionRecordUI',Number(args.bTimeId)],
+      legion:['LegionInfoUI',Number(args.legionId)]};
+    const route=views[args.view];
+    if(!Array.isArray(route) || !c[route[0]] || !ui?.openAwaitLoad)throw Error('游戏界面未就绪');
+    const [name,...params]=route;
+    if(params.length && !(Number.isSafeInteger(params[0]) && params[0]>0))throw Error('未选择有效的界面目标');
+    if(ui.findOpen?.(c[name]))return {opened:false};
+    const category={history:'activity',activity:'activity',statistics:'activity',ranks:'ranks',legion:'legion',boss:'boss'}[args.view];
+    const before=passive.kinds[category],role=g.ROLE.id,legion=g.ROLE.legion?.legionId;
+    await ui.openAwaitLoad(c[name],...params);
+    for(let i=0;i<30 && before===passive.kinds[category];i++)await new Promise(resolve=>setTimeout(resolve,100));
+    if(role!==g.ROLE.id || legion!==g.ROLE.legion?.legionId)throw Error('读取期间角色或阴司已切换');
+    return {opened:true};
+  }
   if(op==='passive'){
     // 只报告钩子状态和各类数据最近一次截获的序号，插件据此决定要不要重新读取。
     const proto=defs.Isolate && defs.Isolate.prototype;
     return {installed:!!(proto && proto.send && proto.send.__e0e1Passive===E0E1_PASSIVE_VERSION),
       version:E0E1_PASSIVE_VERSION,seq:passive.seq,kinds:{...passive.kinds},count:passive.replies.size,
-      errors:passive.errors,lastError:passive.lastError};
+      bytes:passive.bytes,evicted:passive.evicted,errors:passive.errors,lastError:passive.lastError};
   }
+  const m=g.seasonModule || (await chunk('module-manager.ts')).GET_MODULE((await chunk('base-module.ts')).ModuleLocalType.SEASON);
+  if(op==='live_roster' && !m?.isInSeasonScene?.())return null;
+  const configs=await chunk('configs.ts');
   if(op==='live_roster'){
-    const map=m?.isInSeasonScene?.() && m.getSeasonMapData?.();
+    const map=m.getSeasonMapData?.();
     const warId=String(map?.id || '');
     if(!warId || warId!==String(m.enteredMapId) || !defs.ESeasonBattleState ||
       map.battleState!==defs.ESeasonBattleState.start)return null;
@@ -186,7 +247,19 @@ async function seasonInsight(g, op, args) {
     for(const [id,info] of entries(g.ROLE.season && g.ROLE.season.hisWarMap))
       add(id,info,g.ROLE.season.seasonId);
     for(const [id,info] of entries(season && season.bTimeInfos))add(id,info,season.seasonId);
-    return plain({account,legionId,rows:[...rows.values()].sort((a,b)=>b.bTimeId-a.bTimeId),
+    // Index only captured filters, without decoding every page or querying players.
+    let reportKeys;
+    if(args.includeReportKeys){
+      const types=defs.EMSeasonBattleReportType;
+      const scopes=new Map([[String(types.all),'all'],[String(types.role),'players'],[String(types.guard),'guards']]);
+      const keys=new Set();
+      for(const {params} of e0e1PassiveAll(g,'legion_getseasonbattlereportdetail',{},account)){
+        const scope=scopes.get(String(params.filter));
+        if(scope)keys.add([params.warId,params.roleId,scope].join(':'));
+      }
+      reportKeys=[...keys];
+    }
+    return plain({account,legionId,reportKeys,rows:[...rows.values()].sort((a,b)=>b.bTimeId-a.bTimeId),
       note:(season?'游戏当前保留的本阴司战场记录':'只有角色自带的历史战场；在游戏里打开阴司血月战绩界面后可补全')+
         '。插件只读游戏界面收到过的数据，在游戏里看过的排名、战绩和战报才会出现。'});
   }

@@ -12,13 +12,17 @@ import time
 import uuid
 from datetime import datetime, timedelta
 
+from package.daily_tasks.challenge_training import LOCAL_CHALLENGES, run_training
 from package.daily_tasks.config import parse_config
 from package.daily_tasks.energy import EnergyTask
+from package.daily_tasks.boss_daily import BossDailyTask
+from package.daily_tasks.pve_daily import PveDailyTask
+from package.daily_tasks.gate_drill import GateDrillTask
 from package.daily_tasks.scheduler import BEIJING, ExecutionUncertain, RetryableTaskError, TaskContext
 from package.daily_tasks.offline_reward import OfflineRewardTask
 from package.daily_tasks.free_summon import FreeSummonTask
 from package.daily_tasks.pet_hatch import PetHatchTask
-from package.daily_tasks.pet_fodder import PetFodderTask
+from package.daily_tasks.pet_fodder import PAD_FILE, PetFodderTask
 from package.daily_tasks.arena import ArenaTask
 from package.daily_tasks.routine import RoutineTask
 from package.daily_tasks.tombs import TombCycleTask, TombFillTask, TombRaidTask
@@ -47,6 +51,7 @@ class AutomationScheduler:
         self._handlers = {}
         self._task_due = {}
         self._active_task = None
+        self.home_warning = ''
         self._raid_history = TombRaidHistory(self.view.store.path.with_name('tomb_raid_history.json'))
         self._reset_handlers()
 
@@ -57,6 +62,8 @@ class AutomationScheduler:
         progress_path = self.view.store.path.with_name('daily-progress.json')
         candidates = {
             'energy': lambda: EnergyTask(game, None),
+            'boss_daily': lambda: BossDailyTask(game, progress_path.parent / 'boss-daily'),
+            'pve_daily': lambda: PveDailyTask(game, progress_path.parent / 'pve-daily'),
             # 日常扩展节点共用一份按天缓存的完成记录。
             'routine_market': lambda: RoutineTask(game, 'market', progress_path),
             'routine_fixed': lambda: RoutineTask(game, 'fixed', progress_path),
@@ -66,7 +73,7 @@ class AutomationScheduler:
             'arena': lambda: ArenaTask(game),
             'free_summon': lambda: FreeSummonTask(game),
             'pet_hatch': lambda: PetHatchTask(game),
-            'pet_fodder': lambda: PetFodderTask(game),
+            'pet_fodder': lambda: PetFodderTask(game, progress_path.parent / PAD_FILE),
         }
         for kind in ('sanshi', 'artifact'):
             candidates[kind + '_tombs'] = lambda kind=kind: TombCycleTask(game, kind)
@@ -119,8 +126,12 @@ class AutomationScheduler:
                 return
             self.stopping = False
             self.run_id = uuid.uuid4().hex
+            self.home_warning = ''
             self.running = True
             self.state.stop_operation = False
+            # 重新启动视为新一轮：清掉上次留下的等待/重试时间，按优先级从头排（黄泉集市最先）。
+            # 当天已完成的小项由 daily-progress 缓存跳过，不会重复执行。
+            self._task_due = {key: 0.0 for key in self._task_due}
             LOG.info('日常自动化已启动')
         else:
             self.running = False
@@ -158,7 +169,9 @@ class AutomationScheduler:
         task = self.view.store.snapshot()['daily']['tasks'].get('arena') or {}
         params = task.get('params') or {}
         keys = ('cross_arena_excluded_ids', 'skip_same_legion', 'cross_arena_lead_minutes', 'cross_arena_buy_tickets')
-        return {key: params[key] for key in keys if key in params}
+        boss = self.view.store.snapshot()['daily']['tasks'].get('boss_daily') or {}
+        return {**{key: params[key] for key in keys if key in params},
+                'full_shipping': bool(boss.get('enabled') and boss['params'].get('ship'))}
 
     def daily_config(self):
         raw=self.view.store.snapshot()['daily']
@@ -228,9 +241,12 @@ class AutomationScheduler:
                 continue
             if handler.panel.running:
                 return None
+            remaining = handler.seconds_to_open()
+            # 面板已预约本场：开拍前1分钟起由拍卖接管界面，即使未开启“定时拍卖准备”也不再启动其他任务。
+            if getattr(handler.panel, 'waiting', False) and remaining is not None and remaining <= 60:
+                return None
             if not parsed.tasks[key].enabled:
                 continue
-            remaining = handler.seconds_to_open()
             if remaining is not None and 0 < remaining <= 60:
                 reserved = True
                 if handler.prepared_open != handler.panel.next_open and clock >= self._task_due[key]:
@@ -281,7 +297,10 @@ class AutomationScheduler:
         stop_before_timeout = False
         session = self.state.installed
         try:
-            job = asyncio.create_task(self._handlers[task_id].run(context, force_trigger=manual))
+            if manual and task_id in LOCAL_CHALLENGES:
+                job = asyncio.create_task(run_training(context, self._arena_params()))
+            else:
+                job = asyncio.create_task(self._handlers[task_id].run(context, force_trigger=manual))
             done, _ = await asyncio.wait({job}, timeout=context.task.timeout_seconds)
             if not done:
                 # 只请求在安全步骤停止，不取消已经发到游戏的请求/恢复。
@@ -292,7 +311,26 @@ class AutomationScheduler:
                     self.state.blocked = timeout_reason
                     owns_timeout_block = True
                 LOG.warning('任务达到单轮时限：%s；停止追加操作，等待当前请求确认及收尾', context.task.name)
-            result = await job
+            try:
+                result = await job
+            except RetryableTaskError as exc:
+                message = str(exc)
+                delay = context.task.retry_seconds
+                LOG.warning('任务暂不可执行：%s，%s；%.1f秒后再检查', context.task.name, message, delay)
+                result = None
+            # 仅在任务已收尾或明确未执行时交还大厅。拍卖准备会把页面留给拍卖器。
+            if (not manual and task_id not in AUCTION_TASKS and not self.state.stop_operation
+                    and not self.state.blocked and not self.state.closing and session
+                    and self.state.installed == session and getattr(self.transport, 'connected', False)
+                    and not any(self._handlers[k].panel.running for k in AUCTION_TASKS if k in self._handlers)):
+                try:
+                    await self.transport.call('home')
+                    self.home_warning = ''
+                except RetryableTaskError as exc:
+                    self.home_warning = '返回大厅未确认：' + str(exc)
+                    LOG.warning('%s，%s', context.task.name, self.home_warning)
+            if result is None:
+                return
             if (timed_out and result.safe_to_resume and owns_timeout_block
                     and self.state.blocked == timeout_reason and self.state.installed == session
                     and not self.state.closing):
@@ -310,10 +348,6 @@ class AutomationScheduler:
                          context.task.name, result.status, message, delay)
             if self.state.blocked:
                 raise ExecutionUncertain(self.state.blocked)
-        except RetryableTaskError as exc:
-            message = str(exc)
-            delay = context.task.retry_seconds
-            LOG.warning('任务暂不可执行：%s，%s；%.1f秒后再检查', context.task.name, message, delay)
         except Exception as exc:
             self.state.blocked = str(exc)
             self.state.blocked_session = self.state.installed or self.state.blocked_session
@@ -321,14 +355,17 @@ class AutomationScheduler:
             self.view.set_connection(connected=self.view.game_connected, target_appid=getattr(self.transport, 'TARGET_APPID', TARGET_APPID), runtime_ready=False)
             LOG.warning('插件任务暂停：%s', exc)
         finally:
+            if self.home_warning and not manual and not self.state.blocked and task_id not in AUCTION_TASKS:
+                message = '；'.join(filter(None, (message, self.home_warning)))
             returned_home = False
             if self.state.stop_operation:
                 returned_home = await self._return_home_after_stop()
             self.stopping = False
             current_task = self.daily_config().tasks.get(task_id)
             interrupted = self.state.stop_operation and not self.state.blocked
-            self._task_due[task_id] = (0.0 if interrupted or current_task != context.task
-                                       else time.monotonic() + delay)
+            if not (manual and (task_id in LOCAL_CHALLENGES or task_id in ("boss_daily", "pve_daily"))):
+                self._task_due[task_id] = (0.0 if interrupted or current_task != context.task
+                                           else time.monotonic() + delay)
             self.view.task_panels[task_id].runtime_message.setText(message or '任务已收尾')
             self._active_task = None
             self.view.set_operation_running(False)
@@ -336,6 +373,34 @@ class AutomationScheduler:
                 self.view.finish_test(task_id, '托管已结束，已返回游戏主界面' if returned_home else message or '测试已收尾')
             else:
                 self.view.action_label.setText('托管已结束，已返回游戏主界面' if returned_home else message or '任务已收尾')
+
+    # ── 堵门本地演练（PVE辅助页的测试按钮）──
+
+    def begin_gate_drill(self, kind: str) -> None:
+        if self.state.closing or not self.state.installed or self.state.blocked or self.busy:
+            self.view.finish_gate_drill('无法演练：当前会话不允许操作或已有操作正在进行')
+            return
+        if any(self._handlers[key].panel.running for key in AUCTION_TASKS if key in self._handlers):
+            self.view.finish_gate_drill('当前正在拍卖，请等待拍卖结束')
+            return
+        self.state.stop_operation = False
+        self.view.set_operation_running(True)
+        self.operation = asyncio.create_task(self._run_gate_drill(kind))
+
+    async def _run_gate_drill(self, kind: str) -> None:
+        LOG.info('堵门本地演练开始：%s', kind)
+        message = ''
+        try:
+            task = GateDrillTask(ResidentGame(self.transport), self.view.store.path.parent)
+            stop = lambda: self.state.closing or self.state.stop_operation or not self.state.installed
+            message = await task.run(kind, stop)
+            LOG.info('堵门本地演练结束：%s', message)
+        except Exception as exc:
+            message = '本地演练失败：' + (str(exc) or type(exc).__name__)
+            LOG.warning('堵门本地演练失败：%s', exc)
+        finally:
+            self.view.set_operation_running(False)
+            self.view.finish_gate_drill(message or '演练已收尾')
 
     async def wait_operation(self) -> None:
         if self.operation:

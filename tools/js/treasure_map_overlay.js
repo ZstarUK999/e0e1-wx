@@ -42,6 +42,7 @@ var E0E1_STATE_TEXT = {
 };
 
 var E0E1_TIMER = null;
+var E0E1_NEXT_MAP_CHECK = 0;
 var E0E1_LABEL_NODES = {};
 var E0E1_NODE_CLASS = null;
 var E0E1_LABEL_CLASS = null;
@@ -172,6 +173,7 @@ function e0e1ClearLabels() {
 }
 
 function e0e1Update() {
+  if (Date.now() < E0E1_NEXT_MAP_CHECK) return;
   E0E1_VISIBLE_CELLS = 0;
   var game = e0e1ResolveGameWindow();
   if (!game) return;
@@ -179,6 +181,7 @@ function e0e1Update() {
   var ui = e0e1FindMapUi();
   var root = ui && ui.view && ui.view.node_room_root;
   if (!ui || !root) {
+    E0E1_NEXT_MAP_CHECK = Date.now()+800;
     if (Object.keys(E0E1_LABEL_NODES).length) e0e1ClearLabels();
     return;
   }
@@ -244,6 +247,7 @@ function e0e1Stop() {
   var game = e0e1ResolveGameWindow();
   if (E0E1_TIMER && game) game.clearInterval(E0E1_TIMER);
   E0E1_TIMER = null;
+  E0E1_NEXT_MAP_CHECK = 0;
   e0e1ClearLabels();
   return "摸金地图标注已关闭";
 }

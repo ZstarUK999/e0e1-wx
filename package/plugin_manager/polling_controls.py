@@ -28,7 +28,7 @@ def add_switch(panel, store, key, label):
 
 def install_switches(pages, store):
     for page, key, label in (
-        ('legion', 'legion_poll', '自动读取当前阴司（关闭后仍可手动查询）'),
+        ('legion', 'legion_poll', '进入阴司界面时自动读取本阴司成员'),
         ('auction', 'auction_poll', '启用拍卖助手与自动读取（关闭即停止购买）'),
         ('fengdu_auction', 'fengdu_auction_poll', '启用酆都拍卖与自动读取（关闭即停止购买）'),
         ('desire', 'desire_poll', '自动读取三尸库存（关闭后仍可手动操作）'),

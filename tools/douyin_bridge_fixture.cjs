@@ -20,7 +20,8 @@ const game={
     if(name.includes('configs'))return {SeasonBattleTimeCfg:{getById:()=>({name:'血月初赛',battleType:1})}};
     if(name.includes('service-manager'))return {SERVICE:async fn=>({err:null,resp:fn.kind==='history'?
       {legionSeason:{seasonId:1,bTimeInfos:new Map([[101,{warId:'fixture-war'}]])}}:{rank:[]}})};
-    if(name.includes('module-manager'))return {GET_MODULE:()=>({sendGetLegionPreview:async()=>legion,sendSearchLegion:async()=>({resp:{legionData:legion}})})};
+    if(name.includes('module-manager'))return {GET_MODULE:()=>({legionInfo:legion})};
+    if(name.includes('ui-common-cfg'))return {CommonUICfgId:{LegionMainUI:2,LegionUI:3}};
     if(name.includes('base-module'))return {ModuleLocalType:{LEGION:1}};
     return name.includes('battle-manager')?{BattleManager:{ins:manager}}:{};
   }}

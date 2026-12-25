@@ -55,31 +55,15 @@ test('fill list selects correct tab and no site count restriction',async()=>{con
 
 test('targets carry public player fields shown by the list',async()=>{const f=fixture();const scan=await f.api.dispatch('tomb_targets',{kind:'sanshi',mode:'raid',refresh:false});assert.deepEqual(JSON.parse(JSON.stringify(scan.targets[0])),{id:10,site_num:16,can_fill:false,name:'甲',server:'561服',legion:'无',fight_power:1000});assert.equal(scan.refresh_count,0);});
 
-test('scan refreshes at least five times and stops when no new player appears',async()=>{const f=fixture();const scan=await f.api.dispatch('tomb_targets',{kind:'sanshi',mode:'raid',refresh:true});assert.equal(f.refreshCount(),5);assert.equal(scan.refresh_count,5);assert.equal(scan.new_players,1);assert.deepEqual(scan.targets.map(t=>t.id),[10]);assert.ok(f.logs.some(line=>line.includes('刷新第5次')));assert.ok(f.logs.some(line=>line.includes('甲')&&line.includes('16')));});
-
-test('scan stops as soon as a target reaches the threshold so it stays clickable',async()=>{
-  const f=fixture();
-  // 初始列表不达标；第1次刷出3棺，第2次刷出20棺（达标），应立即停止。
-  f.setInitialList(()=>[{id:900,siteNum:5}]);
-  f.setRefreshList(index=>index===1?[{id:201,siteNum:3}]:[{id:200+index,siteNum:20}]);
-  const scan=await f.api.dispatch('tomb_targets',{kind:'sanshi',mode:'raid',refresh:true,minimum:16});
-  assert.equal(scan.refresh_count,2,'刷到达标目标就该停');
-  assert.equal(scan.reached_minimum,true);
-  assert.equal(scan.targets[0].site_num,20);
-  assert.ok(f.logs.some(line=>line.includes('停止刷新')),f.logs.join('|'));
-});
-
-test('scan does not refresh at all when the current list already has a qualifying target',async()=>{
-  const f=fixture();
-  const scan=await f.api.dispatch('tomb_targets',{kind:'sanshi',mode:'raid',refresh:true,minimum:16});
-  assert.equal(scan.refresh_count,0);
-  assert.equal(scan.reached_minimum,true);
-  assert.ok(f.logs.some(line=>line.includes('无需刷新')));
-});
-
-test('fill scan refreshes only once so it cannot exceed the task timeout',async()=>{const f=fixture();f.setRefreshList(index=>[{id:100+index,siteNum:20}]);const scan=await f.api.dispatch('tomb_targets',{kind:'sanshi',mode:'fill',refresh:true});assert.equal(scan.refresh_count,1);assert.equal(f.refreshCount(),1);});
-
-test('scan keeps refreshing until the tenth try when new players keep coming',async()=>{const f=fixture();f.setRefreshList(index=>[{id:100+index,siteNum:20}]);const scan=await f.api.dispatch('tomb_targets',{kind:'sanshi',mode:'raid',refresh:true});assert.equal(f.refreshCount(),10);assert.equal(scan.refresh_count,10);assert.equal(scan.new_players,10);});
+for(const mode of ['fill','raid'])for(const minimum of [0,16,20]){
+ test('only use loaded tomb targets '+mode+' threshold '+minimum,async()=>{
+   const f=fixture();
+   const scan=await f.api.dispatch('tomb_targets',{kind:'sanshi',mode,refresh:true,minimum});
+   assert.equal(f.refreshCount(),0);assert.equal(scan.refresh_count,0);
+   assert.equal(scan.targets[0].id,10);
+   assert.equal(scan.reached_minimum,minimum===16);
+ });
+}
 test('tomb state exposes ready time and server clock for timers',async()=>{
   const f=fixture();
   const state=await f.api.dispatch('tomb_state',{kind:'sanshi'});
@@ -162,10 +146,10 @@ test('next scan uses target list button instead of reopening own mine',async()=>
  assert.equal(f.events.filter(e=>e==='open:MineUI').length,1);
 });
 
-test('excluded raid targets do not prematurely stop refreshing',async()=>{
+test('excluded players do not trigger refresh',async()=>{
  const f=fixture();f.setRefreshList(()=>[{id:12,siteNum:20}]);
  const scan=await f.api.dispatch('tomb_targets',{kind:'sanshi',mode:'raid',refresh:true,minimum:16,exclude_ids:[10]});
- assert.equal(scan.refresh_count,1);assert.equal(scan.targets[0].id,12);
+ assert.equal(scan.refresh_count,0);assert.equal(scan.reached_minimum,false);
 });
 
 test('target identity and loaded state must agree before clicking help',async()=>{
@@ -241,10 +225,10 @@ test('raid waits through an asynchronous official return to the mine',async()=>{
 });
 
 
-test('retry scan keeps looking for the preferred player instead of stopping at another eligible target',async()=>{
+test('missing preferred player does not trigger refresh',async()=>{
  const f=fixture();f.setRefreshList(index=>index===1?[{id:12,siteNum:20}]:[{id:13,siteNum:20}]);
  const scan=await f.api.dispatch('tomb_targets',{kind:'sanshi',mode:'raid',refresh:true,minimum:16,preferred_id:13});
- assert.equal(scan.refresh_count,2);assert.equal(scan.targets[0].id,13);
+ assert.equal(scan.refresh_count,0);assert.equal(scan.reached_minimum,false);
 });
 
 

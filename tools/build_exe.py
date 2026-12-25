@@ -16,7 +16,6 @@
 from __future__ import annotations
 
 import argparse
-import importlib
 import json
 import shutil
 import subprocess
@@ -31,12 +30,9 @@ DIST_DIR = ROOT / "dist"
 BUILD_DIR = ROOT / "build"
 # profile 放 tools/ 而不是 build/：build/ 是 PyInstaller 的输出目录，已被 git 忽略。
 DEFAULT_FEATURES = ROOT / "tools" / "features.json"
-DEFAULT_CERTS = ROOT / "server" / "backend" / "certs" / "client"
-BACKEND_ROOT = ROOT / "server" / "backend"
-# 与后台同一把私钥：两边签出来的 license 格式一致，服务器都能验过
-DEFAULT_LICENSE_KEY = BACKEND_ROOT / "data" / "license_ed25519.key"
-PROTO_SOURCE = ROOT / "server" / "backend" / "app" / "grpc" / "plugin.proto"
-GRPC_STUB_DIR = ROOT / "package" / "plugin_manager" / "grpc_stub"
+PLAYERS_FILE = ROOT / "tools" / "config" / "players.json"
+# 白名单编译产物：打包前由 players.json 生成，编进 exe（已被 git 忽略）
+WHITELIST_MODULE = ROOT / "package" / "plugin_manager" / "whitelist_data.py"
 
 MODE_RELEASE = "release"
 MODE_DEBUG = "debug"
@@ -45,12 +41,12 @@ MODE_DEBUG = "debug"
 # 没写到的项在运行时一律视为开启，所以老产物和源码运行不受影响。
 KNOWN_TASKS: tuple[str, ...] = (
     "sanshi_tombs", "artifact_tombs", "sanshi_raid", "artifact_raid",
-    "sanshi_fill", "artifact_fill", "energy", "offline_reward", "arena", "free_summon", "pet_hatch", "pet_fodder",
+    "sanshi_fill", "artifact_fill", "energy", "offline_reward", "boss_daily", "pve_daily", "arena", "free_summon", "pet_hatch", "pet_fodder",
     "auction_prepare", "fengdu_auction_prepare",
 )
 KNOWN_PANELS: tuple[str, ...] = (
     "global", "daily", "bloodmoon", "voice", "flag_upgrade", "player", "treasure", "damage", "debug",
-    "energy", "mines", "arena", "pet_hatch", "daily_auctions",
+    "energy", "mines", "arena", "boss_daily", "pve_daily", "pet_hatch", "daily_auctions",
 )
 
 # 运行时按 __file__ 相对定位读取的资源：源码在 package/ 下，冻结后落在
@@ -58,12 +54,23 @@ KNOWN_PANELS: tuple[str, ...] = (
 RESOURCES: tuple[tuple[str, str], ...] = (
     ("package/daily_tasks/daily_runtime.js", "package/daily_tasks"),
     ("package/daily_tasks/sweep_runtime.js", "package/daily_tasks"),
+    ("package/daily_tasks/routine_runtime.js", "package/daily_tasks"),
+    ("package/daily_tasks/boss_training.js", "package/daily_tasks"),
+    ("package/daily_tasks/boss_runtime.js", "package/daily_tasks"),
+    ("package/daily_tasks/gate_drill.js", "package/daily_tasks"),
+    ("package/daily_tasks/pve_daily.js", "package/daily_tasks"),
+    ("package/plugin_manager/pve_hand.js", "package/plugin_manager"),
+    ("package/plugin_manager/boss_timing.js", "package/plugin_manager"),
+    ("package/plugin_manager/pve_ui.js", "package/plugin_manager"),
+    ("package/plugin_manager/gate_runtime.js", "package/plugin_manager"),
+    ("package/plugin_manager/pve_strategy.js", "package/plugin_manager"),
     ("package/plugin_manager/desire_runtime.js", "package/plugin_manager"),
     ("package/plugin_manager/automation_overlay.js", "package/plugin_manager"),
     ("package/plugin_manager/pve_assist_overlay.js", "package/plugin_manager"),
     ("package/plugin_manager/battle_assist_runtime.js", "package/plugin_manager"),
     ("package/plugin_manager/auction_runtime.js", "package/plugin_manager"),
     ("package/plugin_manager/legion_runtime.js", "package/plugin_manager"),
+    ("package/plugin_manager/friend_simulation.js", "package/plugin_manager"),
     ("package/plugin_manager/plugin_runtime.js", "package/plugin_manager"),
     ("package/plugin_manager/exception_capture.js", "package/plugin_manager"),
     ("package/plugin_manager/legion_boss_runtime.js", "package/plugin_manager"),
@@ -73,7 +80,6 @@ RESOURCES: tuple[tuple[str, str], ...] = (
     ("package/plugin_manager/startup_cleanup.js", "package/plugin_manager"),
     ("package/plugin_manager/wechat_native_controls.js", "package/plugin_manager"),
     ("package/plugin_manager/wechat_recent.ps1", "package/plugin_manager"),
-    ("package/plugin_manager/voice_windows.ps1", "package/plugin_manager"),
     ("package/plugin_manager/wechat_images", "package/plugin_manager/wechat_images"),
     ("package/plugin_manager/douyin_images", "package/plugin_manager/douyin_images"),
     ("package/plugin_manager/douyin_bridge.js", "package/plugin_manager"),
@@ -105,6 +111,7 @@ TRIM_FILES: tuple[str, ...] = (
     "PySide6/Qt6Svg.dll",
     "PySide6/plugins/tls",
     "PySide6/plugins/networkinformation",
+    "PySide6/translations",  # Qt 自带的多语言翻译，界面全是自写中文，用不到
     # pywin32 是被 site-packages 里的 .pth 带进来的，项目里没有任何引用
     "pythonwin",
     "win32com",
@@ -118,6 +125,31 @@ EXCLUDED_MODULES: tuple[str, ...] = (
     "IPython",
     "numpy",
     "PIL",
+    # OpenCV 112MB：只有图像识别启动/黑屏恢复用，它依赖的 numpy、PIL 本来就被排除，
+    # 在包里一直加载不起来；打进去只是死重。要启用这两个功能得连 numpy/PIL 一起加回来。
+    "cv2",
+    # 语音辅助已关闭，这些库只在语音功能里按需导入
+    "sounddevice",
+    "miniaudio",
+    "edge_tts",
+    "av",
+    # MCP 服务端（老的调试主程序才用）：插件只用到 mcp_control.cdp_client，
+    # 但 PyInstaller 会顺着函数内导入把整个 MCP/ASGI 栈收进来
+    "mcp",
+    "uvicorn",
+    "starlette",
+    "pydantic",
+    "pydantic_core",
+    "opentelemetry",
+    "jsonschema",
+    "package.mcp_control.worker",
+    "package.mcp_control.local_app",
+    "package.mcp_control.http_entry",
+    # httpx 命令行客户端的依赖；httpx 自己对缺失做了兜底
+    "click",
+    "pygments",
+    "rich",
+    "setuptools",
     "tkinter",
     "PySide6.QtWebEngineCore",
     "PySide6.QtWebEngineWidgets",
@@ -155,73 +187,44 @@ EXCLUDED_MODULES: tuple[str, ...] = (
 )
 
 
-def write_build_info(*, mode: str, version: str, target: str) -> Path:
-    """把构建模式、版本、后台地址写进产物；客户端靠它决定要不要连后台。"""
+def git_commit() -> str:
+    """当前提交的短哈希；工作区有未提交改动时加 +dirty。取不到返回空串。"""
+    try:
+        commit = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, capture_output=True,
+                                text=True, timeout=10, check=True).stdout.strip()
+        dirty = subprocess.run(["git", "status", "--porcelain", "--untracked-files=no"], cwd=ROOT,
+                               capture_output=True, text=True, timeout=10, check=True).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return commit + ("+dirty" if dirty else "")
+
+
+def write_build_info(*, mode: str, version: str) -> Path:
+    """把构建模式、版本、打包时间和提交写进产物；客户端靠它区分调试版和正式版，日志靠它认出是哪个包。"""
+    from datetime import datetime
     target_path = BUILD_DIR / "bundle" / "build.json"
     target_path.parent.mkdir(parents=True, exist_ok=True)
-    target_path.write_text(
-        json.dumps({"mode": mode, "version": version, "target": target}, ensure_ascii=False, indent=2),
-        encoding="utf-8",
-    )
+    info = {"mode": mode, "version": version, "built": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "commit": git_commit()}
+    target_path.write_text(json.dumps(info, ensure_ascii=False, indent=2), encoding="utf-8")
     return target_path
 
 
-def generate_grpc_stub() -> bool:
-    """重新生成客户端 gRPC stub；没装 grpcio-tools 就沿用已有的生成物。"""
-    try:
-        import grpc_tools.protoc  # noqa: F401
-    except ImportError:
-        print("[warn] 未安装 grpcio-tools，沿用已有的 grpc_stub 生成物")
-        return False
-    GRPC_STUB_DIR.mkdir(parents=True, exist_ok=True)
-    result = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "grpc_tools.protoc",
-            f"-I{PROTO_SOURCE.parent}",
-            f"--python_out={GRPC_STUB_DIR}",
-            f"--grpc_python_out={GRPC_STUB_DIR}",
-            str(PROTO_SOURCE),
-        ],
-        capture_output=True,
-        text=True,
-    )
-    if result.returncode != 0:
-        print(f"[warn] proto 生成失败：{result.stderr.strip()}")
-        return False
-    # 生成物里是顶层 import，放进子包后必须改成相对导入
-    generated = GRPC_STUB_DIR / "plugin_pb2_grpc.py"
-    generated.write_text(
-        generated.read_text(encoding="utf-8").replace(
-            "import plugin_pb2 as", "from . import plugin_pb2 as"
-        ),
+def write_whitelist_module(players_file: Path = PLAYERS_FILE, target: Path = WHITELIST_MODULE) -> int:
+    """把 players.json 转成 Python 常量模块，打包后名单在 exe 里，不以明文 JSON 分发。"""
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    from package.plugin_manager.whitelist import load_file
+
+    ids = sorted(load_file(players_file))
+    if not ids:
+        raise ValueError(f"白名单为空：{players_file}")
+    target.write_text(
+        '"""由 tools/build_exe.py 根据 tools/config/players.json 生成，勿手改。"""\n\n'
+        f"PLAYER_IDS = frozenset({ids!r})\n",
         encoding="utf-8",
     )
-    return True
-
-
-def issue_license(player_id: str, key_path: Path) -> Path:
-    """用后台那把私钥在本地签发 license，省掉去后台点一下。
-
-    复用 app.domain.license 而不是自己实现一遍，保证两边格式永远一致。
-    """
-    if str(BACKEND_ROOT) not in sys.path:
-        sys.path.insert(0, str(BACKEND_ROOT))
-    try:
-        from app.domain import license as license_module
-        from app.settings import settings
-    except ImportError as exc:
-        raise SystemExit(f"无法加载后台签发逻辑（缺依赖？）：{exc}")
-
-    key_path.parent.mkdir(parents=True, exist_ok=True)
-    settings.license_key_path = key_path
-    payload = license_module.issue(player_id)
-    target = BUILD_DIR / "bundle" / f"license-{player_id}.bin"
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_bytes(license_module.dumps(payload))
-    print(f"[info] 已为 {player_id} 签发 license（{key_path.name}）")
-    return target
+    return len(ids)
 
 
 def load_features_profile(path: Path) -> dict[str, dict[str, bool]]:
@@ -295,8 +298,7 @@ def build_command(
     keep_cryptography: bool,
     features_file: Path | None,
     build_file: Path,
-    certs_dir: Path | None,
-    exclude_grpc: bool,
+    release: bool,
 ) -> list[str]:
     """组装 PyInstaller 命令行。"""
     command: list[str] = [
@@ -323,23 +325,16 @@ def build_command(
         command += ["--exclude-module", module]
     if exclude_frida:
         command += ["--exclude-module", "frida"]
-    if exclude_grpc:
-        # 调试版不连后台，连 gRPC 一起剔掉，省十几 MB
-        command += ["--exclude-module", "grpc"]
-    if not exclude_grpc:
-        command += ["--collect-all", "grpc", "--collect-submodules", "google.protobuf",
-                    "--hidden-import", "package.plugin_manager.grpc_stub.plugin_pb2",
-                    "--hidden-import", "package.plugin_manager.grpc_stub.plugin_pb2_grpc"]
-    # Native PortAudio library, decoder extension and Edge CA/metadata must ship with the GUI.
-    for dependency in ('sounddevice', 'miniaudio', 'edge_tts', 'certifi', 'av'):
-        command += ['--collect-all', dependency]
-    # Actual builds have metadata; command-only callers may use a placeholder.
-    release_build = not exclude_grpc
-    if build_file.is_file():
-        release_build = json.loads(build_file.read_text(encoding="utf-8")).get("mode") == MODE_RELEASE
+    # 插件不再连后台，gRPC 一律不打包
+    command += ["--exclude-module", "grpc"]
+    # httpx 默认用 certifi 的 CA 包校验证书
+    command += ['--collect-all', 'certifi']
+    release_build = release
+    if release_build:
+        command += ["--exclude-module", "package.plugin_manager.wechat_debug_export"]
+        # 白名单模块是运行时才 import 的，必须显式收进去
+        command += ["--hidden-import", "package.plugin_manager.whitelist_data"]
     for source, destination in RESOURCES:
-        if release_build and source == "package/plugin_manager/auction_runtime.js":
-            continue
         if not (ROOT / source).exists():
             print(f"[warn] 资源缺失，跳过：{source}")
             continue
@@ -348,24 +343,12 @@ def build_command(
     if features_file is not None:
         command += ["--add-data", f"{features_file};."]
     command += ["--add-data", f"{build_file};."]
-    if certs_dir is not None:
-        command += ["--add-data", f"{certs_dir};certs"]
     command.append(str(ENTRY))
     return command
 
 
-def check_release_dependencies() -> None:
-    if str(ROOT) not in sys.path:
-        sys.path.insert(0, str(ROOT))
-    for module in ("grpc", "google.protobuf", "package.plugin_manager.grpc_stub.plugin_pb2_grpc"):
-        try:
-            importlib.import_module(module)
-        except (ImportError, RuntimeError) as exc:
-            raise RuntimeError(f"发行版后台模块不可用：{module}（{exc}）。请先用当前 Python 执行 -m pip install -r requirements.txt") from exc
-
-
 def verify_release_bundle(target: Path, onefile: bool = False) -> None:
-    """校验最终 EXE 内的后台模块；防止复用一个缺模块的旧包。"""
+    """校验发行包：白名单已编进 exe，开发专用脚本没混进来。"""
     from PyInstaller.archive.readers import CArchiveReader
     executable = target if onefile else target / f"{APP_NAME}.exe"
     archive = CArchiveReader(str(executable))
@@ -373,14 +356,8 @@ def verify_release_bundle(target: Path, onefile: bool = False) -> None:
     for name, entry in archive.toc.items():
         if entry[-1] == "z":
             names.update(archive.open_embedded_archive(name).toc)
-    required = {"grpc", "google.protobuf", "package.plugin_manager.grpc_stub.plugin_pb2", "package.plugin_manager.grpc_stub.plugin_pb2_grpc"}
-    if not onefile and (target / "_internal/package/plugin_manager/auction_runtime.js").exists():
-        raise RuntimeError("发行包包含开发专用拍卖助手脚本，请完整重建")
-    missing = required - names
-    if missing:
-        raise RuntimeError("发行包缺少后台模块：" + ", ".join(sorted(missing)) + "；请完整重建，不能使用 --skip-build")
-    if not onefile and not any((target / "_internal").rglob("cygrpc*.pyd")):
-        raise RuntimeError("发行包缺少 gRPC 原生模块 cygrpc，请完整重建")
+    if "package.plugin_manager.whitelist_data" not in names:
+        raise RuntimeError("发行包缺少白名单模块，请完整重建，不能使用 --skip-build")
 
 
 def ensure_pyinstaller() -> None:
@@ -412,13 +389,13 @@ def sync_bundle_files(
     *,
     build_file: Path,
     features_file: Path | None,
-    certs_dir: Path | None,
     onefile: bool,
 ) -> None:
-    """把构建信息／功能开关／证书放进产物。
+    """把构建信息／功能开关放进产物。
 
     PyInstaller 跑的时候靠 --add-data 带进去；--skip-build 没人做这件事，
-    所以改了 --target 或 --features 必须自己同步一次，否则产物里还是旧的。
+    所以改了 --version 或 --features 必须自己同步一次，否则产物里还是旧的。
+    白名单编在 exe 里，改了名单必须完整重建。
     """
     if onefile:
         print("[warn] 单文件模式不支持 --skip-build 同步，请完整重新构建")
@@ -430,36 +407,21 @@ def sync_bundle_files(
     shutil.copy2(build_file, internal / build_file.name)
     if features_file is not None:
         shutil.copy2(features_file, internal / features_file.name)
-    if certs_dir is not None and certs_dir.is_dir():
-        destination = internal / "certs"
-        if destination.exists():
-            shutil.rmtree(destination)
-        shutil.copytree(certs_dir, destination)
-    print(f"[info] 已同步 build.json/features.json/证书 到 {internal}")
+    print(f"[info] 已同步 build.json/features.json 到 {internal}")
 
 
-def package(target: Path, version: str, onefile: bool, *, with_license: bool, mode: str = MODE_RELEASE) -> Path:
-    """按分发用途命名 ZIP。"""
-    suffix = "player" if with_license else ("debug" if mode == MODE_DEBUG else "upload")
-    archive_path = DIST_DIR / f"{APP_NAME}-{version}-{suffix}.zip"
+def package(target: Path, version: str, onefile: bool, *, mode: str = MODE_RELEASE) -> Path:
+    """按构建模式命名分发 ZIP。"""
+    archive_path = DIST_DIR / f"{APP_NAME}-{version}-{mode}.zip"
     if archive_path.exists():
         archive_path.unlink()
-    if onefile:
-        source_dir = DIST_DIR
-        members = [target.name] + (["license.bin"] if with_license else [])
-        with zipfile.ZipFile(archive_path, "w", zipfile.ZIP_DEFLATED) as archive:
-            for name in members:
-                if (source_dir / name).exists():
-                    archive.write(source_dir / name, name)
-        return archive_path
     with zipfile.ZipFile(archive_path, "w", zipfile.ZIP_DEFLATED) as archive:
+        if onefile:
+            archive.write(target, target.name)
+            return archive_path
         for path in target.rglob("*"):
-            if not path.is_file():
-                continue
-            # 上传包里绝不能带某个玩家的 license
-            if not with_license and path.name == "license.bin":
-                continue
-            archive.write(path, path.relative_to(target.parent).as_posix())
+            if path.is_file():
+                archive.write(path, path.relative_to(target.parent).as_posix())
     return archive_path
 
 
@@ -512,27 +474,14 @@ def main() -> int:
         "--mode",
         choices=(MODE_DEBUG, MODE_RELEASE),
         default=MODE_DEBUG,
-        help="debug：不连后台、不带 gRPC；release：连后台做鉴权与更新（默认 debug）",
+        help="debug：不做白名单校验、带调试功能；release：按 tools/config/players.json 白名单放行（默认 debug）",
     )
     parser.add_argument("--version", default="0.0.0-dev", help="构建版本号，写进产物的 build.json")
-    parser.add_argument("--target", default="", help="后台 gRPC 地址 host:port，release 必填")
-    parser.add_argument(
-        "--certs", default=str(DEFAULT_CERTS), help="客户端证书目录（release 用）"
-    )
-    parser.add_argument("--license", default="", help="把已有的 license.bin 放进产物")
-    parser.add_argument(
-        "--player-id",
-        default="",
-        help="直接用玩家ID在本地签发 license 并打进产物（与 --license 二选一）",
-    )
-    parser.add_argument(
-        "--license-key", default=str(DEFAULT_LICENSE_KEY), help="签发用的 Ed25519 私钥"
-    )
-    parser.add_argument("--package", action="store_true", help="额外产出分发/上传用的 zip")
+    parser.add_argument("--package", action="store_true", help="额外产出分发用的 zip")
     parser.add_argument(
         "--skip-build",
         action="store_true",
-        help="跳过 PyInstaller，直接拿现有 dist 产物封装（给第二个及以后的玩家出包时用，秒出）",
+        help="跳过 PyInstaller，直接拿现有 dist 产物封装（改了白名单不能用，必须完整重建）",
     )
     parser.add_argument("--dry-run", action="store_true", help="只打印命令不执行")
     parser.add_argument("--output-root", type=Path, help="在指定目录下写入独立的 build/ 和 dist/")
@@ -546,30 +495,19 @@ def main() -> int:
     if not ENTRY.exists():
         print(f"[error] 入口不存在：{ENTRY}")
         return 1
-    if args.mode == MODE_RELEASE and not args.target:
-        print("[error] release 构建必须用 --target 指定后台地址")
-        return 1
-    if args.player_id and args.license:
-        print("[error] --player-id 与 --license 只能用其中一个")
-        return 1
-    if args.player_id:
-        args.license = str(issue_license(args.player_id.strip(), Path(args.license_key)))
-
     release = args.mode == MODE_RELEASE
-    certs_dir = Path(args.certs) if release else None
-    if release and not (certs_dir / "client.pem").is_file():
-        print(f"[warn] 客户端证书不在 {certs_dir}，release 包将连不上后台")
-    if release:
-        generate_grpc_stub()
-        if not args.dry_run:
-            try:
-                check_release_dependencies()
-            except RuntimeError as exc:
-                print(f"[error] {exc}")
-                return 1
+    if release and args.skip_build:
+        print("[warn] --skip-build 不会更新 exe 里的白名单；改过 players.json 请完整重建")
+    if release and not args.skip_build:
+        try:
+            count = write_whitelist_module()
+        except (OSError, ValueError) as exc:
+            print(f"[error] 白名单无法生成：{exc}")
+            return 1
+        print(f"[info] 白名单 {count} 人，已编入：{WHITELIST_MODULE.name}")
 
     features_file = write_bundle_features(load_features_profile(Path(args.features)))
-    build_file = write_build_info(mode=args.mode, version=args.version, target=args.target)
+    build_file = write_build_info(mode=args.mode, version=args.version)
     command = build_command(
         # release 默认不带控制台（玩家看到黑框会以为出错了），调试版默认带
         windowed=args.windowed or (release and not args.console),
@@ -578,12 +516,10 @@ def main() -> int:
         keep_cryptography=args.keep_cryptography,
         features_file=features_file,
         build_file=build_file,
-        certs_dir=certs_dir if certs_dir and certs_dir.is_dir() else None,
-        exclude_grpc=not release,
+        release=release,
     )
     target = DIST_DIR / APP_NAME if not args.onefile else DIST_DIR / f"{APP_NAME}.exe"
     if args.skip_build:
-        # 产物是通用的，换玩家只需换 license，不必重跑 PyInstaller。
         if not target.exists():
             print(f"[error] 没有可复用的产物：{target}")
             return 1
@@ -592,7 +528,6 @@ def main() -> int:
             target,
             build_file=build_file,
             features_file=features_file,
-            certs_dir=certs_dir if certs_dir and certs_dir.is_dir() else None,
             onefile=args.onefile,
         )
     else:
@@ -616,18 +551,8 @@ def main() -> int:
             print(f"[error] 发行包检查失败：{exc}")
             return 1
 
-    if args.license:
-        source = Path(args.license)
-        if not source.is_file():
-            print(f"[error] license 不存在：{source}")
-            return 1
-        # onedir：放进 app 目录，解压后正好与 exe 同级；onefile：与 exe 一起放 dist 下
-        destination = (target if not args.onefile else DIST_DIR) / "license.bin"
-        shutil.copy2(source, destination)
-        print(f"[info] license 已放入：{destination}")
-        print(f"[info] 已放入 license：{source.name}（这是分发包，不要再拿去后台上传）")
     if args.package:
-        archive = package(target, args.version, args.onefile, with_license=bool(args.license), mode=args.mode)
+        archive = package(target, args.version, args.onefile, mode=args.mode)
         print(f"[info] ZIP：{archive}")
     print("\n提示：先用 --console 版本跑一次冒烟，确认资源读取正常再出 --windowed。")
     return 0

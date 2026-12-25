@@ -4,8 +4,9 @@ function fixture(options={}){
   let now=28800001,freeSlot=options.freeSlots??1,complete=0,completedCount=1,queueUnlocked=!!options.queueUnlocked,hatchFull=false;const calls=[],windows=new Map(),ROLE={recruit:{items:new Map([[1,{lastFreeTime:0}]])},pet:{bornList:[]}};
   const cfg={Draw:{id:'draw'},PetUI:{id:'pet'},DrawReward:{id:'reward'},DrawSpecialBook:{id:'special'},UINewPet:{id:'newpet'},Congrats:{id:'congrats'}};
   const Button=class{},Egg=class{},Slot=class{},counts=new Map([[400001,3],[400004,2],[400005,1]]);
-  const table=[{id:400001,quality:2,sort:2,type:18,param:[1]},{id:400004,quality:5,sort:5,type:18,param:[4]},{id:400005,quality:6,sort:6,type:18,param:[5]}];
-  const data={ItemType:{PET_ITEM:18},ItemCfg:{getById:id=>table.find(x=>x.id===id)},PetIncubateCfg:{getById:id=>id>0?{time:30}:null},UnlockCfg:{getById:()=>({condition:'queue'})},ConstantCfg:{config:{DrawAdCd:480,PetIncubateSlotBornListNum:options.queuePerSlot??2}}};
+  const table=[{id:400001,name:'凡俗阴契',quality:2,sort:2,type:18,param:[1]},{id:400004,name:'绝世阴契',quality:5,sort:5,type:18,param:[4]},{id:400005,name:'限定·冥河阴契',quality:6,sort:6,type:18,param:[5]},
+    {id:400013,name:'限定·玄冥阴契',quality:6,sort:6,type:18,param:[13]},{id:10004,name:'限定·礼包',quality:6,sort:6,type:12,param:[1]}];
+  const data={ItemType:{PET_ITEM:18},ItemCfg:{list:table,getById:id=>table.find(x=>x.id===id)},PetIncubateCfg:{getById:id=>id>0?{time:30}:null},UnlockCfg:{getById:()=>({condition:'queue'})},ConstantCfg:{config:{DrawAdCd:480,PetIncubateSlotBornListNum:options.queuePerSlot??2}}};
   const defs={RoleService:{recruit:()=>{}},PetService:{bornPet:()=>{},getBornPet:()=>{},getBornPetAll:()=>{}}};
   const button=(name,run)=>({name,run});
   const reward=(which)=>{let attempts=0;const s={isFinish:true,curInfoIndex:0,view:{btn_close:button('close',()=>{if(++attempts<=(options.ignoredCloses||0))return;if(which===cfg.UINewPet && s.curInfoIndex<(options.petPresentations||1)-1){s.curInfoIndex++;return;}windows.delete(which);if(which===cfg.UINewPet && options.rareBatch)reward(cfg.Congrats);})}};windows.set(which,s);};
@@ -22,7 +23,7 @@ function fixture(options={}){
     });windows.set(cfg.DrawSpecialBook,special);
   });
   const slots=[1,2,3,4].map(index=>({index,inClaim:false,btn_claim:button('claim',()=>{slots[index-1].inClaim=!!options.stickyClaim;complete=0;reward(cfg.UINewPet);})}));
-  const page={curEggs:table.map(x=>x.id),node:{getComponentsInChildren:()=>slots},unlockReceiveAll:true,
+  const page={curEggs:table.filter(x=>x.type===18).map(x=>x.id),node:{getComponentsInChildren:()=>slots},unlockReceiveAll:true,
     btn_recive_all:button('claim-all',()=>{for(const item of slots)item.inClaim=!!options.stickyClaim;complete=options.remainingCompleted?2:0;completedCount=options.remainingCompleted||1;reward(options.rareBatch?cfg.UINewPet:cfg.Congrats);})};
   page.list_eggs={};
   const pet={curPage:0,view:{node_page_hatch:page,node_pageList:[0,1,2,3].map(i=>({getComponent:()=>button('pet-tab',()=>pet.curPage=i)}))}};
@@ -61,6 +62,16 @@ test('pet selection is quality ordered, rejects other items and full slots, uses
   await assert.rejects(f.api.dispatch('pet_hatch_start',{item_id:400004}),/已满/);
   f.completed(2);await f.api.dispatch('pet_hatch_claim',{slot:2});assert(f.calls.includes('claim'));assert(f.calls.includes('close'));
   await assert.rejects(f.api.dispatch('pet_hatch_claim',{slot:2}),/未完成/);
+});
+test('limited pseudo id hatches every limited egg in the live config, including newly added ones',async()=>{
+  const f=fixture();f.counts.set(400005,0);f.counts.set(400013,1);
+  assert.equal((await f.api.dispatch('pet_hatch_state',{item_ids:[400001,0]})).item_id,400013);
+  await f.api.dispatch('pet_hatch_start',{item_id:400013});assert.equal(f.counts.get(400013),0);
+  f.counts.set(400005,1);
+  assert.equal((await f.api.dispatch('pet_hatch_state',{item_ids:[0]})).item_id,400005);
+  f.counts.set(400005,0);
+  assert.equal((await f.api.dispatch('pet_hatch_state',{item_ids:[0]})).item_id,null,'non-egg items named 限定 are never hatched');
+  assert.equal((await f.api.dispatch('pet_hatch_state',{item_ids:[400001,0]})).item_id,400001);
 });
 test('unconfirmed free click is uncertain, even before the delayed ad request',async()=>{
   const f=fixture();f.draw.view.button_drawAd.run=()=>{};

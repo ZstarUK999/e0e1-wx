@@ -110,6 +110,107 @@ def test_persistent_cache_selection_export_and_explicit_refresh(tmp_path):
     again.close()
 
 
+def test_current_roster_compares_ids_without_changing_battle_cache(tmp_path):
+    from package.plugin_manager.legion import LegionPanel
+    app = QApplication.instance() or QApplication([])
+    parent = LegionPanel(SimpleNamespace(path=tmp_path / 'plugins.json'))
+    parent.accept(dict(id='42', own=True, memberNum=3, members=[
+        dict(id=10, name='改过名字'), dict(id='12', name='缺少积分'), dict(id='13', name='甲,乙', sName='六服')]))
+    panel = parent.bloodmoon
+    panel.accept_history(dict(account='wechat:10:42', rows=[dict(warId='war-1', name='血月')]))
+    panel.accept(data())
+    assert '出勤 2 人 · 缺席 1 人' in panel.summary.text()
+    assert panel.table.rowCount() == 4
+    assert panel.table.item(3, 1).text() == '13'
+    assert panel.table.item(3, 0).text() == '—'
+    assert panel.table.item(3, 8).text() == '缺席'
+    raw = panel.cache['accounts'][panel.account]['results']['war-1']
+    assert raw == data()
+    path = tmp_path / '出勤.csv'
+    export_statistics(path, panel.data)
+    with path.open(encoding='utf-8-sig', newline='') as file:
+        rows = list(csv.DictReader(file))
+    assert [r['出勤'] for r in rows] == ['参战 · 非现成员', '出勤', '出勤', '缺席']
+    assert rows[-1]['总积分'] == rows[-1]['积分排名'] == ''
+    assert rows[-1]['名字'] == '甲,乙' and rows[-1]['服务器'] == '六服'
+    parent.accept(dict(id='42', own=True, members=[dict(id='10')]))
+    assert panel.data['absent'] == 0 and len(panel.data['rows']) == 3
+    parent.close()
+
+
+def test_stale_roster_uses_own_ui_once_including_cached_statistics(tmp_path):
+    from datetime import datetime, timedelta
+    from package.plugin_manager.legion import LegionPanel, LegionFeature
+    app = QApplication.instance() or QApplication([])
+    parent = LegionPanel(SimpleNamespace(path=tmp_path / 'plugins.json'))
+    state = SimpleNamespace(installed='one', closing=False)
+    panel = parent.bloodmoon
+    roster = dict(id='42', own=True, memberNum=2, members=[dict(id='10'), dict(id='15', name='乙')])
+    calls = []
+
+    class Transport:
+        async def season_insight(self, op, args):
+            calls.append(op)
+            if op == 'history':
+                return dict(account='10:42', rows=[dict(warId='war-1', name='血月')])
+            return dict(data(), account='10:42')
+
+        async def legion_read(self, which):
+            calls.append(which)
+            return roster
+
+    feature = LegionFeature(Transport(), state, parent)
+    async def run():
+        await feature.fetch_bloodmoon('history', {})
+        await feature.fetch_bloodmoon('statistics', dict(warId='war-1'))
+        assert calls == ['history', 'history', 'statistics', 'own']
+        assert panel.data['absent'] == 1 and parent.table.rowCount() == 2
+        calls.clear()
+        panel.fetch.click()
+        assert not calls and not feature.job
+        parent.history.rows['42']['saved_at'] = (datetime.now()-timedelta(days=1)).isoformat()
+        panel.fetch.click()
+        await feature.job
+        assert calls == ['own'] and panel.data['absent'] == 1
+        panel.fetch.click()
+        assert calls == ['own']
+        parent.history.rows['42']['saved_at'] = '2000-01-01T23:59:59'
+        # Keep the tab open over midnight. Poll should recheck even with passive
+        # legion updates disabled, without repeatedly opening the UI on failure.
+        parent.tabs.setCurrentWidget(panel)
+        parent.show()
+        app.processEvents()
+        if feature.job and not feature.job.done():
+            await feature.job
+        calls.clear()
+        parent.store.snapshot = lambda: {'ui': {'legion_poll': False}}
+        parent.history.rows['42']['saved_at'] = '2000-01-01T23:59:59'
+        feature.roster_checked = ('one', panel.account, datetime(2000,1,1).date())
+        roster['memberNum'] = 5
+        await feature.poll()
+        await feature.job
+        await feature.poll()
+        assert calls == ['own']
+        assert '未更新' in panel.message.text()
+        assert 'absent' not in panel.data and len(panel.data['rows']) == 3
+        assert parent.history.rows['42']['saved_at'].startswith('2000')
+        feature.busy = lambda: True
+        panel.fetch.click()
+        assert calls == ['own'] and '自动操作中' in panel.message.text()
+    asyncio.run(run())
+    parent.close()
+
+
+def test_invalid_snapshots_are_never_used_for_absence():
+    from datetime import datetime
+    from package.plugin_manager.legion_bloodmoon import today_roster
+    snapshot = dict(id='42', own=True, members=[dict(id=10), dict(id=12)], saved_at=datetime.now().isoformat())
+    for patch in [dict(id=43), dict(own=False), dict(memberNum=3), dict(saved_at='bad'),
+                  dict(members=[dict(id=10),dict(id='10')]), dict(roster_platform='douyin')]:
+        assert today_roster(dict(snapshot, **patch), 42, 'wechat:10:42') is None
+    assert today_roster(snapshot, 42, 'wechat:11:42') is None
+
+
 def test_corrupt_cache_does_not_break_panel(tmp_path):
     app = QApplication.instance() or QApplication([])
     path = tmp_path / 'cache.json'

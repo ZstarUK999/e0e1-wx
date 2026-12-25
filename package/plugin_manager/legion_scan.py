@@ -75,8 +75,10 @@ class LegionScanPanel(QWidget):
         self.tree.itemExpanded.connect(self.expand);self.tree.itemDoubleClicked.connect(self.more)
         self.tree.customContextMenuRequested.connect(self.menu)
         self.relative_timer=QTimer(self);self.relative_timer.setInterval(60000)
-        self.relative_timer.timeout.connect(self.refresh_relative_times);self.relative_timer.start()
-        self.refresh()
+        self.relative_timer.timeout.connect(self.refresh_relative_times)
+        if not SCAN_DISABLED:
+            self.relative_timer.start()
+            self.refresh()
 
     def create(self):
         if self.feature:self.feature.create(self.search.text().strip())
@@ -84,6 +86,8 @@ class LegionScanPanel(QWidget):
 
     def set_platform(self, platform):
         self.db.platform=platform
+        if SCAN_DISABLED:
+            return
         self.min_power.blockSignals(True);self.min_power.setValue(self.db.min_power()/100000000);self.min_power.blockSignals(False)
         self.interval.blockSignals(True);self.interval.setValue(self.db.interval());self.interval.blockSignals(False)
         self.workers.blockSignals(True);self.workers.setValue(self.db.workers());self.workers.blockSignals(False)

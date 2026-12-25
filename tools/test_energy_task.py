@@ -321,7 +321,9 @@ def test_bridge_client_reuses_http_channel_and_quotes_js_safely(tmp_path):
             await game.catalog('引号";throw new Error(); //')
             body = json.loads(requests[1].content)
             assert json.dumps({'name': '引号";throw new Error(); //'}, ensure_ascii=False) in body["expression"]
-            assert len(requests) == 2
+            await game.optimize()
+            assert '.dispatch("optimize", {})' in json.loads(requests[2].content)["expression"]
+            assert len(requests) == 3
         finally:
             await client.aclose()
     asyncio.run(run())

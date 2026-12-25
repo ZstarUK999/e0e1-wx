@@ -6,6 +6,12 @@ function createPveAssistOverlay(g,cc,modules) {
   let battle=null,config=null,helpers=null,host=null,expanded=true,tab='home',zList='monsters',page=0,position=null,model=[],lanterns=[],lastSpeedUi=null,previousHeight=0,waveUnavailable=false;
   const LANTERN_SKILL=10006, LANTERN_ALERT_SECONDS=1;
   let lastMonsterScan=-Infinity;
+  let speedRoot=null,nextSpeedLookup=0,speedNode=null,speedLabels=[],nextLabels=0;
+  let cameraRoot=null,cameraList=[],nextCameras=0,staticLayout=null;
+  function resetLookups(){
+    speedRoot=speedNode=cameraRoot=staticLayout=null;
+    nextSpeedLookup=nextLabels=nextCameras=0;speedLabels=[];cameraList=[];
+  }
   const zcfg=()=>config && config.zhongkui || {};
   const isZ=()=>battle && [10,11].includes(battle.world.options.battleData.type);
   const activeZ=()=>isZ() && zcfg().enabled;
@@ -14,7 +20,10 @@ function createPveAssistOverlay(g,cc,modules) {
   function destroyNodes(){for(const x of nodes.values()){if(cc.Tween)cc.Tween.stopAllByTarget(x.node);if(valid(x.node))x.node.destroy();}nodes.clear();}
   function restoreSpeed(){for(const p of patches.splice(0))if(p.owner[p.key]===p.wrapper){if(p.own)p.owner[p.key]=p.original;else delete p.owner[p.key];}if(lastSpeedUi && valid(lastSpeedUi.node) && lastSpeedUi.refreshSpeedUpButtonVisible)lastSpeedUi.refreshSpeedUpButtonVisible();lastSpeedUi=null;}
   function patchSpeed() {
-    if(!activeZ() || !zcfg().unlock_speed){if(patches.length)restoreSpeed();return;}
+    if(!activeZ() || !zcfg().unlock_speed){
+      if(patches.length || lastSpeedUi)restoreSpeed();
+      speedRoot=speedNode=null;speedLabels=[];nextSpeedLookup=0;return;
+    }
     const proto=modules.subdue && modules.subdue.UISubdueBattle && modules.subdue.UISubdueBattle.prototype;
     if(proto && !patches.length)for(const key of ['isSpeedUpVisible','getSpeedUpConfig']) {
       const original=proto[key],own=Object.prototype.hasOwnProperty.call(proto,key);
@@ -27,13 +36,20 @@ function createPveAssistOverlay(g,cc,modules) {
     }
     const root=ui.root;
     if(root && root.getComponentsInChildren && modules.subdue) {
-      const cached=lastSpeedUi && valid(lastSpeedUi.node) && lastSpeedUi.battleWorld===battle.world;
+      const now=Date.now();
+      const cached=root===speedRoot && lastSpeedUi && valid(lastSpeedUi.node) && lastSpeedUi.battleWorld===battle.world;
+      if(!cached && root===speedRoot && now<nextSpeedLookup)return;
+      speedRoot=root;
       const view=cached?lastSpeedUi:root.getComponentsInChildren(modules.subdue.UISubdueBattle).find(v=>v.battleWorld===battle.world);
-      if(view && view.speedUpNode && view.refreshSpeedUpButtonVisible){
+      if(view && valid(view.speedUpNode) && view.refreshSpeedUpButtonVisible){
+        nextSpeedLookup=0;
         const refresh=lastSpeedUi!==view || !view.speedUpNode.active;
         lastSpeedUi=view;if(refresh)view.refreshSpeedUpButtonVisible();
-        for(const text of view.speedUpNode.getComponentsInChildren(cc.Label))if(text.string!=='3倍速')text.string='3倍速';
-      }
+        if(speedNode!==view.speedUpNode || now>=nextLabels || speedLabels.some(t=>!valid(t))){
+          speedNode=view.speedUpNode;speedLabels=speedNode.getComponentsInChildren(cc.Label);nextLabels=now+2000;
+        }
+        for(const text of speedLabels)if(text.string!=='3倍速')text.string='3倍速';
+      }else{lastSpeedUi=null;nextSpeedLookup=now+1000;}
     }
   }
   function project(entity,cameras,targetTransform) {
@@ -179,8 +195,9 @@ function createPveAssistOverlay(g,cc,modules) {
       const time=helpers.now(battle.world),period=Number(setting.interval)||0;
       const first=battle.shijueFirst;
       const due=period>0 && first!=null?(battle.shijueDue??(first+Math.max(1,Math.ceil((time-first)/period))*period)):time;
-      const left=Math.max(0,due-time);
-      rows.push(`十绝阵 ${count}/${setting.count || '持续'} · ${period?'首放后'+period+'秒×轮次':'按冷却'}${battle.shijue?(first==null?' · 等待首次释放':left>0?' · 下轮还需'+left.toFixed(1)+'秒':' · 等待冷却／能量'):' · 关闭'}`);
+      const left=Math.max(0,due-time),sync=helpers.shijueSync?.(battle,time);
+      if(sync)rows.push(`十绝阵 ${count}/${setting.count || '持续'} · 万尸水卡秒${!battle.shijue?' · 关闭':sync.waiting?' · 等待万尸瀑释放':sync.due>time?' · 下轮还需'+(sync.due-time).toFixed(1)+'秒':' · 等待能量'}`);
+      else rows.push(`十绝阵 ${count}/${setting.count || '持续'} · ${period?'首放后'+period+'秒×轮次':'按冷却'}${battle.shijue?(first==null?' · 等待首次释放':left>0?' · 下轮还需'+left.toFixed(1)+'秒':' · 等待冷却／能量'):' · 关闭'}`);
     }
     for(const [id,s] of battle.chains){
       const cfg=modules.cfg.SkillBookCfg.getById(id),name=cfg && cfg.name || id,progress=s.target?`${s.count}/${s.target}`:'';
@@ -194,18 +211,30 @@ function createPveAssistOverlay(g,cc,modules) {
   function render(){
     if(!battle || !host)return;
     if(g.__e0e1GameOverlaysEnabled===false){destroyNodes();return;}
+    const prior=staticLayout;staticLayout=null;
     for(const x of nodes.values())x.seen=false;
     // Keep all helper controls and markers out of native modal dialogs, without changing battle state.
     if(num(battle.world.battleTime.timeScale)===0 || ['dialog','popup'].some(key=>ui[key] && ui[key].children.some(n=>valid(n) && n.active!==false && n.activeInHierarchy!==false))){hideUnused();return;}
     const visible=cc.view.getVisibleSize(),w=Math.min(390,visible.width-24);
     if(!position)position={x:visible.width/2-w/2-12,y:visible.height/2-190};
+    if(expanded && (tab==='home' || tab==='none')){
+      staticLayout=[tab,visible.width,visible.height,position.x,position.y,lanternAvailable()].join('|');
+      if(prior===staticLayout && nodes.get('pve.panel')?.node.parent===host &&
+         [...nodes.values()].every(x=>valid(x.node) && valid(x.text)))return;
+    }
     if(!expanded){
       position.x=Math.max(-visible.width/2+45,Math.min(visible.width/2-45,position.x));
       position.y=Math.max(-visible.height/2+48,Math.min(visible.height/2-48,position.y));
       const ball=widget('pve.ball',host,84,84,{circle:true,drag:true,font:16,text:'PVE辅助\n点击展开',click(){expanded=true;render();animate(nodes.get('pve.panel').node);}});
       ball.node.setPosition(position.x,position.y,0);
       // A breathing ring remains visible even when the player has not tapped yet.
-      const radius=44+Math.sin(Date.now()/450)*2;ball.graph.lineWidth=2;ball.graph.strokeColor=color(115,190,255,180);ball.paintSignature=null;ball.graph.circle(0,0,radius);ball.graph.stroke();hideUnused();return;
+      const radius=44+Math.sin(Date.now()/450)*2;
+      const ring=widget('pve.ring',ball.node,88,88,{external:true});
+      if(!ring.drawn){
+        ring.graph.lineWidth=2;ring.graph.strokeColor=color(115,190,255,180);
+        ring.graph.circle(0,0,44);ring.graph.stroke();ring.drawn=true;
+      }
+      ring.node.setScale?.(radius/44,radius/44,1);hideUnused();return;
     }
     const body=tab==='chain'?chainLines():tab==='zhongkui' || tab==='none'?[]:['选择下方菜单','控制链：查看衔接与十绝阵',lanternAvailable()?'钟馗伏魔：怪物定位、提灯预警与3倍速':'钟馗伏魔：怪物定位与3倍速'];
     const zkLines=tab==='zhongkui'?(activeZ()?[]:[isZ()?'请在桌面GUI开启钟馗伏魔':'当前不是钟馗伏魔']):[];
@@ -261,7 +290,13 @@ function createPveAssistOverlay(g,cc,modules) {
     const title=showLanterns?(lanterns.length?`未受控提灯 · ${lanterns.length} 只`:waveUnavailable?'波次配置未匹配':'暂无未受控提灯'):
       phase?`最低存活波次：第${phase.wave}波`:waveUnavailable?'波次配置未匹配':'等待怪物入场';
     widget('pve.monsters.title',parent,width-8,30,{text:title,font:16}).node.setPosition(0,top-16,0);
-    const cameras=ui.camera?.camera ? battle.world.battleNode?.getComponentsInChildren?.(cc.Camera) || [] : [];
+    const root=battle.world.battleNode,now=Date.now();
+    if(ui.camera?.camera && shown.length && (root!==cameraRoot || now>=nextCameras ||
+        cameraList.some(c=>!valid(c) || !c.camera))){
+      cameraRoot=root;cameraList=root?.getComponentsInChildren?.(cc.Camera) || [];
+      nextCameras=now+(cameraList.length?2000:500);
+    }
+    const cameras=ui.camera?.camera?cameraList:[];
     const transform=cameras.length?host.getComponent(cc.UITransform):null;
     shown.forEach((m,i)=>{
       const idx=page*perPage+i+1,dead=!!m.deadUntil;
@@ -301,7 +336,7 @@ function createPveAssistOverlay(g,cc,modules) {
     },
     snapshot(){return {active:!!activeZ(),waveUnavailable,updatedAt:Date.now(),expanded,tab,nodeCount:nodes.size,visibleNodeCount:[...nodes.values()].filter(x=>valid(x.node) && x.node.active!==false).length,monsters:model.map(({entity,...m})=>m),lanterns:lanterns.map(({entity,...m})=>m),speedUnlocked:activeZ() && !!zcfg().unlock_speed};},
     readStatus(){refreshMonsters();return this.snapshot();},
-    clear(){restoreSpeed();destroyNodes();tracked.clear();model=[];lanterns=[];battle=null;config=null;host=null;expanded=true;tab='home';zList='monsters';page=0;previousHeight=0;waveUnavailable=false;lastMonsterScan=-Infinity;},
+    clear(){resetLookups();restoreSpeed();destroyNodes();tracked.clear();model=[];lanterns=[];battle=null;config=null;host=null;expanded=true;tab='home';zList='monsters';page=0;previousHeight=0;waveUnavailable=false;lastMonsterScan=-Infinity;},
     destroy(){this.clear();}
   };
 }

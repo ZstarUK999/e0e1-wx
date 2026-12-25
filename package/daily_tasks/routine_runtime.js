@@ -33,7 +33,10 @@ function createRoutineRuntime(g, h) {
   async function bound(button,label) {
     if (!button) throw fail(label+'未找到');
     const target=button.Button_btn || button;
-    await h.wait(()=>typeof target.clickCallback==='function' || (target.clickEvents||[]).length>0,label+'尚未绑定点击');
+    // CommonUnlockButton（如商城「特权」入口）用 init(cb) 把回调存在自身 callback，
+    // 通过 Button_btn 节点的 TOUCH_END 触发，不会设置 clickCallback/clickEvents。
+    await h.wait(()=>typeof target.clickCallback==='function' || (target.clickEvents||[]).length>0 ||
+      (button.Button_btn && typeof button.callback==='function'),label+'尚未绑定点击');
     return button;
   }
   const active=control=>!!control && !!(control.node || control) && (control.node || control).activeInHierarchy!==false;
@@ -187,6 +190,107 @@ function createRoutineRuntime(g, h) {
     await settleRewards(response);
     h.log('黄泉集市：路边拾遗已领取');
     return {bought:true,done:true};
+  }
+
+  // 每周限购、三尸和法器共用 WeekShop，鬼仆商店使用虚拟列表，必须先切到对应礼包页。
+  async function giftItems(type) {
+    const {cfg:c,Button}=h.configuration();
+    const ShopItem=await h.uiClass('random_shop_item.ts','ShopItem');
+    if (type===1001 || type===1002) {
+      const {petHelper}=await chunk('pet-helper.ts');
+      if (!petHelper.getUnlockPetShopTypes().includes(type)) return null;
+      const screen=await h.open(c.PetUI);
+      const {PetPageType}=await chunk('ui-pet.ts');
+      if (screen.curPage!==PetPageType.Shop)
+        await h.click(screen.view.node_pageList[PetPageType.Shop].getComponent(Button));
+      const page=await h.wait(()=>screen.curPage===PetPageType.Shop && screen.view.node_page_shop,
+        '鬼仆商店未加载');
+      const index=page.mallShopTypes.indexOf(type);
+      if (index<0) throw fail('未找到鬼仆礼包页');
+      if (page.index!==index) await h.click(await bound(page.btn_switches[index],'礼包页签'));
+      await h.wait(()=>page.index===index && page.shopCfgs[index],'礼包列表未加载');
+      return async id=>{
+        const idx=page.shopCfgs[index].findIndex(x=>x.id===id);
+        if (idx<0) throw fail('未找到礼包');
+        const node=await h.listNode(page.list_shops[index],idx);
+        return h.wait(()=>node.getComponent(ShopItem)?.id===id && node.getComponent(ShopItem),'礼包未渲染');
+      };
+    }
+    let week;
+    if (type===801) {
+      if (!mod('DEASIRE').isUnlock()) return null;
+      const screen=await h.open(c.DesireUI);
+      const page=await h.switchTab(screen,3,'三尸商店');
+      week=page.week_shop;
+    } else if (type===1108) {
+      if (!mod('MAGIC_ARTIFACT').isUnlock) return null;
+      const {MagicArtifactPageType}=await chunk('magic-artifact-types.ts');
+      const screen=await h.open(c.MagicArtifactUI);
+      const page=await h.switchTab(screen,MagicArtifactPageType.Mall,'法器商店');
+      week=page.weekShop;
+    } else {
+      const screen=await h.open(c.Shop);
+      const WeekShop=await h.uiClass('week_shop.ts','WeekShop');
+      week=await h.wait(()=>screen.node.getComponentsInChildren(WeekShop).find(x=>Number(x.shopType)===type),
+        '每周限购未加载');
+    }
+    return id=>h.wait(()=>week.list_shopItem.getComponentsInChildren(ShopItem).find(x=>x.id===id && active(x)),
+      '赠礼商品未渲染');
+  }
+
+  async function marketWeekFree() {
+    await modules();
+    const {RT,shop,configs,roleHelper}=base;
+    const {cfg:c,defs:d}=h.configuration();
+    const claimed=[],failed=[];
+    const times=id=>Number(shop.getMallBuyTimes(id))||0;
+    for (const type of [301,801,1108,1001,1002]) {
+      const pool=configs.MallConfig.list.filter(m=>{
+        if (Number(m.shopType)!==type || times(m.id)>0) return false;
+        if (m.conditions && !roleHelper.checkCondition(m.conditions)) return false;
+        if (type===301 && m.rechargeType===RT.FREE) return true;
+        if (m.refresh!==configs.RefreshType.DAY || Number(m.limit)!==1) return false;
+        // 三尸商店红点对应商品 801，只领取这份每日免费之礼。
+        if (type===801) return m.id===801 && m.rechargeType===RT.FREE;
+        if (m.rechargeType===RT.FREE) return type===1108 || m.name==='免费之礼';
+        return m.rechargeType===RT.AD && m.name==='每日赠礼' && adFree();
+      });
+      if (!pool.length) continue;
+      let findItem;
+      try { findItem=await giftItems(type); }
+      catch (e) {
+        if (e.status==='uncertain') throw e;
+        failed.push({type,reason:String(e.message || e)});
+        continue;
+      }
+      if (!findItem) continue;
+      for (const mall of pool) {
+        const name=String(mall.name||mall.id),video=mall.rechargeType===RT.AD;
+        try {
+          const item=await findItem(mall.id);
+          const button=await bound(video?item.btn_rv:item.btn_free,name);
+          if (times(mall.id)>0) continue;
+          if (item.id!==mall.id || !active(button) || (video && !adFree())) throw fail(name+'领取按钮不可用');
+          const response=await h.observe([d.MallService.buy],async()=>{
+            await h.click(button,{waitCompletion:false});
+            if (!video && Number(mall.doubleCheck)===1) {
+              const twice=await h.wait(()=>h.ui().findOpen(c.CommonConfirmTwiceUI),'领取确认未打开');
+              await bound(twice.view.Button_buy,'领取确认按钮');
+              await h.click(twice.view.Button_buy,{waitCompletion:false});
+            }
+          },()=>times(mall.id)>0);
+          await settleRewards(response);
+          await closePage(c.CommonConfirmTwiceUI);
+          claimed.push(name);
+          h.log('黄泉集市：已领取「'+name+'」商品 '+mall.id);
+        } catch (e) {
+          if (e.status==='uncertain') throw e;
+          for (const which of [c.CommonConfirm,c.CommonConfirmTwiceUI]) await closePage(which);
+          failed.push({id:mall.id,name,reason:String(e.message || e)});
+        }
+      }
+    }
+    return {claimed,failed,done:!failed.length};
   }
 
   // ── 特权卡：月卡/终身卡（商店）、三尸与法器特权（墓藏页）──
@@ -344,7 +448,12 @@ function createRoutineRuntime(g, h) {
       for (let index=0;index<screen.curLevelStageList.length && !found;index++) {
         const node=await h.listNode(screen.view.list_items,index);
         const item=node.getComponent(LevelItem) || node.getComponentInChildren(LevelItem);
-        if (item && item.node_reward && item.node_reward.activeInHierarchy) found=item;
+        // 未通关的首通奖励也显示，点击只会打开 ItemTipsUI。按游戏的关卡序号判断。
+        if (!item?.node_reward?.activeInHierarchy || item.btn_skip?.active || !item.stageId) continue;
+        const prison=g.ROLE.stage.fivePrison;
+        const indexOf=id=>base.roleHelper.getFiveDungeonStageIndex(id);
+        const stage=indexOf(item.stageId);
+        if (stage>indexOf(prison.recRewardId) && stage<=indexOf(prison.passId)) found=item;
       }
       if (!found) return;
       const before=Number(g.ROLE.stage.fivePrison.recRewardId)||0;
@@ -494,6 +603,83 @@ function createRoutineRuntime(g, h) {
     h.log('阴司日常：签到完成');
     return {done:true,message:'阴司签到完成'};
   }
+  async function legionSalary() {
+    await modules();
+    const legion=mod('LEGION'), c=cfg();
+    const hall=await legionHall();
+    if (!legion.myMemberInfo) throw fail('阴司成员信息未就绪');
+    if (!legion.legionData.getJobPower(legion.myMemberInfo.job,'power14') || !legion.checkPaidChangeTime())
+      return {pending:true,message:'当前职位或任职时间不满足俸禄条件'};
+    // 原生按钮批量领取。按配置检查全部档位，不能把奖励数量当作签到人数。
+    const rows=()=>legion.getLegionPaidInfos();
+    const initial=rows();
+    if (!initial.length) throw fail('俸禄列表为空');
+    const result=()=>{
+      const remaining=rows().filter(x=>x.state!==2);
+      if (!remaining.length) return {done:true,message:'今日各档俸禄已全部领取'};
+      const next=remaining.sort((a,b)=>a.cfg.signPeople-b.cfg.signPeople)[0];
+      return {pending:true,message:'阴司签到 '+next.progress[0]+'/'+next.cfg.signPeople+'，还有'+remaining.length+'档俸禄，1小时后复查'};
+    };
+    if (!initial.some(x=>x.state===1)) return result();
+    await h.click(await bound(hall.view.btn_main,'阴司信息'));
+    const main=await h.waitPage(c.LegionMainUI,'阴司信息页未打开');
+    const leader=await h.switchTab(main,1,'阎罗殿');
+    await h.click(await bound(leader.btn_reward,'阴司俸禄'));
+    const page=await h.waitPage(c.LegionPaidUI,'俸禄列表未加载',s=>s.infos && s.infos.length);
+    for (let i=0;i<initial.length;i++) {
+      const row=rows().find(x=>x.state===1);
+      if (!row) break;
+      const target=x=>x.cfg.id===row.cfg.id && x.cfg.signPeople===row.cfg.signPeople;
+      const current=()=>rows().find(target);
+      const index=page.infos.findIndex(target);
+      if (index<0) throw fail('未找到可领取的俸禄档位');
+      const node=await h.listNode(page.view.list_paid,index);
+      const item=await h.wait(()=>(node.components||[]).find(x=>x.taskInfo && x.btn_cliam && target(x.taskInfo)),
+        '俸禄条目未显示');
+      const button=await bound(item.btn_cliam,'领取俸禄');
+      if (item.taskInfo.state!==1 || current()?.state!==1 || !active(button)) throw fail('俸禄领取状态已变化');
+      const response=await h.observe([defs().LegionService.claimSalaryReward],
+        ()=>h.click(button,{waitCompletion:false}),()=>current()?.state===2);
+      await settleRewards(response);
+    }
+    await h.home();
+    return result();
+  }
+
+  async function legionShipping() {
+    await modules();
+    const ship=mod('LEGION_SHIPPING'), c=cfg();
+    if (!ship.isUnlock() || ship.getState()!==1) return {skip:true,message:'货舫未开放或已结算'};
+    const times=()=>Number(g.ROLE.legionShipping.times);
+    if (times()>0) return {done:true,message:'今日已运送，不重新挑战'};
+    const b=await h.battleCfg();
+    if (!b.LegionShipBattleUI || !b.BattleConfirm || !b.LegionShipBattleResultUI)
+      throw fail('货舫退出界面配置未就绪');
+    await h.home();
+    await legionBuild(await legionHall(),6);
+    const page=await h.waitPage(c.LegionShippingUI,'黄泉货舫未就绪',
+      s=>ship.infoGD && active(s.view.button_fight) && s.view.node_red);
+    const start=await bound(page.view.button_fight,'开始运送');
+    if (times()!==0 || !ship.isRed() || !page.view.node_red.active)
+      throw fail('当前不是首次运送，未点击');
+    await h.click(start,{waitCompletion:false});
+    try {
+      const battle=await h.waitPage(b.LegionShipBattleUI,'货舫战斗未加载',
+        s=>s.battleWorld && active(s.view.btn_pause) && !h.ui().findOpen(c.PageTurning));
+      await h.click(await bound(battle.view.btn_pause,'暂停'));
+      const confirm=await h.waitPage(b.BattleConfirm,'退出运送确认框未出现',
+        s=>s.view.label_confirm.string==='退出战斗');
+      await h.click(await bound(confirm.view.btn_confirm,'退出战斗'),{waitCompletion:false});
+      const result=await h.waitPage(b.LegionShipBattleResultUI,'货舫结算未出现',s=>active(s.view.btn_back));
+      await h.click(await bound(result.view.btn_back,'返回'),{waitCompletion:false});
+      await h.wait(()=>times()>0 && h.ui().findOpen(c.LegionShippingUI),'运送次数或返回状态未确认');
+      await h.home();
+      return {done:true,message:'已开始运送并退出'};
+    } catch (e) {
+      throw fail('已点击开始运送，退出未确认：'+e.message,'uncertain');
+    }
+  }
+
   async function canteen(tab) {
     const c=cfg(), hall=await legionHall();
     if (tab===3) {
@@ -525,11 +711,16 @@ function createRoutineRuntime(g, h) {
     h.log('阴司日常：阴司通宝已领取');
     return {done:true,message:'阴司通宝已领取'};
   }
-  // 砍一刀：状态来自游戏自己的 groupBuying；动作走砍一刀页的 btnAction（同一个按钮先砍后买）。
+  // 砍一刀：状态读游戏自己维护的 groupBuying（进游戏时拉过，之后靠服务器推送同步），插件不主动刷新；
+  // 缓存没有或已过刷新时间时，打开砍一刀页，由页面自己加载。动作走砍一刀页的 btnAction（同一个按钮先砍后买）。
   async function bargainModel() {
     const model=mod('LEGION').groupBuying;
     if (!model) throw fail('砍一刀模块未就绪');
-    await model.refresh(false,true);
+    const stale=()=>!model.state || Number(model.state.resetAt)<=serverNow();
+    if (stale() && model.canShow && model.isOpen) {
+      await canteen(3);
+      await h.wait(()=>!stale(),'砍一刀页面数据未加载');
+    }
     return model;
   }
   async function legionBargainState() {
@@ -558,7 +749,8 @@ function createRoutineRuntime(g, h) {
       if (Number.isFinite(expect) && Number(state.price)>expect) throw fail('售价已变为 '+state.price+'，高于预期 '+expect,'rejected');
       if (Number(state.price)>0 && gold()-Number(state.price)<reserve) throw fail('黄金低于保留线，未购买','rejected');
     }
-    const screen=await canteen(3);
+    const current=h.ui().findOpen(cfg().LegionCanteenUI);
+    const screen=current?.curSelectedIndex===3 ? current : await canteen(3);
     const page=await h.wait(()=>{
       const p=screen.pages && screen.pages[3];
       return p && p.view && p.data && p.dataOwner===model.owner ? p : null;
@@ -583,42 +775,65 @@ function createRoutineRuntime(g, h) {
   }
   // ── 阴司日常：鬼门关 ──
   // 只在备战阶段处理：选我方强化等级最高的塔入驻（满员退到次高），再只用铜钱次数强化自己的塔。
+  // 不主动拉数据：阶段读打开阴司大厅时游戏自己拉的鬼门关预览；战场数据由点鬼门关建筑时游戏自己拉。
   async function ghostGateRun() {
     await modules();
     const battle=mod('LEGIONBATTLE'), {cfg:c,defs:d}=h.configuration();
     const S=d.EActivityStateType;
-    await battle.getLegionWarData(true);
-    const stage=Number(battle.getLegionWarState());
-    if (stage===S.start || stage===S.reward) return {skip:true,message:'鬼门关战斗中，跳过'};
-    if (stage===S.none || stage===S.end) return {skip:true,message:'今天不是鬼门关'};
-    if (stage!==S.prepare) return {skip:true,message:'鬼门关状态未知（'+stage+'），跳过'};
     const bj=new Date(serverNow()+8*3600*1000), minutes=bj.getUTCHours()*60+bj.getUTCMinutes();
     if (minutes<600) return {message:'10:00 前不入驻',delay:(600-minutes)*60};
+    const previous=battle.legionWarPreview;
+    const reopening=!h.ui().findOpen(c.LegionUI);
+    await legionHall();
+    // 新开大厅会异步替换预览对象，不能用上轮结算状态结束今天的任务。
+    const preview=await h.wait(()=>{
+      const value=battle.legionWarPreview;
+      return value && (!reopening || value!==previous || value.state===S.prepare) && value;
+    },'鬼门关预览未刷新');
+    const stage=Number(preview.state);
+    if (stage===S.start || stage===S.reward) return {skip:true,message:'鬼门关已结束备战'};
+    // 大厅打开时预览异步刷新，旧的空状态不能记作全天完成。
+    if (stage!==S.prepare) return {message:'鬼门关未进入备战，稍后复查',delay:3600};
+    const conditionTip=()=>c.LegionConditionTipUI && h.ui().findOpen(c.LegionConditionTipUI);
+    // 点鬼门关建筑：游戏自己拉战场数据再打开鬼门关页；未满足条件时游戏弹条件提示。
+    const openBattle=async()=>{
+      const existing=h.ui().findOpen(c.LegionBattleUI);
+      if (existing) return existing;
+      const hall=await legionHall();
+      await legionBuild(hall,2);
+      await h.wait(()=>h.ui().findOpen(c.LegionBattleUI) || conditionTip(),'鬼门关页面未打开');
+      if (conditionTip()) { await closePage(c.LegionConditionTipUI); return null; }
+      return await h.waitPage(c.LegionBattleUI,'鬼门关页面未打开',s=>!!(s.view && s.view.tower));
+    };
+    if (!await openBattle()) return {message:'鬼门关未满足参与条件，稍后复查',delay:1800};
+    if (battle.isBye?.()) return {skip:true,message:'鬼门关本轮轮空'};
+    await h.wait(()=>battle.getLegionWarDataSync(),'鬼门关战场数据未加载');
     const towers=()=>[1,2,3].map(id=>({id,data:battle.getTowerDataByIdSync(id,true)})).filter(t=>t.data);
     const capacity=Number((battle.getLegionWarCfg()||{}).towerMember)||0;
     const openTower=async id=>{
-      const hall=await legionHall();
-      await legionBuild(hall,2);
-      const screen=await h.waitPage(c.LegionBattleUI,'鬼门关页面未打开',s=>!!(s.view && s.view.tower));
+      const screen=await openBattle();
+      if (!screen) throw fail('鬼门关页面未打开');
       await bound(screen.view.tower[id-1],'鬼门关分路');
       await h.click(screen.view.tower[id-1]);
-      return await h.wait(()=>h.ui().findOpen(c.LegionBattleEditUI),'分路详情未打开');
+      return await h.waitPage(c.LegionBattleEditUI,'分路详情未打开',
+        page=>page.view && page.view.btnJoin && Number(page._towerId)===id && page.isMyTower);
     };
     let mine=Number(battle.getMyTowerId())||0;
     if (!mine) {
       const sorted=towers().sort((a,b)=>(Number(b.data.level)||0)-(Number(a.data.level)||0));
       if (!sorted.length) throw fail('鬼门关塔数据为空');
-      const highest=Number(sorted[0].data.level)||0;
-      if (highest<=2) return {message:'最高塔只有'+highest+'级，一小时后再入驻',delay:3600};
       const target=sorted.find(t=>!capacity || !t.data.members || Number(t.data.members.size)<capacity);
       if (!target) return {message:'所有分路都满员，等待空位',delay:1800};
       const edit=await openTower(target.id);
+      if (battle.getLegionWarState()!==S.prepare || battle.getMyTowerId())
+        return {message:'鬼门关备战状态或分路已变化，稍后复查',delay:900};
       if (!active(edit.view.btnJoin) || edit.view.btnJoin.interactable===false) return {message:'分路'+target.id+'暂不可入驻',delay:1800};
       await bound(edit.view.btnJoin,'入驻按钮');
       await h.observe([d.LegionWarService.joinTower],()=>h.click(edit.view.btnJoin,{waitCompletion:false}),()=>true);
-      await battle.getLegionWarData(true);
-      mine=Number(battle.getMyTowerId())||0;
-      if (mine!==target.id) throw fail('入驻后未确认所在分路','uncertain');
+      // 入驻成功后游戏自己会重新拉战场数据，等它同步即可。
+      try { await h.wait(()=>Number(battle.getMyTowerId())===target.id,'入驻后分路未同步'); }
+      catch (e) { throw fail('入驻后未确认所在分路','uncertain'); }
+      mine=target.id;
       h.log('阴司日常：入驻分路 '+target.id+'（强化等级 '+target.data.level+'）');
       await closePage(c.LegionBattleEditUI);
     }
@@ -645,46 +860,77 @@ function createRoutineRuntime(g, h) {
   }
 
   // ── 巅峰斗法 ──
-  // 阶段 ECrossArenaStage：0 准备 1 报名 2 分组 3 正赛 4 结算 5 结束；名单只在分组后有。
-  async function crossInfo() {
+  // 阶段 ECrossArenaStage：0 准备 1 报名 2 分组 3 正赛 4 结算 5 结束；名单只在正赛页面上有。
+  // 查赛程只需要入口，名单和操作才进入正赛页，不主动翻页。
+  async function crossPage(statusOnly=false) {
     const ca=mod('CROSS_ARENA');
-    await ca.getInfo(true);
-    if (!ca._info) throw fail('巅峰斗法信息未就绪');
-    return ca;
-  }
-  async function crossMembers(ca) {
-    const members=[];
-    for (let start=1;start<=400;start+=50) {
-      const group=await ca.getGroupInfo(start,start+49,true);
-      if (!group) break;
-      members.push(...(group.members||[]));
-      if (!(group.members||[]).length || start+49>=Number(group.total||0)) break;
+    if (statusOnly) {
+      if (!h.ui().findOpen(cfg().CrossArenaUI) && !h.ui().findOpen(cfg().CrossArenaEntryUI)) {
+        const method=await h.open(cfg().GameMethod);
+        await h.click(method.view.btn_arena);
+        await h.waitPage(cfg().CrossArenaEntryUI,'斗法入口未打开');
+      }
+      await h.wait(()=>ca._info,'巅峰斗法赛程未就绪');
+      return {ca};
     }
+    const screen=await h.open(cfg().CrossArenaUI);
+    await h.wait(()=>!screen._loading && ca._info,'巅峰斗法页信息加载中');
+    if (typeof screen.isBattlePanel==='function' && screen.isBattlePanel())
+      await h.wait(()=>!screen._groupLoading && !screen._pageLoading && screen._group && screen._rankMembers &&
+        (screen._rankMembers.size>0 || Number(screen._group.total)===0),'巅峰斗法名单加载中');
+    return {ca,screen};
+  }
+  function crossRows(screen) {
+    const members=[];
+    if (screen._rankMembers && typeof screen._rankMembers.forEach==='function') screen._rankMembers.forEach(m=>members.push(m));
     return members.map(m=>({id:Number(m.id),name:String(m.name||''),legion:String(m.legionName||''),
       legion_id:Number(m.legionId)||0,rank:Number(m.rank)||0,score:Number(m.score)||0,power:Number(m.fightPower)||0}));
   }
-  async function crossArenaMembers() {
+  async function crossArenaMembers(args={}) {
     await modules();
-    const ca=await crossInfo(), info=ca._info;
+    const {ca,screen}=await crossPage(args.status_only), info=ca._info;
     const stageAt={};
     if (info.round && info.round.stageAt && typeof info.round.stageAt.forEach==='function')
       info.round.stageAt.forEach((v,k)=>{stageAt[k]=Math.floor(Number(v)/1000);});
     const out={stage:Number(ca.getCurStage()),signed_up:!!ca.isSignedUp(),pre_signed_up:!!ca.isPreSignedUp(),
       can_sign_up:!!ca.canSignUp(),stage_at:stageAt,ticket:Number(ca.getTicketCount())||0,
       buy_left:Number(ca.getTicketBuyLeft())||0,next_cost:Number(ca.getNextTicketCost())||0,members:[]};
-    if (out.stage>=2 && out.stage<=4 && out.signed_up) out.members=await crossMembers(ca);
+    if (!args.status_only && out.stage===3 && out.signed_up)
+      out.members=crossRows(screen).slice(0,Math.min(200,Math.max(1,Number(args.limit)||200)));
     out.total=out.members.length;
     return out;
   }
   async function crossSignUp() {
     await modules();
-    const ca=await crossInfo();
+    const {ca,screen}=await crossPage();
     if (!ca.canSignUp()) return {signed_up:!!ca.isSignedUp(),pre_signed_up:!!ca.isPreSignedUp(),changed:false};
     const current=ca.canSignUpCurrentRound();
-    const ok=current ? await ca.signUp() : await ca.preSignUp();
-    await ca.getInfo(true);
-    h.log('巅峰斗法：'+(current?'报名':'预报名下一轮')+(ok?'成功':'未成功'));
-    return {signed_up:!!ca.isSignedUp(),pre_signed_up:!!ca.isPreSignedUp(),changed:!!ok};
+    const button=screen.view.btn_signup;
+    if (!active(button) || button.interactable===false) throw fail('报名按钮未显示','rejected');
+    await h.click(button);
+    let ok=true;
+    try { await h.wait(()=>ca.isSignedUp() || ca.isPreSignedUp(),'报名结果未同步'); } catch (e) { ok=false; }
+    h.log('巅峰斗法：'+(current?'报名':'预报名下一轮')+(ok?'成功':'未确认'));
+    return {signed_up:!!ca.isSignedUp(),pre_signed_up:!!ca.isPreSignedUp(),changed:ok};
+  }
+  // 买券：点页面上的买券按钮，在游戏的购买弹窗里点购买。
+  async function crossBuyTicket(screen,ca) {
+    const {cfg:c,defs:d}=h.configuration();
+    const before=Number(ca.getTicketCount())||0;
+    await bound(screen.view.btn_buy_ticket,'买券按钮');
+    await h.click(screen.view.btn_buy_ticket);
+    const buy=await h.waitPage(c.CommonEnergyBuy,'买券弹窗未打开',s=>!!(s.view && s.view.btn_buy));
+    await bound(buy.view.btn_buy,'购买按钮');
+    try {
+      await h.observe([d.CrossArenaService.buyTicket],()=>h.click(buy.view.btn_buy,{waitCompletion:false}),
+        ()=>Number(ca.getTicketCount())>before);
+    } finally { await closePage(c.CommonEnergyBuy); }
+  }
+  function crossMember(screen,id) {
+    let found=null;
+    if (screen._members && typeof screen._members.forEach==='function')
+      screen._members.forEach((comp,key)=>{ if (!found && Number(key)===id) found=comp; });
+    return found && found._roleLoaded && found.node && found.node.activeInHierarchy!==false ? found : null;
   }
   async function battleResult(resultCfg) {
     const battleCfg=(await h.battleCfg()).MineBattleUI;
@@ -711,31 +957,31 @@ function createRoutineRuntime(g, h) {
     const buyLimit=Math.max(0,Number(args&&args.buy_tickets)||0);
     const reserve=Math.max(0,Number(args&&args.gold_reserve)||0);
     const {cfg:c,defs:d}=h.configuration();
-    const ca=await crossInfo();
+    let {ca,screen}=await crossPage();
     if (Number(ca.getCurStage())!==3) return {done:true,message:'巅峰斗法不在正赛阶段',challenged:[],bought:0};
     if (!ca.isSignedUp()) return {done:true,message:'本轮未报名巅峰斗法',challenged:[],bought:0};
     const me=Number(g.ROLE.id), myLegion=Number(g.ROLE.legion && g.ROLE.legion.legionId)||0;
     const challenged=[]; let bought=0;
     for (let round=0;round<30;round++) {
-      if (Number(ca.getTicketCount())<1) {
-        if (bought>=buyLimit || !(Number(ca.getTicketBuyLeft())>0)) break;
-        const cost=Number(ca.getNextTicketCost())||0;
-        if (cost>0 && gold()-cost<reserve) break;
-        const before=Number(ca.getTicketCount())||0;
-        if (!await ca.buyTicket(1)) break;
-        await h.wait(()=>Number(ca.getTicketCount())>before,'买券后挑战次数未增加');
-        bought++;
-        h.log('巅峰斗法：买挑战券 1 张（'+cost+' 黄金）');
-      }
-      const members=await crossMembers(ca);
-      const targets=members.filter(m=>m.id && m.id!==me && !excluded.has(m.id) &&
+      if (round) ({ca,screen}=await crossPage());
+      // 只在页面已加载的这一屏名单里挑，不为找人另拉名单。
+      const targets=crossRows(screen).filter(m=>m.id && m.id!==me && !excluded.has(m.id) &&
         !(sameLegion && myLegion && m.legion_id===myLegion) && !ca.hasChallengedToday(m.id))
         .sort((a,b)=>b.score-a.score);
       if (!targets.length) break;
       const target=targets[0];
+      if (Number(ca.getTicketCount())<1) {
+        if (bought>=buyLimit || !(Number(ca.getTicketBuyLeft())>0)) break;
+        const cost=Number(ca.getNextTicketCost())||0;
+        if (cost>0 && gold()-cost<reserve) break;
+        await crossBuyTicket(screen,ca);
+        bought++;
+        h.log('巅峰斗法：买挑战券 1 张（'+cost+' 黄金）');
+      }
       h.log('巅峰斗法：挑战 '+target.name+'（'+target.id+'，积分'+target.score+'）');
-      await h.open(c.CrossArenaUI);
-      await ca.openChallenge(target.id,false,()=>true,target.rank);
+      // 点场景里的对手角色：走游戏自己的点击回调打开挑战确认页。
+      const member=await h.wait(()=>crossMember(screen,target.id),'对手角色尚未显示');
+      member.onSceneClk();
       const confirm=await h.wait(()=>h.ui().findOpen(c.CrossArenaChallengeUI),'巅峰斗法确认页未打开');
       await bound(confirm.view.button_challenge,'巅峰斗法挑战按钮');
       const battleCfg=(await h.battleCfg()).MineBattleUI;
@@ -746,15 +992,22 @@ function createRoutineRuntime(g, h) {
       h.log('巅峰斗法：'+target.name+(result.win?' 胜':' 负'));
     }
     // 巅峰斗法页对其他任务算阻挡页，结束前自己回大厅。
-    if (challenged.length) await h.home();
+    await h.home();
     return {done:true,message:'巅峰斗法挑战'+challenged.length+'次，买券'+bought+'张',challenged,bought};
   }
-  // 普通斗法：排行前 N 名（id / 名称 / 阴司），供面板勾选。ERankType.arena = 12。
+  // 普通斗法：排行前 N 名（id / 名称 / 阴司），供面板勾选。
+  // 打开斗法页点「排行」，只读排行页已加载的名单，不另发排行请求。
   async function arenaRankList(args) {
     await modules();
+    const c=cfg();
     const count=Math.max(1,Math.min(50,Number(args&&args.count)||20));
-    const reply=await mod('ARENA').getArenaRanksWithStartAndEnd(0,count);
-    const rows=Array.isArray(reply) ? reply : (reply && reply.ranks) || [];
+    const arena=await h.open(c.ArenaUI);
+    await bound(arena.view.btn_rank,'斗法排行按钮');
+    await h.click(arena.view.btn_rank);
+    const screen=await h.waitPage(c.CommonRankUI,'斗法排行页未打开',s=>Array.isArray(s.ranks) &&
+      (s.ranks.length>0 || !!(s.view && s.view.node_empty && s.view.node_empty.active)));
+    const rows=screen.ranks.slice(0,count);
+    await closePage(c.CommonRankUI);
     return {rows:rows.map(r=>({rank:Number(r.rank)||0,score:Number(r.score)||0,
       id:Number(r.info && r.info.id || r.roleId)||0,name:String((r.info && r.info.name)||''),
       legion:String((r.info && r.info.legionName)||'')}))};
@@ -762,14 +1015,43 @@ function createRoutineRuntime(g, h) {
   const OPS={
     routine_clock:clock,
     market_pool:async()=>{await modules();return stationPool();},
-    market_state:marketState,market_buy:marketBuy,market_refresh:marketRefresh,market_lucky:marketLucky,
+    market_state:marketState,market_buy:marketBuy,market_refresh:marketRefresh,market_lucky:marketLucky,market_week_free:marketWeekFree,
     privilege_state:privilegeState,privilege_claim:privilegeClaim,
     five_prison_run:fivePrisonRun,black_fog_state:blackFogState,black_fog_run:blackFogRun,tomb_quick_run:tombQuick,
-    legion_sign:legionSign,legion_free_shop:legionFreeShop,legion_bargain_state:legionBargainState,legion_bargain_act:legionBargainAct,
+    legion_sign:legionSign,legion_salary:legionSalary,legion_shipping:legionShipping,legion_free_shop:legionFreeShop,legion_bargain_state:legionBargainState,legion_bargain_act:legionBargainAct,
     ghost_gate_run:ghostGateRun,cross_arena_members:crossArenaMembers,cross_arena_sign_up:crossSignUp,cross_arena_run:crossArenaRun,
     arena_rank_list:arenaRankList,
   };
   return {async dispatch(op,args) {
+    if(op.startsWith('routine_boss_')){
+      await modules();
+      const factory=g.__e0e1PluginRuntime?.features?.boss_daily;
+      if(!factory)throw fail('首领对战脚本未加载');
+      if(!g.__e0e1BossDaily || g.__e0e1BossDaily.owner!==h){
+        g.__e0e1BossDaily?.stop();
+        g.__e0e1BossDaily=factory(g,h,{mod,bound,active,clock,base});
+      }
+      return g.__e0e1BossDaily.dispatch(op,args);
+    }
+    if(op.startsWith('routine_pve_')){
+      await modules();
+      const factory=g.__e0e1PluginRuntime?.features?.pve_daily;
+      if(!factory)throw fail('堵门日常脚本未加载');
+      if(!g.__e0e1PveDaily || g.__e0e1PveDaily.owner!==h){
+        g.__e0e1PveDaily?.stop();
+        g.__e0e1PveDaily=factory(g,h,{mod,bound,active,legionHall,legionBuild,closePage,settleRewards});
+      }
+      return g.__e0e1PveDaily.dispatch(op,args||{});
+    }
+    if(op.startsWith('routine_gate_')){
+      const factory=g.__e0e1PluginRuntime?.features?.gate_drill;
+      if(!factory)throw fail('堵门演练脚本未加载');
+      if(!g.__e0e1GateDrillRuntime || g.__e0e1GateDrillRuntime.owner!==h){
+        g.__e0e1GateDrillRuntime?.stop();
+        g.__e0e1GateDrillRuntime=factory(g,h);
+      }
+      return g.__e0e1GateDrillRuntime.dispatch(op,args);
+    }
     if (!Object.prototype.hasOwnProperty.call(OPS,op)) throw fail('未知日常扩展操作：'+op);
     return await OPS[op](args||{});
   }};

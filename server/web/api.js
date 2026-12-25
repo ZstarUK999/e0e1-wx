@@ -48,7 +48,7 @@ export function login(username, password) {
 }
 
 export const players = {
-  list: () => request('/api/players'),
+  list: (offset = 0, limit = 100) => request(`/api/players?offset=${offset}&limit=${limit}`),
   create: (payload) => request('/api/players', {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
   }),

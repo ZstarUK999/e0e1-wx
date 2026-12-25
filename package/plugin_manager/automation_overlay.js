@@ -112,7 +112,8 @@ function createAutomationOverlay(g) {
     if(g.__e0e1GameOverlaysEnabled===false){unmount();return;}
     mount();if(!valid(panel))return;
     const stopping=stopRequested || data.phase==='stopping';
-    setText(title,stopping?'正在退出托管':data.phase==='waiting'?'正在等待 · 托管正常':data.phase==='paused'?'托管已暂停':'正在托管 · 可拖动');
+    const waitingTitle=data.home_warning?'返回大厅未确认':'正在等待 · 托管正常';
+    setText(title,stopping?'正在退出托管':data.phase==='waiting'?waitingTitle:data.phase==='paused'?'托管已暂停':'正在托管 · 可拖动');
     if(!stopping && data.phase==='waiting') {
       const seconds=Number.isFinite(data.next_check_at)?Math.max(0,Math.ceil((data.next_check_at-Date.now())/1000)):null;
       const duration=seconds===null?'':seconds===0?'即将检查':

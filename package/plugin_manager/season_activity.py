@@ -87,7 +87,8 @@ async def _load_edge_minutes(transport, args, current):
     return minutes
 
 
-async def _load_player_activity(feature, entry, settlement, account, session, generation, live, errors):
+async def _load_player_activity(feature, entry, settlement, account, session, generation, live, errors,
+                                report_keys, pending_reports):
     def current():
         return feature.current(session, generation)
 
@@ -96,6 +97,22 @@ async def _load_player_activity(feature, entry, settlement, account, session, ge
     pending = set(settlement.get('activityPending', ()))
     cache = feature.panel.cache[account]['reports']
 
+    def available(scope):
+        if not live:
+            return False
+        if report_keys is None or f'{war_id}:{role_id}:{scope}' in report_keys:
+            return True
+        pending_reports.add((war_id, role_id))
+        return False
+
+    def report_error(label, exc):
+        # Older clients and pages evicted after the history read can still miss.
+        text = str(exc)
+        if ('游戏里还没打开过该玩家的' in text and '战报' in text) or '游戏里只翻到了该玩家战报的前' in text:
+            pending_reports.add((war_id, role_id))
+        else:
+            errors.append(f"{entry['name']} · {settlement.get('name') or role_id} 的{label}：{exc}")
+
     minutes = settlement.get('activeMinutes')
     span_read = minutes is not None or settlement.get('activitySpanRead', False)
     if not span_read and 'duration' not in pending:
@@ -103,13 +120,13 @@ async def _load_player_activity(feature, entry, settlement, account, session, ge
         if full.get('complete'):
             minutes = _activity_minutes(full['rows'])
             span_read = minutes is not None or not full['rows']
-    if live and not span_read and current():
+    if not span_read and current() and available('all'):
         try:
             minutes = await _load_edge_minutes(feature.transport, args, current)
             span_read = True
             pending.discard('duration')
         except Exception as exc:
-            errors.append(f"{entry['name']} · {settlement.get('name') or role_id} 的活跃时长：{exc}")
+            report_error('活跃时长', exc)
 
     revives = settlement.get('activeReviveCount')
     if span_read and minutes is None:
@@ -119,22 +136,22 @@ async def _load_player_activity(feature, entry, settlement, account, session, ge
         reports = None
         if 'revives' not in pending:
             reports = complete_player_reports(cache, war_id, role_id)
-        if reports is None and live:
+        if reports is None and available('players'):
             try:
                 reports = await load_reports(feature, dict(args, reportFilter='players'),
                                              session, generation, account, force='revives' in pending)
             except Exception as exc:
-                errors.append(f"{entry['name']} · {settlement.get('name') or role_id} 的玩家战报：{exc}")
+                report_error('玩家战报', exc)
         if reports is not None:
             revives = active_revive_count(reports['rows'], role_id)
             pending.discard('revives')
     kills = settlement.get('guardKills')
     guards = complete_reports(cache, war_id, role_id, 'guards')
-    if guards is None and live and current():
+    if guards is None and current() and available('guards'):
         try:
             guards = await load_reports(feature, dict(args, reportFilter='guards'), session, generation, account)
         except Exception as exc:
-            errors.append(f"{entry['name']} · {settlement.get('name') or role_id} 的守卫战报：{exc}")
+            report_error('守卫战报', exc)
     if guards is not None:
         kills = guard_kills(guards['rows'], role_id)
     row = dict(activity_row(settlement, minutes, revives), guardKills=kills)
@@ -208,8 +225,10 @@ class _RatingCombo(QComboBox):
 class SeasonActivityPanel(QWidget):
     requested = Signal(str, dict)
 
-    def __init__(self, insight):
+    def __init__(self, insight, *, defer_hidden=False):
         super().__init__()
+        self._defer_hidden = defer_hidden
+        self._summary_pending = False
         self.insight = insight
         self.bucket = {}
         self.players = {}
@@ -221,10 +240,9 @@ class SeasonActivityPanel(QWidget):
         layout.addWidget(title)
         controls = QHBoxLayout()
         layout.addLayout(controls)
-        self.refresh = QPushButton('读取本阴司战绩')
-        self.refresh.setToolTip('插件不再主动请求：在游戏里打开阴司的血月战绩（各场本阴司战绩、玩家战报）后，'
-                                '插件截获游戏收到的数据并自动读取；这个按钮只重新整理已截获的部分。')
-        self.refresh.clicked.connect(lambda: self.requested.emit('activity', {}))
+        self.refresh = QPushButton('打开血月并读取本阴司战绩')
+        self.refresh.setToolTip('打开血月主界面，汇总游戏已加载的战绩和战报，不自动逐人翻页。')
+        self.refresh.clicked.connect(lambda: self.requested.emit('activity', {'open_view': True}))
         controls.addWidget(self.refresh)
         self.stop = QPushButton('停止读取')
         self.stop.clicked.connect(lambda: self.requested.emit('stop_activity', {}))
@@ -326,7 +344,15 @@ class SeasonActivityPanel(QWidget):
         if self.selected_player not in self.players:
             self.selected_player = None
         self.export_web.setEnabled(bool(self.players))
+        if self._defer_hidden and not self.isVisible():
+            self._summary_pending = True
+            return
         self._fill_summary()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self._summary_pending:
+            self._fill_summary()
 
     def export_html(self):
         if not self.players:
@@ -397,6 +423,9 @@ class SeasonActivityPanel(QWidget):
         return item
 
     def refresh_metric_cells(self, keys=None):
+        if self._summary_pending or (self._defer_hidden and not self.isVisible()):
+            self._summary_pending = True
+            return
         table = self.summary
         table.setSortingEnabled(False)
         for index in range(table.rowCount()):
@@ -411,6 +440,7 @@ class SeasonActivityPanel(QWidget):
         self._fill_details()
 
     def _fill_summary(self):
+        self._summary_pending = False
         table = self.summary
         table.blockSignals(True)
         table.setSortingEnabled(False)
@@ -512,7 +542,9 @@ async def load_activity(feature, session, generation):
     def current():
         return feature.current(session, generation)
 
-    history = await feature.transport.season_insight('history', {})
+    history = await feature.transport.season_insight('history', {'includeReportKeys': True})
+    report_keys = set(history['reportKeys']) if 'reportKeys' in history else None
+    pending_reports = set()
     if not current():
         return
     panel.message.setText('正在核对本阴司当前成员名单…')
@@ -538,11 +570,10 @@ async def load_activity(feature, session, generation):
             cached_settlements[war_id] = dict(name=group.get('name') or war_id, rows=rows)
     wars = list(dict.fromkeys((*live, *cached_settlements, *results)))
     errors = []
+    missing = []
     bucket['activity_members'] = sorted(members)
     bucket['activity_member_powers'] = roster.get('memberPowers', {})
     bucket['activity_updated_at'] = time.time()
-    insight.save()
-    panel.show_bucket(bucket)
     try:
         for index, war_id in enumerate(wars, 1):
             previous = results.get(war_id)
@@ -560,7 +591,12 @@ async def load_activity(feature, session, generation):
                     settlement = fresh
                     battle_legion = legion
                 except Exception as exc:
-                    errors.append(f"{entry['name']}（{war_id}）结算：{exc}")
+                    # 各端会给 JS 异常加不同前缀。只识别本阴司结算的被动数据缺失提示。
+                    if '游戏里还没打开过该场血月的本阴司战绩' in str(exc):
+                        status = '沿用缓存' if settlement is not None else '暂未收录'
+                        missing.append(f"{entry['name']}（{war_id}）：{status}")
+                    else:
+                        errors.append(f"{entry['name']}（{war_id}）结算：{exc}")
             if not current():
                 return
             if settlement is None:
@@ -571,8 +607,9 @@ async def load_activity(feature, session, generation):
                                    bTimeId=entry.get('bTimeId'), legionId=battle_legion, rows=rows)
             if battle_legion:
                 remember_affiliations(bucket, war_id, rows, SETTLEMENT, legion_id=battle_legion)
-            insight.save()
     finally:
+        # Keep partial results on cancellation, without rewriting all accounts per war.
+        await insight.save_activity()
         panel.show_bucket(bucket)
 
     panel.message.setText('本阴司结算已保存，正在后台读取玩家对战和守卫战报，补算活跃时长与主动复活。')
@@ -587,28 +624,32 @@ async def load_activity(feature, session, generation):
                     return
                 panel.message.setText(f"后台补算 {index}/{len(results)} 场 · {entry['name']} · 玩家 {player_index}/{len(member_rows)}")
                 updated = await _load_player_activity(feature, entry, row, account, session, generation,
-                                                      war_id in live, errors)
+                                                      war_id in live, errors, report_keys, pending_reports)
                 if not current():
                     return
                 if updated != row:
                     row.update(updated)
                     dirty = True
                 if dirty and player_index % 10 == 0:
-                    insight.save()
+                    await insight.save_activity()
                     panel.refresh_metric_cells(BACKGROUND_METRICS)
                     dirty = False
                 await asyncio.sleep(0)
             if dirty:
-                insight.save()
+                await insight.save_activity()
                 panel.refresh_metric_cells(BACKGROUND_METRICS)
                 dirty = False
     finally:
         if dirty:
-            insight.save()
+            await insight.save_activity()
             panel.refresh_metric_cells(BACKGROUND_METRICS)
-    panel.message.setToolTip('\n'.join(errors[:10]))
+    panel.message.setToolTip('\n'.join(errors[:10] + missing))
     scope = '含当前不在籍' if panel.include_former_members else '当前在籍'
     message = f'已收录 {len(results)}/{len(wars)} 场本阴司战绩 · {len(panel.players)} 位玩家有战绩（{scope}）。'
+    if missing:
+        message += f' {len(missing)} 场未收到最新结算，请在游戏里打开对应场次的本阴司战绩。'
+    if pending_reports:
+        message += f' {len(pending_reports)} 人次的战报尚未收齐，可在游戏内查看对应战报并翻页补全。'
     if errors:
         LOG.warning('血月积极度部分读取失败：%s', errors[:10])
         message += f' {len(errors)} 项读取失败，已保留可用缓存。'

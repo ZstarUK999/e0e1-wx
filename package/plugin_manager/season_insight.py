@@ -9,6 +9,7 @@ import math
 import os
 import sqlite3
 import tempfile
+import threading
 import time
 from datetime import datetime
 from pathlib import Path
@@ -81,6 +82,32 @@ def _power_sort_value(value):
     return None
 
 
+class _MetadataWriter:
+    """Serialize commits from UI edits and background activity saves."""
+    def __init__(self, path):
+        self.path = path
+        self.lock = threading.Lock()
+        self.committed = 0
+
+    def write(self, version, payload):
+        with self.lock:
+            if version <= self.committed:
+                return
+            checkpoint('season-cache-save begin')
+            path = self.path
+            path.parent.mkdir(parents=True, exist_ok=True)
+            fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name, suffix='.tmp')
+            try:
+                with os.fdopen(fd, 'w', encoding='utf-8') as file:
+                    file.write(payload)
+                os.replace(tmp, path)
+                self.committed = version
+                checkpoint('season-cache-save done')
+            finally:
+                if os.path.exists(tmp):
+                    os.unlink(tmp)
+
+
 class SeasonInsightPanel(QWidget):
     requested=Signal(str,dict)
     sync_requested=Signal(object)
@@ -90,6 +117,8 @@ class SeasonInsightPanel(QWidget):
         self.store=store;self.war=None;self.role=None;self.account=None;self.selected_legion=None
         self.live_affiliations = None
         self.cache_path=store.path.with_name('season_insight.json')
+        self._writer = _MetadataWriter(self.cache_path)
+        self._save_version = 0
         try:self.cache=json.loads(self.cache_path.read_text(encoding='utf-8'))
         except (OSError,ValueError):self.cache={}
         if not isinstance(self.cache,dict):self.cache={}
@@ -113,8 +142,8 @@ class SeasonInsightPanel(QWidget):
         top=QHBoxLayout();layout.addLayout(top)
         top.addWidget(QLabel('本阴司历史战场'))
         self.selector=QComboBox();self.selector.setMinimumWidth(300);top.addWidget(self.selector,1)
-        self.refresh=QPushButton('读取 / 刷新');top.addWidget(self.refresh)
-        self.refresh.setToolTip('插件不再主动请求：在游戏里打开血月排名、战绩、战报后，插件截获游戏收到的数据；这里只读取已截获的部分。')
+        self.refresh=QPushButton('打开血月并读取');top.addWidget(self.refresh)
+        self.refresh.setToolTip('打开血月主界面或所选战场排名，读取游戏已加载的页面；其他页请在游戏里查看。')
         self.stop_scan=QPushButton('停止扫描')
         # 血月全场扫描已永久停用（降低服务器负载），停止按钮不再显示。
         self.stop_scan.hide()
@@ -122,7 +151,7 @@ class SeasonInsightPanel(QWidget):
         self.refresh_legion=QPushButton('重新读取所选阴司');self.refresh_legion.setEnabled(False);top.addWidget(self.refresh_legion)
         self.all_roles=QPushButton('查看全场排名');top.addWidget(self.all_roles)
         self.sync_legion=QPushButton('同步到阴司数据库');top.addWidget(self.sync_legion)
-        self.sync_legion.setToolTip('同步当前所选阴司；全场视图同步当前战场已发现成员。连接游戏后每日刷新最新资料。')
+        self.sync_legion.setToolTip('同步当前所选阴司；全场视图同步当前战场已发现成员。只使用本地已同步的资料。')
         self.sync_legion.clicked.connect(self.sync_to_legion)
         self.export=QPushButton('导出当前页 CSV');top.addWidget(self.export)
         self.message=QLabel('双击玩家查看玩家对战和守卫战报。双击玩家对战可播放并分析。')
@@ -135,7 +164,7 @@ class SeasonInsightPanel(QWidget):
         self.reports=self._table(REPORTS,REPORT_TITLES['players'])
         self.guard_reports=self._table(REPORTS,REPORT_TITLES['guards'])
         self.report_tables={'players': self.reports, 'guards': self.guard_reports}
-        self.refresh.clicked.connect(self.refresh_history)
+        self.refresh.clicked.connect(lambda: self.refresh_history(open_view=True))
         self.selector.activated.connect(self._select)
         self.legions.cellDoubleClicked.connect(self._open_legion)
         self.refresh_legion.clicked.connect(lambda:self._request_legion(force=True))
@@ -182,11 +211,11 @@ class SeasonInsightPanel(QWidget):
             self.message.setText(self.message.text()+'\n没有已确认本场所属阴司的成员，未同步到阴司数据库。');return
         self.sync_requested.emit(dict(account=self.account,groups=groups,auto=True))
 
-    def refresh_history(self):
+    def refresh_history(self, *, open_view=False):
         # 全场扫描已永久停用：拉取 / 刷新只读游戏已收到的数据（见 passive_capture），不再逐人拉战报。
         self._force_ranks=True
         self._scan_after_refresh=False
-        self.requested.emit('history',{})
+        self.requested.emit('history',{'open_view':True} if open_view else {})
 
     def export_table_csv(self,path):
         table=self.tabs.currentWidget()
@@ -237,18 +266,24 @@ class SeasonInsightPanel(QWidget):
     def set_ready(self,ready):
         self.ready=bool(ready);self.refresh.setEnabled(self.ready)
 
-    def save(self):
-        checkpoint(f'season-cache-save begin account={self.account}')
+    def _metadata(self):
+        # Only the UI thread reads mutable dictionaries. Workers receive immutable text.
         metadata={account:{k:v for k,v in bucket.items() if k!='reports'} for account,bucket in self.cache.items()}
         payload=json.dumps(metadata,ensure_ascii=False,allow_nan=False,separators=(',',':'))
-        self.cache_path.parent.mkdir(parents=True,exist_ok=True)
-        fd,tmp=tempfile.mkstemp(dir=self.cache_path.parent,prefix=self.cache_path.name,suffix='.tmp')
+        self._save_version += 1
+        return self._save_version, payload
+
+    def save(self):
+        self._writer.write(*self._metadata())
+
+    async def save_activity(self):
+        snapshot = self._metadata()
+        pending = asyncio.create_task(asyncio.to_thread(self._writer.write, *snapshot))
         try:
-            with os.fdopen(fd,'w',encoding='utf-8') as f:f.write(payload)
-            os.replace(tmp,self.cache_path)
-            checkpoint('season-cache-save done')
-        finally:
-            if os.path.exists(tmp):os.unlink(tmp)
+            await asyncio.shield(pending)
+        except asyncio.CancelledError:
+            await pending
+            raise
 
     def save_report(self,account,key,data):
         checkpoint(f'season-report-save begin account={account} key={key} rows={len(data.get("rows",[]))}')
@@ -558,6 +593,16 @@ class SeasonInsightFeature:
         target = self.activity if op=='activity' else self.panel
         try:
             target.message.setText('正在读取血月数据…')
+            if args.get('open_view') or (op=='legion_stats' and args.get('force')):
+                if self.busy():
+                    raise RuntimeError('自动操作中，请结束后再打开游戏页面')
+                route = dict(view=op)
+                if op=='history' and self.panel.war and self.panel.war.get('live') and self.panel.war.get('bTimeId'):
+                    route = dict(view='ranks',bTimeId=self.panel.war['bTimeId'])
+                elif op=='legion_stats':
+                    route = dict(view='legion',legionId=args['legionId'])
+                await self.transport.season_insight('open_view',route)
+                if not self.current(session,generation):return
             if op=='activity':
                 from .season_activity import load_activity
                 target.set_loading(True)

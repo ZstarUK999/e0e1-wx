@@ -70,11 +70,11 @@ class LegionPanel(QWidget):
         super().__init__();self.store=store;self.history=LegionHistory(store.path.with_name('legion_history.json'));self.selected=None
         layout=QVBoxLayout(self);top=QHBoxLayout();layout.addLayout(top)
         top.addWidget(QLabel('阴司'))
-        self.selector=QComboBox();self.selector.setEditable(True);self.selector.setInsertPolicy(QComboBox.InsertPolicy.NoInsert);self.selector.lineEdit().setPlaceholderText('输入阴司名称或ID，或选择已浏览阴司');self.selector.setMinimumWidth(260);top.addWidget(self.selector,1)
-        self.query=QPushButton('查询 / 刷新');top.addWidget(self.query)
+        self.selector=QComboBox();self.selector.setEditable(False);self.selector.setMinimumWidth(260);top.addWidget(self.selector,1)
+        self.query=QPushButton('打开本阴司并读取');top.addWidget(self.query)
         self.search_history=QPushButton('搜索历史');top.addWidget(self.search_history)
         self.search_history.clicked.connect(self._show_search_history)
-        self.summary=QLabel('在游戏中打开阴司详情，或输入阴司名称或ID查询');self.summary.setWordWrap(True);self.summary.setTextFormat(Qt.TextFormat.PlainText);layout.addWidget(self.summary)
+        self.summary=QLabel('打开本阴司界面读取成员，下拉列表仅浏览本地快照');self.summary.setWordWrap(True);self.summary.setTextFormat(Qt.TextFormat.PlainText);layout.addWidget(self.summary)
         self.message=QLabel('历史记录可离线查看，查询需要连接游戏');self.message.setWordWrap(True);layout.addWidget(self.message)
         self.tabs=QTabWidget();layout.addWidget(self.tabs,1)
         self.table=QTableWidget(0,len(COLUMNS));self.table.setHorizontalHeaderLabels([t for _,t in COLUMNS]);self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers);self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows);self.table.setAlternatingRowColors(True);self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive);self.table.verticalHeader().hide()
@@ -94,9 +94,13 @@ class LegionPanel(QWidget):
         self.boss=LegionBossPanel()
         self.tabs.addTab(self.boss,'跨服战场')
         from .legion_bloodmoon import LegionBloodmoonPanel
-        self.bloodmoon=LegionBloodmoonPanel(store.path.with_name('legion_bloodmoon.json'))
+        self.bloodmoon=LegionBloodmoonPanel(store.path.with_name('legion_bloodmoon.json'),
+                                          roster_lookup=lambda lid: self.history.rows.get(lid))
         self.tabs.addTab(self.bloodmoon,'血月统计')
-        self.query.clicked.connect(self._request);self.selector.lineEdit().returnPressed.connect(self._request);self.selector.activated.connect(self._choose)
+        from .legion_bargain import LegionBargainPanel
+        self.bargain=LegionBargainPanel()
+        self.tabs.addTab(self.bargain,'砍一刀盘点')
+        self.query.clicked.connect(self._request);self.selector.activated.connect(self._choose)
         self._reload()
         if self.selector.count():self.show_data(self.history.rows[self.selector.itemData(0)])
     def _reload(self):
@@ -107,7 +111,7 @@ class LegionPanel(QWidget):
         self.selector.blockSignals(False)
     def _choose(self,index):
         key=self.selector.itemData(index)
-        if key in self.history.rows:self.show_data(self.history.rows[key]);self.message.setText('已显示本地快照；点击查询 / 刷新获取最新数据')
+        if key in self.history.rows:self.show_data(self.history.rows[key]);self.message.setText('已显示本地快照')
     def _show_search_history(self):
         history=self.history.searches(self.scan.db.platform)
         if not history:
@@ -127,21 +131,13 @@ class LegionPanel(QWidget):
             lid=item.data(Qt.ItemDataRole.UserRole)
             self.show_data(self.history.rows[lid])
             dialog.accept()
-            self.requested.emit(lid)
+            self.message.setText("已显示本地历史，不会请求其他阴司")
 
         results.itemDoubleClicked.connect(open_result)
         dialog.open()
 
     def _request(self):
-        text=self.selector.currentText().strip();index=self.selector.currentIndex()
-        key=self.selector.itemData(index) if index>=0 and text==self.selector.itemText(index) else text
-        if not key:
-            self.message.setText('请输入阴司名称或ID');return
-        if key.lstrip('+-').isdecimal():
-            if not key.isascii() or not key.isdecimal() or not 0<int(key)<=9007199254740991:
-                self.message.setText('请输入有效的正整数阴司ID');return
-            key=str(int(key))
-        self.requested.emit(key)
+        self.requested.emit('own')
     def remember_synced(self,groups):
         """血月同步后把各阴司记进阴司透视历史；已有快照只补搜索时间，不覆盖资料。"""
         platform=self.scan.db.platform
@@ -155,14 +151,16 @@ class LegionPanel(QWidget):
         row=self.history.save(data,search_platform=self.scan.db.platform if searched else None,refreshed=refreshed)
         self._reload()
         if show:self.show_data(row)
+        if self.bloodmoon.raw_data and str(row['id'])==str(self.bloodmoon.raw_data['legionId']):
+            self.bloodmoon.refresh_attendance()
     def show_data(self,data):
         self.selected=str(data['id']);index=self.selector.findData(self.selected)
         self.selector.blockSignals(True)
         if index>=0:self.selector.setCurrentIndex(index)
         self.selector.blockSignals(False)
         self.summary.setText(f"{data.get('name','未知阴司')} · ID {self.selected} · 等级 {data.get('level','—')} · {data.get('sName') or data.get('serverId','—')}\n阎君：{data.get('leaderName','—')} · 人数 {data.get('memberNum',len(data['members']))}/{data.get('memberNumMax','—')} · 总战力 {format_power(data.get('fightPower'))}\n公告：{data.get('notice') or '无'}")
-        synced=self.scan.db.bloodmoon_members(self.selected)
-        members={str(row['id']):dict(row,membershipSource='阴司预览',membershipStatus='在阴司') for row in data['members']}
+        synced=[] if data.get('own') else self.scan.db.bloodmoon_members(self.selected)
+        members={str(row['id']):dict(row,membershipSource='本阴司界面' if data.get('own') else '阴司预览',membershipStatus='在阴司') for row in data['members']}
         for saved in synced:
             pid=str(saved['id'])
             row=members.setdefault(pid,dict(id=pid,membershipSource='血月探测',membershipStatus='待确认'))
@@ -177,7 +175,7 @@ class LegionPanel(QWidget):
             for key,value in saved_fields.items():
                 if row.get(key) in (None,'') and value not in (None,''):
                     row[key]=value
-        for pid,(details,_) in self.scan.db.player_details(members).items():
+        for pid,(details,_) in ({} if data.get('own') else self.scan.db.player_details(members)).items():
             row=members[pid]
             for key,value in details.items():
                 if row.get(key) in (None,''):
@@ -262,57 +260,156 @@ class LegionPanel(QWidget):
 
 
 class LegionFeature:
-    def __init__(self,transport,state,panel):
+    def __init__(self,transport,state,panel,*,busy=lambda:False):
+        self.busy=busy
         self.transport,self.state,self.panel=transport,state,panel;self.next_poll=0;self.signature=None;self.seen_session=None;self.observed_id=None;self.job=None
         self.pending_search=None
+        self.roster_checked=None
         panel.requested.connect(self.request)
         panel.boss.requested.connect(self.request_boss)
         panel.bloodmoon.requested.connect(self.request_bloodmoon)
+        panel.bargain.requested.connect(self.request_bargain)
         from .legion_scan import LegionScanner
         self.scanner=LegionScanner(transport,state,panel.scan)
     def request_bloodmoon(self,op,args):
         panel=self.panel.bloodmoon
+        if (op=='roster' or args.get('open_view')) and self.busy():
+            panel.message.setText('自动操作中，请结束后再打开游戏页面');return
         if not self.state.installed or self.state.closing or not hasattr(self.transport,'season_insight'):
             panel.message.setText('请先连接游戏并完成挂载');return
         if self.job and not self.job.done():
             panel.message.setText('阴司查询正在进行，请稍后重试');return
         self.job=asyncio.create_task(self.fetch_bloodmoon(op,args))
+
+    def _platform(self):
+        return getattr(self.transport,'platform_name',None) or getattr(self.transport,'channel',None) or 'wechat'
+
+    def _accept_own(self, data, **kwargs):
+        self.panel.accept(dict(data,roster_platform=self._platform()), **kwargs)
+
+    async def _ensure_bloodmoon_roster(self, session):
+        panel=self.panel.bloodmoon
+        if not panel.raw_data:
+            return
+        if panel.roster():
+            self.roster_checked=(session,panel.account,datetime.now().date())
+            return
+        if self.busy():
+            panel.message.setText('自动操作中，暂不打开阴司界面。结束后点击“查看统计”核对出勤。')
+            return
+        if not hasattr(self.transport,'legion_read'):
+            panel.message.setText('无法读取当天阴司名单，仅显示战绩。')
+            return
+        self.roster_checked=(session,panel.account,datetime.now().date())
+        panel.message.setText('正在通过游戏阴司界面读取当天成员名单…')
+        panel.busy(True)
+        try:
+            from .legion_bloodmoon import today_roster
+            account=panel.account
+            lid=str(panel.raw_data['legionId'])
+            if account and not account.startswith(self._platform()+':'):
+                raise RuntimeError('当前平台与战绩不符，请刷新血月战场列表')
+            data=await self.transport.legion_read('own')
+            if self.state.closing or session!=self.state.installed or account!=panel.account:
+                return
+            if not data or not today_roster(dict(data,saved_at=datetime.now().isoformat()),lid,account):
+                raise RuntimeError('本阴司名单不完整或阴司已切换')
+            self._accept_own(data)
+        except Exception as exc:
+            if session==self.state.installed and not self.state.closing:
+                panel.message.setText(f'成员名单未更新，暂不判定缺席：{exc}。点击“查看统计”重试。')
+                LOG.warning('血月统计核对阴司名单失败：%s',exc)
+
     async def fetch_bloodmoon(self,op,args):
         panel=self.panel.bloodmoon;panel.busy(True);panel.message.setText('正在读取血月战场数据…');session=self.state.installed
         try:
             await self.scanner.wait_operation()
             if self.state.closing or session!=self.state.installed:return
-            platform=getattr(self.transport,'platform_name',None) or getattr(self.transport,'channel',None) or 'wechat'
+            platform=self._platform()
+            if op=='roster':
+                if panel.raw_data and args.get('cacheAccount')==panel.account and args.get('warId')==panel.raw_data['warId']:
+                    await self._ensure_bloodmoon_roster(session)
+                return
             if op=='statistics':
                 history=await self.transport.season_insight('history',{})
                 if self.state.closing or session!=self.state.installed:return
                 account=platform+':'+history.get('account','unknown')
                 if args.get('cacheAccount') and args['cacheAccount']!=account:
                     raise RuntimeError('当前角色或阴司已切换，请刷新血月战场列表')
+            if args.get('open_view'):
+                await self.transport.season_insight('open_view',dict(view=op,bTimeId=args.get('bTimeId')))
+                if self.state.closing or session!=self.state.installed:return
             data=await self.transport.season_insight(op,{k:v for k,v in args.items() if k!='cacheAccount'})
             if self.state.closing or session!=self.state.installed:return
             if not data:raise RuntimeError('未返回血月统计数据')
-            if op=='history':panel.accept_history(dict(data,account=platform+':'+data.get('account','unknown')))
-            else:panel.accept(dict(data,cacheAccount=account))
+            if op=='history':
+                panel.accept_history(dict(data,account=platform+':'+data.get('account','unknown')))
+            else:
+                if data.get('account') and history.get('account') and data['account']!=history['account']:
+                    raise RuntimeError('当前角色或阴司已切换，请刷新血月战场列表')
+                panel.accept(dict(data,cacheAccount=account))
+            await self._ensure_bloodmoon_roster(session)
         except Exception as exc:
             panel.message.setText(f'读取失败：{exc}；已有结果为上次查询快照')
             LOG.warning('血月统计读取失败：%s',exc)
         finally:panel.busy(False)
-    def request_boss(self):
+    def request_bargain(self, *, passive=False):
+        """砍一刀盘点：只整理钩子已截获的回包，不发请求、不打开页面，所以自动操作中也可以读。返回是否已开始读取。"""
+        panel=self.panel.bargain
+        if not self.state.installed or self.state.closing or not hasattr(self.transport,'legion_bargain_read'):
+            if not passive:panel.message.setText('请先连接游戏并完成挂载')
+            return False
+        if self.job and not self.job.done():
+            if not passive:panel.message.setText('阴司查询正在进行，请稍后重试')
+            return False
+        self.job=asyncio.create_task(self.fetch_bargain(passive=passive))
+        return True
+
+    def _bargain_roster(self,data):
+        """成员名单：优先用截获的阴司大厅回包，否则用本地保存的本阴司快照。"""
+        if data.get('members'):
+            return data['members'],''
+        saved=self.panel.history.rows.get(str(data.get('legionId')))
+        if saved and saved.get('own') and saved.get('members'):
+            return saved['members'],f"没截获到阴司大厅回包，成员来自 {str(saved.get('saved_at') or '').replace('T',' ')} 的本地快照"
+        return [],'没有本阴司成员名单'
+
+    async def fetch_bargain(self, *, passive=False):
+        panel=self.panel.bargain;panel.refresh.setEnabled(False);session=self.state.installed
+        try:
+            data=await self.transport.legion_bargain_read()
+            if self.state.closing or session!=self.state.installed:return
+            if not data:raise RuntimeError('未返回砍一刀数据')
+            members,note=self._bargain_roster(data)
+            panel.accept(data,members,roster_note=note)
+            if data.get('ready'):
+                LOG.info('砍一刀盘点：成员 %s，已砍记录 %s',len(members),len(data.get('records') or []))
+        except Exception as exc:
+            if not passive:panel.message.setText(f'读取失败：{exc}')
+            LOG.warning('砍一刀盘点读取失败：%s',exc)
+        finally:panel.refresh.setEnabled(True)
+
+    def request_boss(self, *, passive=False):
+        if not passive and self.busy():
+            self.panel.boss.message.setText('自动操作中，请结束后再打开游戏页面');return
         if not self.state.installed or self.state.closing or not hasattr(self.transport,'legion_boss_read'):
             self.panel.boss.message.setText('请先连接游戏并完成挂载');return
         if self.job and not self.job.done():
             self.panel.boss.message.setText('阴司查询正在进行，请稍后刷新');return
-        self.job=asyncio.create_task(self.fetch_boss())
-    async def fetch_boss(self):
+        self.job=asyncio.create_task(self.fetch_boss(passive=passive))
+    async def fetch_boss(self, *, passive=False):
         panel=self.panel.boss;panel.refresh.setEnabled(False);panel.message.setText('正在整理游戏里已打开过的跨服战场排名、贡献和日志…');session=self.state.installed
         try:
             await self.scanner.wait_operation()
             if self.state.closing or session!=self.state.installed:return
+            if not passive and hasattr(self.transport,'season_insight'):
+                await self.transport.season_insight('open_view',{'view':'boss'})
+                if self.state.closing or session!=self.state.installed:return
             data=await self.transport.legion_boss_read()
             if self.state.closing or session!=self.state.installed:return
             if not data:raise RuntimeError('未返回跨服 Boss 数据')
             panel.accept(data)
+            if passive:return
             LOG.info('跨服 Boss 参与情况查询完成：阴司=%s，成员=%s，排名=%s',data['legionId'],len(data['members']),len(data['ranks']))
             LOG.info('跨服战场成员战报：已读取%s/%s条，分页完整=%s，胜负完整=%s',
                      len(data.get('logs',[])),data.get('logTotal'),data.get('logComplete'),data.get('logResultsComplete'))
@@ -322,6 +419,8 @@ class LegionFeature:
         finally:panel.refresh.setEnabled(True)
     def request(self,key):
         if self.state.closing:return
+        if self.busy():
+            self.panel.message.setText("自动操作中，请结束后再打开本阴司");return
         if self.job and not self.job.done():
             if self.pending_search is None:self.job.add_done_callback(self._resume_search)
             self.pending_search=key
@@ -350,54 +449,30 @@ class LegionFeature:
         try:
             await self.scanner.wait_operation()
             if self.state.closing or session!=self.state.installed:return
-            known=self.scanner.db.find_bloodmoon_legion(key)
-            lid=known['id'] if known else key
-            data=self.panel.history.rows.get(lid)
-            if not data and known:data=dict(known,members=[])
-            if data:
-                self.panel.show_data(data)
-            try:
-                preview=await (self.transport.legion_read(lid) if lid.isascii() and lid.isdecimal()
-                               else self.transport.legion_scan_call('search',lid))
-            except Exception as exc:
-                if not data:raise
-                LOG.info('阴司预览暂不可用，保留已同步名单：ID=%s，%s',lid,exc)
-                preview=None
+            if self.busy():raise RuntimeError('自动操作中，未打开阴司界面')
+            data=await self.transport.legion_read('own')
             if self.state.closing or session!=self.state.installed:return
-            if preview:
-                self.panel.accept(preview,searched=True)
-                data=self.panel.history.rows[str(preview['id'])]
-            elif data:
-                self.panel.accept(data,searched=True,refreshed=False)
-                data=self.panel.history.rows[lid]
-            if not data:raise RuntimeError('未返回阴司信息')
-            await self._refresh_bloodmoon_members(data,session)
-            LOG.info('阴司透视查询完成：ID=%s，预览成员=%s',data['id'],len(data['members']))
+            if not data:raise RuntimeError('本阴司成员尚未同步，请进入阴司界面后重试')
+            self._accept_own(data,searched=True)
         except Exception as exc:self.panel.message.setText(f'查询失败：{exc}；已保存快照仍可查看')
         finally:
             self.scanner.foreground_search=False
             self.panel.query.setEnabled(True)
             self.panel.search_history.setEnabled(True)
 
-    async def _refresh_bloodmoon_members(self,data,session):
-        """只显示本地已有的成员资料。
-
-        2026-12-14 起不再逐个成员发好友查询 / 玩家详情请求（降低服务器负载）：
-        成员资料来自阴司预览本身、血月同步和玩家在游戏里打开过的界面。
-        """
-        db=self.scanner.db
-        lid=str(data['id'])
-        if self.state.closing or session!=self.state.installed or self.panel.selected!=lid:return
-        self.panel.show_data(self.panel.history.rows.get(lid) or data)
-        remaining=sum(row['needs_refresh'] for row in db.bloodmoon_members(lid))
-        if remaining:
-            self.panel.message.setText(self.panel.message.text()+f'；{remaining} 人只有血月同步的ID，资料需在游戏里查看后才会补全。')
-
     async def wait_operation(self):
         if self.job and not self.job.done():await asyncio.shield(self.job)
         await self.scanner.wait_operation()
     async def poll(self):
         if not self.state.installed or self.state.closing or not hasattr(self.transport,'legion_read'):return
+        # 跨天或重新挂载时，只在统计页正被查看时检查一次。失败后不循环打开游戏页面。
+        panel=self.panel.bloodmoon
+        if panel.isVisible() and panel.raw_data and not (self.job and not self.job.done()):
+            check=(self.state.installed,panel.account,datetime.now().date())
+            if self.roster_checked!=check and not self.busy():
+                self.roster_checked=check
+                panel.ensure_roster()
+                if self.job and not self.job.done():return
         if not self.panel.store.snapshot()['ui'].get('legion_poll', False):
             await self.scanner.poll()
             return
@@ -413,7 +488,7 @@ class LegionFeature:
             if not data:self.signature=None;self.observed_id=None;return
             signature=json.dumps(data,ensure_ascii=False,sort_keys=True)
             if signature!=self.signature:
-                self.panel.accept(data,show=self.observed_id!=str(data['id']) or self.panel.selected==str(data['id']));self.signature=signature;self.observed_id=str(data['id'])
+                self._accept_own(data,show=self.observed_id!=str(data['id']) or self.panel.selected==str(data['id']));self.signature=signature;self.observed_id=str(data['id'])
         except Exception as exc:
             LOG.debug('阴司详情读取暂不可用：%s',exc)
         finally:

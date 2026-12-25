@@ -34,6 +34,17 @@ def test_shijue_count_interval_settings(tmp_path):
     window.deleteLater();app.processEvents()
 
 
+def test_shijue_wanshi_sync_persists_and_defaults_off(tmp_path):
+    old=default_battle_assist();old.pop('shijue_wanshi_sync')
+    assert validate_battle_assist(old)['shijue_wanshi_sync'] is False
+    with pytest.raises(ValueError):validate_battle_assist({**old,'shijue_wanshi_sync':1})
+    app=QApplication.instance() or QApplication([]);store=PluginConfigStore(tmp_path/'sync.json');window=PluginWindow(store)
+    window.pages['control_chain'].findChild(QCheckBox,'battle_assist.shijue_wanshi_sync').setChecked(True)
+    assert PluginConfigStore(store.path).snapshot()['battle_assist']['shijue_wanshi_sync'] is True
+    assert window.pages['battle_assist'].findChild(QCheckBox,'battle_assist.shijue_wanshi_sync').isChecked()
+    window.deleteLater();app.processEvents()
+
+
 def test_catalog_matches_all_books_and_shijue():
     fixture = json.loads(Path(__file__).with_name("fixtures").joinpath("battle_books.json").read_text(encoding="utf8"))
     assert {key for key, _, _ in BOOKS} | {111100} == {b["id"] for b in fixture["catalog"]}
@@ -198,7 +209,7 @@ def test_release_zhongkui_hides_auto_pet_without_hiding_base_controls(tmp_path, 
     from package.plugin_manager import build_info
     from package.plugin_manager.battle_assist import create_zhongkui_panel
     from PySide6.QtWidgets import QDoubleSpinBox
-    monkeypatch.setattr(build_info,'_CACHED',build_info.BuildInfo('release','1.0',''))
+    monkeypatch.setattr(build_info,'_CACHED',build_info.BuildInfo('release', '1.0'))
     app=QApplication.instance() or QApplication([])
     store=PluginConfigStore(tmp_path/'release.json')
     data=default_battle_assist();data['zhongkui']['lantern_auto_pet']=True
@@ -213,23 +224,28 @@ def test_release_zhongkui_hides_auto_pet_without_hiding_base_controls(tmp_path, 
 def test_ghost_gate_finish_debug_only(tmp_path, monkeypatch):
     from package.plugin_manager import build_info
     from package.plugin_manager.battle_assist import create_battle_assist_panel
-    old=default_battle_assist();old.pop('ghost_gate_finish')
+    old=default_battle_assist();old.pop('ghost_gate_finish');old.pop('gate_auto')
+    assert validate_battle_assist(old)['gate_auto'] is False
     assert validate_battle_assist(old)['ghost_gate_finish'] is False
     for bad in (1,'yes',None):
         data=default_battle_assist();data['ghost_gate_finish']=bad
         with pytest.raises(ValueError):validate_battle_assist(data)
     app=QApplication.instance() or QApplication([])
-    monkeypatch.setattr(build_info,'_CACHED',build_info.BuildInfo('debug','0.0.0-dev',''))
+    monkeypatch.setattr(build_info,'_CACHED',build_info.BuildInfo('debug', '0.0.0-dev'))
     store=PluginConfigStore(tmp_path/'debug.json')
     root=create_battle_assist_panel(store,root=True)
     chain=create_battle_assist_panel(store)
     assert chain.findChild(QCheckBox,'battle_assist.ghost_gate_finish') is None
+    gate=root.findChild(QCheckBox,'battle_assist.gate_auto')
+    assert gate and not gate.isChecked()
+    gate.click()
+    assert store.snapshot()['battle_assist']['gate_auto'] is True
     box=root.findChild(QCheckBox,'battle_assist.ghost_gate_finish')
     box.setChecked(True)
     assert store.snapshot()['battle_assist']['ghost_gate_finish'] is True
     chain.findChild(QCheckBox,'battle_assist.enabled').setChecked(True)
     assert store.snapshot()['battle_assist']['ghost_gate_finish'] is True,'控制链页保存不能清掉开发版开关'
-    monkeypatch.setattr(build_info,'_CACHED',build_info.BuildInfo('release','1.0',''))
+    monkeypatch.setattr(build_info,'_CACHED',build_info.BuildInfo('release', '1.0'))
     release=create_battle_assist_panel(store,root=True)
     assert release.findChild(QCheckBox,'battle_assist.ghost_gate_finish') is None
     for panel in (root,chain,release):panel.deleteLater()

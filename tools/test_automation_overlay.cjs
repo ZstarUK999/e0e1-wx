@@ -58,6 +58,8 @@ function find(name,node=host){if(node.name===name)return node;for(const child of
  assert.match(find('当前操作').getComponent(Label).string,/1分5秒后检查/);
  now+=1000;for(const fn of timers.values())fn();
  assert.match(find('当前操作').getComponent(Label).string,/1分4秒后检查/);
+ await overlay.update({run_id:'three',active:true,phase:'waiting',home_warning:'物品详情未关闭'});
+ assert.equal(find('托管状态（拖动）').getComponent(Label).string,'返回大厅未确认');
  await overlay.update({run_id:'three',active:true,phase:'waiting',next_task:'',next_check_at:null,status:'当前没有启用的定时任务'});
  assert.match(find('当前操作').getComponent(Label).string,/没有启用/);
  g.__e0e1GameOverlaysEnabled=false;

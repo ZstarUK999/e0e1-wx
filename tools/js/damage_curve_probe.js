@@ -955,6 +955,7 @@ function e0e1NewState(world, side, fromUi) {
     battleType: (world && world.options && world.options.battleData && world.options.battleData.type),
     seed: (world && world.options && world.options.battleData && world.options.battleData.randomSeed),
     replay: world && world.__e0e1DamageReplay || null,
+    simulationId: world && world.__e0e1Duel && world.__e0e1Duel.id,
     bucket: 1,
     initialAttributes: null,
     diagnostics: {version:E0E1_PROBE_VERSION,counts:{},samples:[]},
@@ -1477,6 +1478,7 @@ function e0e1RecordFactors(state,source,skillId,damage,target,info,t) {
 // 好友切磋跳过时第一件事就是 detachBattleWorlds 把 World 移出 getBattles()，
 // 只靠 500ms 轮询的话，用户一进战斗就点跳过我们就一次都轮不到。
 function e0e1ReportableWorld(world) {
+  if (world && world.__e0e1Duel && world.__e0e1Duel.skip) return false;
   var type=world && world.options && world.options.battleData && world.options.battleData.type;
   return !!E0E1_PVP_TYPE[type] || type===18 || type===24 || type===25;
 }
@@ -1606,6 +1608,7 @@ function e0e1PatchBattleManager() {
     ins.createBattle = function (type, options) {
       var world = createOriginal.call(ins, type, options);
       try {
+        if (ins.__e0e1Duel) world.__e0e1Duel = ins.__e0e1Duel;
         for(var rc=E0E1_REPLAY_CONTEXTS.length-1;rc>=0;rc--){
           var context=E0E1_REPLAY_CONTEXTS[rc], c=context.controller;
           if(options && options.mineInfo && (options.mineInfo===c.selfScoreInfo || options.mineInfo===c.otherScoreInfo)) {
@@ -2156,6 +2159,7 @@ function damageCurveStatus() {
     var st = E0E1_SIDES[key];
     sides[key] = st ? {
       instanceId: st.instanceId,
+      simulationId: st.simulationId,
       battleType: st.battleType,
       eventCount: st.eventCount,
       duration: st.lastTime,
@@ -2404,7 +2408,9 @@ function e0e1RecordingPacket(cursor){
     var eventStart=Math.min(Math.max(0,Number(previous.events)||0),state.events.length);
     var hitStart=Math.min(Math.max(0,Number(previous.hits)||0),state.factorRows.length);
     out[key]={side:key,replay:state.replay,instanceId:state.instanceId,battleType:state.battleType,
-      battleTypeName:E0E1_BATTLE_TYPE_NAMES[state.battleType] || null,seed:state.seed,duration:state.lastTime,
+      simulationId:state.simulationId,
+      battleTypeName:state.simulationId ? '模拟 · '+(E0E1_BATTLE_TYPE_NAMES[state.battleType] || 'PVP') :
+        E0E1_BATTLE_TYPE_NAMES[state.battleType] || null,seed:state.seed,duration:state.lastTime,
       bucketSeconds:state.bucket,eventCount:state.eventCount,truncated:state.truncated,factorsTruncated:state.factorsTruncated,
       initialAttributes:state.initialAttributes,players:state.players,activeBranches:state.activeBranches,
       diagnostics:{version:E0E1_PROBE_VERSION,counts:state.diagnostics.counts,samples:state.diagnostics.samples,modules:e0e1ProbeModules()},

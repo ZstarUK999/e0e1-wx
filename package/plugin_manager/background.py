@@ -10,8 +10,10 @@ import queue
 import threading
 
 class BackgroundExecutor(Executor):
-    def __init__(self, max_workers=4):
-        self._queue=queue.Queue()
+    def __init__(self, max_workers=4, max_pending=256):
+        if max_workers < 1 or max_pending < 1:
+            raise ValueError('Worker and queue sizes must be positive')
+        self._queue=queue.Queue(maxsize=max_pending)
         self._closed=False
         self._lock=threading.Lock()
         self._workers=[]
@@ -23,13 +25,19 @@ class BackgroundExecutor(Executor):
         with self._lock:
             if self._closed:raise RuntimeError('后台执行器已关闭')
             future=Future()
-            self._queue.put((future,function,args,kwargs))
+            try:
+                self._queue.put_nowait((future,function,args,kwargs))
+            except queue.Full:
+                future.set_exception(RuntimeError('后台任务队列已满，请稍后重试'))
             return future
 
     def _work(self):
         while True:
             item=self._queue.get()
-            if item is None:return
+            if item is None:
+                # One sentinel suffices even with fewer queue slots than threads.
+                self._queue.put_nowait(None)
+                return
             future,function,args,kwargs=item
             if future.set_running_or_notify_cancel():
                 try:result=function(*args,**kwargs)
@@ -47,5 +55,5 @@ class BackgroundExecutor(Executor):
                 try:item=self._queue.get_nowait()
                 except queue.Empty:break
                 if item is not None:item[0].cancel()
-            for _ in self._workers:self._queue.put(None)
+            self._queue.put_nowait(None)
         # Deliberately do not join blocking local I/O during Qt loop teardown.

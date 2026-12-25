@@ -66,19 +66,30 @@ document.querySelectorAll('nav a').forEach((link) => {
 // ── 玩家白名单 ──
 
 const selectedPlayers = new Set();
+const pageSize = 100;
+let playerPage = 0, playerRequest = 0;
+function changePlayerPage(page) {
+  refreshPlayers(page).catch(error => toast(error.message, true));
+}
+document.getElementById('players-prev').onclick = () => changePlayerPage(playerPage - 1);
+document.getElementById('players-next').onclick = () => changePlayerPage(playerPage + 1);
+document.getElementById('clear-players').onclick = () => {
+  selectedPlayers.clear();
+  document.querySelectorAll('#players-body input[type="checkbox"]').forEach(box => {box.checked = false;});
+  updatePlayerSelection();
+};
 let availablePlayers = [];
 let packageBusy = false;
 function updatePlayerSelection() {
   const button = document.getElementById('download-selected');
-  button.disabled = packageBusy || !selectedPlayers.size;
+  button.disabled = packageBusy || !selectedPlayers.size || selectedPlayers.size > 500;
   button.textContent = packageBusy ? '打包中…' : `下载分包（已选${selectedPlayers.size}人）`;
   const all = document.getElementById('select-all-players');
-  all.checked = availablePlayers.length > 0 && selectedPlayers.size === availablePlayers.length;
-  all.indeterminate = selectedPlayers.size > 0 && !all.checked;
+  all.checked = availablePlayers.length > 0 && availablePlayers.every(id => selectedPlayers.has(id));
+  all.indeterminate = !all.checked && availablePlayers.some(id => selectedPlayers.has(id));
 }
 document.getElementById('select-all-players').addEventListener('change', (event) => {
-  selectedPlayers.clear();
-  if (event.target.checked) availablePlayers.forEach(id => selectedPlayers.add(id));
+  availablePlayers.forEach(id => event.target.checked ? selectedPlayers.add(id) : selectedPlayers.delete(id));
   document.querySelectorAll('#players-body input[type="checkbox"]').forEach(box => {box.checked = selectedPlayers.has(box.value);});
   updatePlayerSelection();
 });
@@ -90,10 +101,18 @@ document.getElementById('download-selected').addEventListener('click', async () 
   finally {packageBusy = false;updatePlayerSelection();}
 });
 
-async function refreshPlayers() {
-  const rows = await api.players.list();
+async function refreshPlayers(page = playerPage) {
+  const request = ++playerRequest;
+  const batch = await api.players.list(page * pageSize, pageSize + 1);
+  if (request !== playerRequest) return;
+  if (!batch.length && page > 0) return refreshPlayers(page - 1);
+  playerPage = page;
+  document.getElementById('players-prev').disabled = page === 0;
+  document.getElementById('players-next').disabled = batch.length <= pageSize;
+  document.getElementById('players-page').textContent = `第 ${page + 1} 页`;
+  const rows = batch.slice(0, pageSize);
   availablePlayers = rows.filter(player => player.enabled).map(player => player.player_id);
-  [...selectedPlayers].forEach(id => {if (!availablePlayers.includes(id)) selectedPlayers.delete(id);});
+  rows.forEach(player => {if (!player.enabled) selectedPlayers.delete(player.player_id);});
   const body = document.getElementById('players-body');
   body.replaceChildren();
   rows.forEach((player) => {
@@ -158,6 +177,7 @@ async function refreshPlayers() {
     drop.addEventListener('click', async () => {
       if (!confirm(`确认删除 ${player.player_id}？`)) return;
       await api.players.remove(player.player_id);
+      selectedPlayers.delete(player.player_id);
       await refreshPlayers();
     });
 
@@ -180,7 +200,7 @@ document.getElementById('player-form').addEventListener('submit', async (event) 
     });
     event.target.reset();
     selectedPlayers.add(playerId);
-    await refreshPlayers();
+    await refreshPlayers(0);
     toast('玩家已添加并勾选，可继续添加，或点击下载分包');
   } catch (error) {
     toast(error.message, true);

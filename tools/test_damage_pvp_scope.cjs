@@ -6,6 +6,10 @@ const fs=require('node:fs'),vm=require('node:vm'),path=require('node:path'),asse
   const w={options:{battleData:{type}},battleSignal:{$skillDamageCollect:{add(){throw Error('PvE must not subscribe');}}}};
   assert.equal(api.eligible(w),false);api.watch(w);
  }
+ const duel={options:{battleData:{type:19}},__e0e1Duel:{id:'local',skip:true}};
+ assert.equal(api.eligible(duel),false);
+ duel.__e0e1Duel.skip=false;
+ assert.equal(api.eligible(duel),true);
  assert.deepEqual(Array.from(api.counts()),[0,0]);
  for(const type of [8,16,18,19,20,24,25,26]) assert.equal(api.eligible({options:{battleData:{type}}}),true);
  console.log('PASS: PvE never watched/subscribed; official PvP types retained');

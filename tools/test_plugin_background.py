@@ -6,6 +6,21 @@ from pathlib import Path
 import pytest
 from package.plugin_manager.background import BackgroundExecutor
 
+def test_executor_rejects_overflow_without_blocking_ui():
+    gate, started = threading.Event(), threading.Event()
+    executor = BackgroundExecutor(1, max_pending=1)
+    try:
+        executor.submit(lambda: (started.set(), gate.wait(2)))
+        assert started.wait(1)
+        queued = executor.submit(lambda: 42)
+        with pytest.raises(RuntimeError, match='队列已满'):
+            executor.submit(lambda: 0).result(timeout=.2)
+        gate.set()
+        assert queued.result(1) == 42
+    finally:
+        gate.set()
+        executor.shutdown()
+
 def test_executor_cancels_queued_work_and_rejects_new_jobs():
     gate=threading.Event();started=threading.Event();executor=BackgroundExecutor(1)
     first=executor.submit(lambda:(started.set(),gate.wait(2)))

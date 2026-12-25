@@ -2,6 +2,7 @@
 function createDailyRuntime(g,h) {
   const fail=(message,status)=>Object.assign(new Error(message),{status:status||'unavailable'});
   const config=()=>h.configuration();
+  const LIMITED_EGGS=0; // pet_hatch.PET_EGG_LIMITED
   // Retry only local UI transitions, never the enclosing claim/purchase/battle.
   async function retryUI(action,ready,message) {
     for(let attempt=1;attempt<=3;attempt++) {
@@ -129,21 +130,12 @@ function createDailyRuntime(g,h) {
     await closeScreen(cfg.ChatUI);
     return {confirmed:true};
   }
-  const REFRESH_MIN=5, REFRESH_MAX=10;
+
   function rowsOf(list,mode) {
     return list.map(t=>({id:t.id,site_num:Number(t.siteNum)||0,can_fill:mode==='fill',
       name:t.name||'',server:t.sName||'',legion:t.legionName||'',fight_power:t.fightPower||0}));
   }
-  function bestOf(list) {
-    return list.reduce((best,item)=>!best||item.site_num>best.site_num?item:best,null);
-  }
-  function report(kind,mode,count,discovered,best,fresh,total) {
-    if (!h.log) return;
-    h.log(`${kind==='sanshi'?'三尸':'法器'}墓${mode==='fill'?'填土':'盗掠'}刷新第${count}次：`+
-      `本次${total}名，新增${fresh}名，累计新增${discovered.size}名，见过的最好目标 `+
-      (best?`${best.server}·${best.name}(${best.id}) ${best.site_num}棺`:'无'));
-  }
-  // 刷新结果要等列表渲染稳定再点下一次，否则会连着发刷新、漏掉中间出现的好目标。
+  // 等游戏完成列表渲染再读取。
   async function settleList(screen) {
     let previous=null;
     const end=Date.now()+3000;
@@ -190,41 +182,12 @@ function createDailyRuntime(g,h) {
         ()=>screen._curSelect===tab && screen._dataList!==before);
       await settleList(screen);
     }
-    // 刷新会整批换掉列表：只有当前列表里的目标才点得进去，所以刷到达标目标就立刻停。
-    const discovered=new Set(), everSeen=new Set();
-    let count=0, list=screen._dataList||[];
-    const current=()=>rowsOf(list,mode);
+    // 仅使用进入列表或切换页签时由游戏加载的候选，不循环点击刷新。
+    const list=screen._dataList||[], targets=rowsOf(list,mode);
     const excluded=new Set(excludeIds||[]);
-    const reached=()=>current().some(item=>!excluded.has(item.id) && (!preferredId || item.id===preferredId) && minimum>0 && item.site_num>=minimum);
-    const note=(label)=>{ if (h.log) h.log(label); };
-    if (reached()) note(`${kind==='sanshi'?'三尸':'法器'}墓当前列表已有≥${minimum}棺的目标，无需刷新`);
-    // 多轮刷新只用于盗掠扫描；填土仍只取一次列表，避免超出任务超时。
-    if (refresh && mode==='raid') {
-      while (count<REFRESH_MAX && !reached()) {
-        const before=screen._dataList;
-        await h.observe([mineService(kind).getNeighbors],()=>h.click(screen.view.btn_refresh),
-          ()=>screen._dataList!==before,20000);
-        count++;
-        await settleList(screen);
-        list=screen._dataList||[];
-        const fresh=list.filter(item=>!everSeen.has(item.id));
-        list.forEach(item=>everSeen.add(item.id));
-        fresh.forEach(item=>discovered.add(item.id));
-        report(kind,mode,count,discovered,bestOf(current()),fresh.length,list.length);
-        if (reached()) note(`第${count}次刷新后出现≥${minimum}棺的目标，停止刷新`);
-        // 至少刷新五次；之后只要还能刷出新玩家就继续，刷不出新人即结束本轮。
-        else if (count>=REFRESH_MIN && fresh.length===0) break;
-      }
-    } else if (refresh) {
-      const before=screen._dataList;
-      await h.observe([mineService(kind).getNeighbors],()=>h.click(screen.view.btn_refresh),
-        ()=>screen._dataList!==before,20000);
-      count=1;
-      await settleList(screen);
-      list=screen._dataList||[];
-      report(kind,mode,count,new Set(list.map(item=>item.id)),bestOf(current()),list.length,list.length);
-    }
-    return {targets:current(),refresh_count:count,new_players:discovered.size,reached_minimum:reached()};
+    const reached=targets.some(item=>!excluded.has(item.id) && (!preferredId || item.id===preferredId) &&
+      minimum>0 && item.site_num>=minimum);
+    return {targets,refresh_count:0,new_players:new Set(list.map(item=>item.id)).size,reached_minimum:reached};
   }
   function otherPage(root,kind) {
     return root && root.view && (kind==='sanshi'?root.view.mine_other_sanshi:root.view.mine_other_magic_artifact);
@@ -469,8 +432,14 @@ function createDailyRuntime(g,h) {
   async function petState(ids) {
     const {data}=config(),{petHelper}=await g.System.import('chunks:///_virtual/pet-helper.ts');
     const {roleHelper}=await g.System.import('chunks:///_virtual/role-helper.ts');
-    if(!Array.isArray(ids) || ids.some(id=>!Number.isInteger(id) || data.ItemCfg.getById(id)?.type!==data.ItemType.PET_ITEM))throw fail('阴契种类无效','rejected');
-    const eggs=ids.map(id=>data.ItemCfg.getById(id)).filter(x=>roleHelper.getItemCount(x.id)>0 && data.PetIncubateCfg.getById(x.param?.[0]));
+    const isEgg=x=>x?.type===data.ItemType.PET_ITEM;
+    if(!Array.isArray(ids) || ids.some(id=>!Number.isInteger(id) || id!==LIMITED_EGGS && !isEgg(data.ItemCfg.getById(id))))throw fail('阴契种类无效','rejected');
+    // LIMITED_EGGS stands for every limited egg in the live config, so eggs
+    // added by later game updates are covered without a plugin change.
+    if(ids.includes(LIMITED_EGGS) && !Array.isArray(data.ItemCfg.list))throw fail('道具配置列表未解析，无法匹配限定阴契');
+    const limited=ids.includes(LIMITED_EGGS)?data.ItemCfg.list.filter(x=>isEgg(x) && String(x.name || '').startsWith('限定')):[];
+    const configured=[...ids.filter(id=>id!==LIMITED_EGGS).map(id=>data.ItemCfg.getById(id)),...limited];
+    const eggs=[...new Map(configured.map(x=>[x.id,x])).values()].filter(x=>roleHelper.getItemCount(x.id)>0 && data.PetIncubateCfg.getById(x.param?.[0]));
     eggs.sort((a,b)=>b.quality-a.quality || b.sort-a.sort || b.id-a.id);
     let claim=0;
     for(let slot=1;slot<=4;slot++)if(petHelper.checkPetHatchCompleteListSlotExist(slot)[0]>0){claim=slot;break;}
@@ -549,15 +518,16 @@ function createDailyRuntime(g,h) {
     return {confirmed:true};
   }
   async function fodderPets() {
-    const {petHelper}=await g.System.import('chunks:///_virtual/pet-helper.ts');
+    const {petHelper}=await g.System.import('chunks:///_virtual/pet-helper.ts'),{data}=config();
     const own=g.ROLE.pet,protectedIds=new Set([String(own.fightId)]);
     const plans=own.formation && own.formation.plan;
     if(plans && typeof plans.forEach==='function')plans.forEach(slots=>{
       if(slots && typeof slots.forEach==='function')slots.forEach(id=>protectedIds.add(String(id)));
     });
     return Array.from(own.bag.values()).map(p=>{
-      const quality=Number(p.quality),progress=Number(p.mergerCount);
-      return {id:p.id,quality,progress,eligible:Number.isInteger(quality) && quality>=2 && quality<=4 &&
+      const quality=Number(p.quality),progress=Number(p.mergerCount),cap=Number(data?.PetQualityCfg?.getById(quality)?.minNum);
+      // cap is the lamp size: once progress reaches it the next sacrifice always breaks through.
+      return {id:p.id,quality,progress,cap:Number.isInteger(cap) && cap>0 ? cap : null,eligible:Number.isInteger(quality) && quality>=2 && quality<=4 &&
         Number.isInteger(progress) && progress>=0 && p.lock===0 && !protectedIds.has(String(p.id)) && petHelper.checkPetInFormation(p.id)===-1};
     });
   }
@@ -576,8 +546,11 @@ function createDailyRuntime(g,h) {
       if(!target?.eligible || !material?.eligible || target.id===material.id || target.quality!==material.quality ||
          target.quality!==pair.quality || target.progress!==pair.target_progress || material.progress!==pair.material_progress)
         throw fail('献祭目标、材料或进度已变化，未执行合成','rejected');
-      const legal=target.progress===0 && material.progress===0 || target.progress===1 && material.progress===1 ||
-        target.progress>=3 && (target.progress===3 || target.progress>=7) && material.progress===3;
+      // Never overflow a partial lamp: the result must stay within cap, and the sacrifice that
+      // reaches cap is the guaranteed breakthrough. A legacy over-full lamp takes only a cheap pet.
+      const cap=target.cap,filled=target.progress+material.progress+1;
+      const legal=Number.isInteger(cap) && material.progress<cap &&
+        (target.progress>=cap ? material.progress<7 : filled<=cap);
       if(!legal)throw fail('不符合狗粮合成进度策略','rejected');
       const {petHelper}=await g.System.import('chunks:///_virtual/pet-helper.ts');
       if(!petHelper.getQualityUpCanUsePets(target.id).includes(material.id))throw fail('材料不符合游戏献祭规则','rejected');

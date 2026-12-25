@@ -36,8 +36,9 @@ class ResidentGame:
         LOG.error('UI操作连续%d次未执行，返回主界面后结束本轮：%s', attempts, op)
         try:
             await self.transport.call('home')
-        except Exception as exc:
+        except RetryableTaskError as exc:
             LOG.warning('失败后返回主界面未成功：%s', exc)
+            raise RetryableTaskError(f'{op} 连续{attempts}次未获准，返回主界面未确认：{exc}') from exc
         raise RetryableTaskError(f'{op} 连续{attempts}次未获准，已返回主界面')
 
     async def inspect(self): return await self.transport.call('inspect')
@@ -66,8 +67,7 @@ class ResidentGame:
     # 日常扩展节点：只读检查与执行分开；执行类操作的结果未知绝不重试。
     async def routine_clock(self): return await self.transport.call('routine_clock')
     async def routine_call(self, op, payload=None):
-        if op in ('routine_clock','market_state','market_pool','privilege_state','legion_bargain_state',
-                  'cross_arena_members','arena_rank_list','black_fog_state'):
+        if op in ('routine_clock','market_state','market_pool','privilege_state','black_fog_state'):
             return await self.transport.call(op, payload or {})
         return await self._call(op, payload or {})
     async def tomb_state(self, kind): return await self._call('tomb_state', {'kind': kind})

@@ -47,6 +47,20 @@ function fixture(){
     call:(op,args)=>context.seasonInsight(g,op,args)};
 }
 (async()=>{
+  {
+    const t=fixture(),opened=[];
+    const original=t.g.System.import;
+    t.g.System.import=async n=>n.endsWith('ui-common-cfg.ts')?{CommonUICfgId:{SeasonWarRankUI:'rank'}}:original(n);
+    t.g.UIManager={ins:{findOpen:()=>opened.length,openAwaitLoad:async(...args)=>{
+      opened.push(args);t.g.__e0e1Passive.kinds.ranks=1;
+    }}};
+    await t.call('passive');assert.equal(opened.length,0);
+    await t.call('open_view',{view:'ranks',bTimeId:101});
+    await t.call('open_view',{view:'ranks',bTimeId:101});
+    assert.deepEqual(opened,[['rank',101,0]]);
+    assert.equal(t.sent.length,0);
+    await assert.rejects(t.call('open_view',{view:'invalid'}));
+  }
   const f=fixture();
   // 第一次调用只挂钩子；此前游戏发出的请求不会被记下。
   const status=await f.call('passive');
@@ -77,8 +91,13 @@ function fixture(){
   assert.deepEqual(f.decoded.filter(c=>c==='legion_getseasonbfrolerank').length,1,'回包只按游戏自己的调用解码一次');
   const after=await f.call('passive');
   assert.equal(after.count,7);
+  assert.ok(after.bytes>0 && after.evicted===0);
+  const cachedEntry=[...f.g.__e0e1Passive.replies.values()][0];
+  assert.equal(typeof Object.getOwnPropertyDescriptor(cachedEntry,'data').get,'function');
+  assert.equal(cachedEntry.data,cachedEntry.data,'parse cached reply once');
   assert.ok(after.kinds.ranks>0 && after.kinds.activity>0 && after.kinds.reports>0 && after.kinds.legion>0);
-  history=await f.call('history');
+  history=await f.call('history',{includeReportKeys:true});
+  assert.deepEqual(Array.from(history.reportKeys).sort(),['war-a:100001:guards','war-a:100001:players']);
   assert.equal(history.account,'100001:42');
   // 本阴司名单：游戏内存里的阴司信息。
   f.legionModule.legionInfo=f.ownLegion;
@@ -121,5 +140,20 @@ function fixture(){
   // 换阴司后旧账号的截获数据不再使用。
   f.role.legion.legionId=43;
   await assert.rejects(f.call('reports',{warId:'war-a',roleId:100001,reportFilter:'players'}),/刷新本阴司战场列表|战报/);
+  const payload={name:'old',items:new Map([[1,2n]])};
+  f.game.server=()=>payload;
+  await f.ui('game_getrolepreviewinfo',{targetId:10});
+  payload.name='new';
+  const saved=[...f.g.__e0e1Passive.replies.values()].at(-1);
+  assert.equal(saved.data.name,'old');
+  assert.equal(saved.data.items[1],'2');
+  const beforeReplace=await f.call('passive');
+  await f.ui('game_getrolepreviewinfo',{targetId:10});
+  assert.equal((await f.call('passive')).bytes,beforeReplace.bytes);
+  for(let i=11;i<620;i++)await f.ui('game_getrolepreviewinfo',{targetId:i});
+  const full=await f.call('passive');
+  assert.equal(full.count,600);
+  assert.ok(full.evicted>0);
+  assert.equal(full.bytes,[...f.g.__e0e1Passive.replies.values()].reduce((sum,e)=>sum+e.bytes,0));
   console.log('PASS passive hook, no plugin requests, captured history/ranks/statistics/rosters, paged reports and account switch');
 })().catch(e=>{console.error(e);process.exitCode=1;});

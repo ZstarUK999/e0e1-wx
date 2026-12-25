@@ -218,8 +218,8 @@ def test_search_displays_imported_members_without_per_member_requests(app,tmp_pa
         async def lookup(op,ids):
             calls.append((op,ids));return []
         async def read(lid):
-            assert lid=='42'
-            return dict(id=lid,name='最新阴司',members=[dict(id='12000100',name='预览成员')],memberNum=2)
+            assert lid=='own'
+            return dict(id='42',own=True,name='最新阴司',members=[dict(id='12000100',name='预览成员')],memberNum=2)
         state=SimpleNamespace(installed=None,closing=False)
         feature=LegionFeature(SimpleNamespace(legion_scan_call=lookup,legion_read=read),state,panel)
         scanner=feature.scanner
@@ -231,10 +231,9 @@ def test_search_displays_imported_members_without_per_member_requests(app,tmp_pa
         feature.request('血月阴司')
         await feature.job
         assert calls==[]
-        assert panel.table.rowCount()==2
+        assert panel.table.rowCount()==1
         source=next(i for i,(key,_) in enumerate(COLUMNS) if key=='membershipSource')
-        assert {panel.table.item(row,source).text() for row in range(2)}=={'阴司预览','血月探测'}
-        assert '在游戏里查看' in panel.message.text()
+        assert panel.table.item(0,source).text()=='本阴司界面'
         assert panel.tabs.indexOf(panel.scan)==-1,'区段扫描页不再显示'
         panel.close()
     asyncio.run(run())
@@ -247,7 +246,7 @@ def test_passive_capture_triggers_reads_only_when_new_data_arrives():
         async def read(op,args):
             assert op=='passive';return statuses.pop(0)
         boss=[];insight_ops=[];refreshed=[]
-        legion=SimpleNamespace(job=None,request_boss=lambda:boss.append(1))
+        legion=SimpleNamespace(job=None,request_boss=lambda *, passive:boss.append(int(passive)))
         insight=SimpleNamespace(job=None,request=lambda op,args:insight_ops.append(op),
             panel=SimpleNamespace(refresh_history=lambda:refreshed.append(1)))
         runtime=SimpleNamespace(_passive_seen=None,state=SimpleNamespace(closing=False,installed='s'),

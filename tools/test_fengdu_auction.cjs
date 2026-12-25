@@ -24,9 +24,9 @@ async function setup(){
 (async()=>{
  let s=await setup();let status=s.api.status();
  assert.equal(status.rows.length,1);assert.equal(status.rows[0].id,501);assert.equal(status.rows[0].preview,false,'war preview flag does not apply to theater');
- s.api.arm(['7:0']);await s.at(10999);assert.equal(s.buys.length,0,'do not buy before activeTime');
- await s.at(11000);await s.at(11049);assert.equal(s.buys.length,1);await s.at(11050);await s.at(11100);await s.at(11200);
- assert.equal(s.buys.length,3);assert.ok(s.buys.every(x=>x.id===501 && x.cfgId===7));assert.equal(s.api.status().running,false);
+ s.api.arm(['7:0']);await s.at(10899);assert.equal(s.buys.length,0,'do not buy earlier than 100ms before activation');
+ await s.at(10900);await s.at(10999);assert.equal(s.buys.length,1);await s.at(11000);await s.at(11100);await s.at(11200);
+ assert.equal(s.buys.length,2);assert.ok(s.buys.every(x=>x.id===501 && x.cfgId===7));assert.equal(s.api.status().running,false);
  s=await setup();await s.at(12000);s.api.arm(['7:0']);await s.at(12001);assert.equal(s.buys.length,1,'support auctions already open');
  s=await setup();s.api.arm(['7:0']);s.setTab(0);await s.at(11000);assert.equal(s.buys.length,0);assert.equal(s.api.status().running,false);
  s=await setup();s.setLimited(true);assert.throws(()=>s.api.arm(['7:0']),/不可购买/);
@@ -48,5 +48,5 @@ async function setup(){
  assert.equal((await s.ctx.auctionCommand(s.g,'prepare',[],'war')).visible,true);
  assert.equal(s.opens,1,'reuse the open auction UI when switching tabs');
  assert.deepEqual(s.buys,[],'preparation never requests a purchase');
- console.log('PASS theater real IDs, server activation, 50ms x3, open auctions, tab switching, limits, expiry, heartbeat, stop and separate residents');
+ console.log('PASS theater real IDs, server activation, 100ms x2, open auctions, tab switching, limits, expiry, heartbeat, stop and separate residents');
 })().catch(e=>{console.error(e);process.exitCode=1;});

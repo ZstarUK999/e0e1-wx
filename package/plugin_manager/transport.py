@@ -45,6 +45,10 @@ class ContextDestroyed(RuntimeError):
     """CDP明确确认指定执行上下文不存在，而不是普通通信错误。"""
 
 
+class CommandPending(RuntimeError):
+    """上一条命令仍未收到回执，本次命令没有发出。可以稍后重试。"""
+
+
 class _CdpBridge:
     """把 LocalCdpClient 适配成 runtime_toggle 需要的 bridge 接口。"""
 
@@ -121,7 +125,10 @@ class PluginTransport:
             text=' '.join(str(value) for value in values[1:])
             if values[0]=='[plugin.exception]': self._script_error(text[:16000])
             elif values[0]=='[plugin.error]': LOG.error('%s',text)
-            elif values[0]=='[plugin.diagnostic]': LOG.info('战斗诊断：%s', text[:8000])
+            elif values[0]=='[plugin.diagnostic]':
+                LOG.info('战斗诊断：%s', text[:8000])
+                from .gate_log import record
+                record(text)
             else: LOG.info('%s',text)
         elif params.get('type') in ('error', 'assert'):
             self._script_error(' '.join(self._remote_text(arg) for arg in args) +
@@ -178,6 +185,7 @@ class PluginTransport:
             self.invalidate()
 
     def invalidate(self):
+        self._insight_context=None
         self._lazy_registered.clear()
         self._error_capture_context=None
         self._heap_api_unavailable_context=None
@@ -372,16 +380,17 @@ return {{resident_id:id,capabilities:['lazy-v1']}};
                           + json.dumps(op) + ', ' + json.dumps(payload or {}, ensure_ascii=False, allow_nan=False)
                           + ') : {status:"uncertain", message:"会话身份已改变"})')
             # 开始只在排查卡死时有用，放到 debug；完成那行带上结果，一次操作一行日志。
-            LOG.debug('UI操作开始：%s %s',op,payload or {})
+            LOG.debug('UI操作开始：%s %s',op,{k:v for k,v in (payload or {}).items() if k not in ('snapshot','fallback')} if op in ('routine_boss_train','routine_gate_train') else payload or {})
             self._inflight = {'id': self.session_id, 'context': self.context_id}
             # 盗掠扫描包含多轮列表刷新，与战斗同属长操作。
             # 三尸合成要等 spine 动画 + 确认框 + 奖励弹窗，30 秒会被误判成超时。
             if op in ('tomb_raid','tomb_targets','arena_challenge','free_summon'):
                 timeout=150000
             # 日常扩展节点的单次操作可能连着扫荡/挑战很多轮，按长操作处理。
-            elif op in ('five_prison_run','black_fog_run','tomb_quick_run','cross_arena_run','ghost_gate_run',
-                        'legion_bargain_act','market_buy','privilege_claim','market_refresh','market_lucky',
-                        'legion_sign','legion_free_shop','cross_arena_members','cross_arena_sign_up'):
+            elif op in ('routine_boss_prepare','routine_boss_wear','routine_boss_train','routine_boss_poll','routine_gate_train','routine_gate_poll',
+                        'routine_pve_start','routine_pve_poll','routine_pve_reward','five_prison_run','black_fog_run','tomb_quick_run','cross_arena_run','ghost_gate_run',
+                        'legion_bargain_act','market_buy','privilege_claim','market_refresh','market_lucky','market_week_free',
+                        'legion_sign','legion_salary','legion_shipping','legion_free_shop','cross_arena_members','cross_arena_sign_up'):
                 timeout=150000
             elif op in ('desire_compose_once','desire_compose_open','desire_compose_close','pet_fodder_merge','pet_hatch_claim'):
                 timeout=60000
@@ -532,12 +541,12 @@ return {{resident_id:id,capabilities:['lazy-v1']}};
 
     async def auction_call(self, op, payload=None, *, kind='war'):
         from .build_info import current as current_build
-        if current_build().is_release:
-            raise RuntimeError("发行版不开放拍卖助手")
         if op not in ('status', 'prepare', 'arm', 'stop'):
             raise ValueError('未知拍卖助手操作')
         if kind not in ('war','theater'):
             raise ValueError('未知拍卖类型')
+        if current_build().is_release and kind != 'theater':
+            raise RuntimeError("发行版不开放拍卖助手")
         if not self.connected or self.context_id is None:
             return None
         source=Path(__file__).with_name('auction_runtime.js').read_text(encoding='utf-8')
@@ -554,6 +563,39 @@ return {{resident_id:id,capabilities:['lazy-v1']}};
         if isinstance(result,dict) and result.get('error'):raise RuntimeError(result['error'])
         return result
 
+    async def friend_simulation(self, op, **args):
+        session = self.session_id
+        context = self.context_id
+        if not self.connected or not session or context is None:
+            raise ContextDestroyed('微信游戏会话未就绪')
+        await self._prepare_features(['friend_simulation'])
+        payload = json.dumps(dict(op=op, **args), ensure_ascii=True, allow_nan=False)
+        expression = """(async (session, args) => {
+          const resident = globalThis.__e0e1PluginRuntime;
+          if (!resident || resident.stopped || resident.id !== session)
+            return {error:'游戏会话已变化，请重新打开好友列表'};
+          try {
+            const simulate = await resident.ensure('friend_simulation');
+            return {value:await simulate(args)};
+          } catch (error) { return {error:String(error.message || error)}; }
+        })(""" + json.dumps(session) + ',' + payload + ')'
+        result = await self._evaluate(expression, context, timeout_ms=10000)
+        if session != self.session_id or context != self.context_id:
+            raise ContextDestroyed('游戏会话已变化，请重新打开好友列表')
+        if not isinstance(result, dict) or 'value' not in result:
+            raise RuntimeError((result or {}).get('error') or '微信模拟操作未返回结果')
+        return result['value']
+
+    async def legion_bargain_read(self):
+        """砍一刀盘点：只读游戏内已有的砍价记录和本阴司名单，不发请求。"""
+        if not self.connected or self.context_id is None:
+            raise RuntimeError('游戏未连接')
+        source=Path(__file__).with_name('legion_runtime.js').read_text(encoding='utf-8-sig')
+        expression='(async()=>{'+source+'\ntry{return await readLegionBargain(globalThis);}catch(e){return {error:String(e.message||e)};}})()'
+        result=await self._evaluate(expression,self.context_id,timeout_ms=3000)
+        if isinstance(result,dict) and result.get('error'):raise RuntimeError(result['error'])
+        return result
+
     async def legion_boss_read(self):
         if not self.connected or self.context_id is None:
             raise RuntimeError('游戏未连接')
@@ -564,17 +606,7 @@ return {{resident_id:id,capabilities:['lazy-v1']}};
         return result
 
     async def legion_scan_call(self, op, value=None):
-        if op not in ('player', 'players', 'search', 'player_details'):
-            raise ValueError('未知阴司扫描操作')
-        if not self.connected or self.context_id is None:
-            raise RuntimeError('游戏未连接')
-        source=Path(__file__).with_name('legion_runtime.js').read_text(encoding='utf-8-sig')
-        name={'player':'scanLegionPlayer','players':'scanLegionPlayers','search':'searchScanLegion',
-              'player_details':'readLegionPlayerDetailsBatch'}[op]
-        expression='(async()=>{'+source+'\ntry{return await '+name+'(globalThis,'+json.dumps(value)+');}catch(e){return {error:String(e.message||e)};}})()'
-        result=await self._evaluate(expression,self.context_id,timeout_ms=8000)
-        if isinstance(result,dict) and result.get('error'):raise RuntimeError(result['error'])
-        return result
+        raise RuntimeError('已停用阴司扫描和批量资料查询')
 
     async def memory_snapshot(self):
         from .runtime_memory import HEALTH_EXPRESSION
@@ -696,12 +728,39 @@ return {{resident_id:id,capabilities:['lazy-v1']}};
         await self._prepare_features(['startup'])
         return await self._evaluate("(async()=>{const r=globalThis.__e0e1PluginRuntime;return (await r.ensure('startup'))();})()",self.context_id,timeout_ms=2000)
 
+    async def season_capture(self):
+        return await self.season_insight('capture_status')
+
     async def season_insight(self, op, args=None):
-        if op not in ('history','ranks','reports','replay','replay_status','statistics','legion_roster','guard_count','live_roster','passive'):
+        if op not in ('open_view','history','ranks','reports','replay','replay_status','statistics','legion_roster','guard_count','live_roster','passive','capture_status'):
             raise ValueError('未知血月数据操作')
-        source=Path(__file__).with_name('season_insight_runtime.js').read_text(encoding='utf-8')
-        expression='(async()=>{'+source+'\nreturn await seasonInsight(globalThis,'+json.dumps(op)+','+json.dumps(args or {},ensure_ascii=False,allow_nan=False)+');})()'
-        return await self._evaluate(expression,self.context_id,timeout_ms=3000 if op in ('live_roster','passive') else 15000)
+        cid = self.context_id
+        timeout = 3000 if op in ('live_roster','passive','capture_status') else 15000
+        if not hasattr(self, '_insight_source'):
+            source = Path(__file__).with_name('season_insight_runtime.js').read_text(encoding='utf-8')
+            self._insight_source = source
+            self._insight_version = hashlib.sha256(source.encode()).hexdigest()
+        version = json.dumps(self._insight_version)
+        call = 'reader(globalThis,'+json.dumps(op)+','+json.dumps(args or {},ensure_ascii=False,allow_nan=False)+')'
+        if op == 'capture_status':
+            call = """(async()=>{
+              const status=await reader(globalThis,'passive',{});
+              try{return {status,roster:await reader(globalThis,'live_roster',{})};}
+              catch(e){return {status,error:String(e)};}
+            })()"""
+        if getattr(self, '_insight_context', None) == cid:
+            probe = ('(()=>{const reader=globalThis.__e0e1InsightReader;return typeof reader==="function"'
+                     '&&reader.version==='+version+'?'+call+':{__readerMissing:true};})()')
+            result = await self._evaluate(probe,cid,timeout_ms=timeout)
+            if result != {'__readerMissing': True}:
+                return result
+            if cid != self.context_id:
+                raise RuntimeError('游戏上下文已变化')
+        expression = ('(()=>{'+self._insight_source+'\nconst reader=seasonInsight;reader.version='+version+
+                      ';globalThis.__e0e1InsightReader=reader;return '+call+';})()')
+        result = await self._evaluate(expression,cid,timeout_ms=timeout)
+        self._insight_context = cid
+        return result
 
     async def flag_upgrade_read(self):
         if not self.connected or self.context_id is None:

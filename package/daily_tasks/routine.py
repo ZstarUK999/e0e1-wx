@@ -17,6 +17,8 @@ from .scheduler import BEIJING, ExecutionUncertain, RetryableTaskError, TaskCont
 LOG = logging.getLogger("plugin_manager.routine")
 
 NODE_NAMES = {"market": "黄泉集市", "fixed": "固定玩法", "legion": "阴司日常"}
+# v3 补查三尸免费之礼，保留俸禄和鬼门关已有的完成记录。
+ITEM_CACHE_SUFFIX = {"market_week_free": "_v3", "salary": "_v2", "ghost_gate": "_v2"}
 # 本软件所有用户都不挑战的玩家，界面上不显示、也不允许被勾掉。
 HIDDEN_PLAYER_IDS = frozenset({12402987})
 # 没到时间点/没有可做事项时的复查间隔；时间点由各小项自己给出更精确的等待。
@@ -79,13 +81,20 @@ class RoutineTask:
         progress = DailyProgress(self.progress_path, clock["role_id"], day)
         name = NODE_NAMES[self.node]
         remaining = []
-        next_delay = IDLE_SECONDS
+        next_delay = float("inf")
         done_count = skipped_count = 0
         for item_id, runner in self._items(progress, ctx):
-            cached = progress.get(self.node, item_id)
+            cache_key = item_id + ITEM_CACHE_SUFFIX.get(item_id, "")
+            cached = progress.get(self.node, cache_key)
             # 手动测试不看缓存：小项自己会按游戏实时数据判断，已做完的不会重复花费。
             if cached in (DONE, SKIP) and not force_trigger:
                 continue
+            if item_id == "salary" and not force_trigger:
+                wait = progress.salary_check_at - float(clock.get("server_now") or 0)
+                if 0 < wait <= 3600:
+                    remaining.append(item_id)
+                    next_delay = min(next_delay, wait)
+                    continue
             if ctx.stop_requested():
                 return TaskResult("waiting", f"{name}：已请求停止，剩余小项留到下次")
             try:
@@ -97,7 +106,7 @@ class RoutineTask:
                 next_delay = min(next_delay, ITEM_RETRY_SECONDS)
                 continue
             if result.state in (DONE, SKIP):
-                progress.mark(self.node, item_id, result.state)
+                progress.mark(self.node, cache_key, result.state)
                 if result.state == DONE:
                     done_count += 1
                     LOG.info("%s：小项完成 %s%s", name, item_id, f"（{result.message}）" if result.message else "")
@@ -106,8 +115,12 @@ class RoutineTask:
                     LOG.info("%s：小项跳过 %s，%s", name, item_id, result.message or "当天条件不满足")
                 continue
             remaining.append(item_id)
-            if result.delay is not None:
-                next_delay = min(next_delay, max(1.0, result.delay))
+            delay = IDLE_SECONDS if result.delay is None else max(1.0, result.delay)
+            if item_id == "salary":
+                progress.defer_salary(float(clock["server_now"]) + delay)
+            else:
+                delay = min(delay, IDLE_SECONDS)
+            next_delay = min(next_delay, delay)
             if result.message:
                 LOG.info("%s：小项待做 %s，%s", name, item_id, result.message)
             # 时间点小项不阻断同节点里其他小项：比如砍一刀要等到 20:00，

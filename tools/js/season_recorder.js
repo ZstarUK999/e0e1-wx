@@ -16,7 +16,7 @@
 //       pull({ack}) 取走 seq>ack 的事件并丢弃 seq<=ack 的已确认事件。
 
 await (async function () {
-  var g = globalThis, VERSION = '2026-12-12-season-recorder-v2';
+  var g = globalThis, VERSION = '2026-12-16-season-recorder-v3';
   var carried = null;
   if (g.e0e1SeasonRecorder) {
     if (g.e0e1SeasonRecorder.version === VERSION) return;
@@ -34,6 +34,10 @@ await (async function () {
   var lib = { clock: null, cfg: null, base: null };
   var hooks = { map: null, mapOriginals: null, proto: null, protoOriginal: null };
   var timer = null;
+  var head = 0, geometryJob = null;
+  function compact() {
+    if (head) { state.events = state.events.slice(head); head = 0; }
+  }
 
   function num(v, d) { var n = Number(v); return isFinite(n) ? n : (d || 0); }
   function wallNow() { return Date.now(); }
@@ -69,7 +73,7 @@ await (async function () {
   function push(kind, fields) {
     var s = state.session;
     if (!s) return;
-    if (state.events.length >= MAX_EVENTS || state.bytes >= MAX_BYTES) {
+    if (state.events.length-head >= MAX_EVENTS || state.bytes >= MAX_BYTES) {
       state.dropped++; state.needKeyframe = true; return;
     }
     var ev = { seq: ++state.seq, sid: s.id, kind: kind, wall: wallNow(), st: serverNow() };
@@ -77,6 +81,7 @@ await (async function () {
     var size = 64 + (ev.data ? ev.data.length : 0) + (ev.raw ? ev.raw.length : 0);
     ev.size = size; state.bytes += size;
     state.events.push(ev);
+    return true;
   }
 
   // ── 钩子 ──
@@ -169,7 +174,7 @@ await (async function () {
       self: me ? { roleId: num(me.id), legionId: num(me.lId), name: String(me.name || '') } : null
     };
   }
-  function captureGeometry() {
+  function* captureGeometry() {
     var m = module_(), scene = null;
     try { scene = m && typeof m.getSeasonMap === 'function' ? m.getSeasonMap() : null; } catch (e) { return null; }
     var src = scene && scene.sourceMap;
@@ -186,6 +191,7 @@ await (async function () {
         if (type) tiles.push([x, y, type]);
       }
       walk.push(a); nav.push(b);
+      if ((x+1)%8===0) yield;
     }
     var tileW = 0, tileH = 0;
     var links = [];
@@ -202,13 +208,29 @@ await (async function () {
              tileW: tileW, tileH: tileH, links: links };
   }
 
+  function stepGeometry(job) {
+    if (geometryJob!==job || state.session!==job.session) return;
+    try {
+      var start=wallNow(), part;
+      do {
+        part=job.iterator.next();
+        if (part.done) {
+          geometryJob=null;
+          if (part.value && push('geometry',{data:JSON.stringify(part.value)})) job.session.geometry=true;
+          return;
+        }
+      } while (wallNow()-start<2 || typeof setTimeout!=='function');
+      setTimeout(function(){stepGeometry(job);},0);
+    } catch(e) { geometryJob=null; noteError('geometry',e); }
+  }
   function keyframe(reason) {
     var map = g.SEASON_MAP;
     if (!map || !state.session) return;
     try {
       var body = typeof map.toJSON === 'function' ? map.toJSON() : map;
-      push('keyframe', { reason: reason, data: freeze(body) });
-      state.session.lastKeyframe = wallNow(); state.needKeyframe = false;
+      if(push('keyframe', { reason: reason, data: freeze(body) })){
+        state.session.lastKeyframe = wallNow(); state.needKeyframe = false;
+      }
     } catch (e) { noteError('keyframe', e); }
   }
 
@@ -224,7 +246,7 @@ await (async function () {
     if (!s) return;
     if (reason !== 'disabled' || g.SEASON_MAP) keyframe('end');
     push('end', { reason: reason, settled: s.settled || 0 });
-    s.endReason = reason; state.session = null;
+    geometryJob=null;s.endReason = reason; state.session = null;
   }
 
   function tick() {
@@ -242,7 +264,9 @@ await (async function () {
           ((map.roles && map.roles.size) || (map.buildings && map.buildings.size))) begin(map);
       s = state.session;
       if (!s) return;
-      if (!s.geometry) { var geo = captureGeometry(); if (geo) { push('geometry', { data: freeze(geo) }); s.geometry = true; } }
+      if (!s.geometry && !geometryJob && state.bytes<MAX_BYTES) {
+        geometryJob={session:s,iterator:captureGeometry()};stepGeometry(geometryJob);
+      }
       if (state.needKeyframe || wallNow() - s.lastKeyframe >= KEYFRAME_MS) keyframe(state.needKeyframe ? 'gap' : 'interval');
     } catch (e) { noteError('tick', e); }
   }
@@ -251,7 +275,7 @@ await (async function () {
     var s = state.session;
     return { ok: true, version: VERSION, instance: state.instance, enabled: state.enabled, recording: !!s,
       session: s ? { id: s.id, warId: s.warId, startedAt: s.startedAt, geometry: s.geometry, settled: s.settled } : null,
-      buffered: state.events.length, bufferedBytes: state.bytes, seq: state.seq, dropped: state.dropped,
+      buffered: state.events.length-head, bufferedBytes: state.bytes, seq: state.seq, dropped: state.dropped,
       hooks: { map: !!hooks.map, msg: !!hooks.proto }, lastError: state.lastError };
   }
 
@@ -268,24 +292,24 @@ await (async function () {
       // 游标只对同一个录制实例有效：脚本重建后旧游标不能误删新事件。
       var ack = args && args.instance === state.instance ? num(args.ack, 0) : 0;
       if (ack > 0) {
-        var keep = [], bytes = 0;
-        for (var i = 0; i < state.events.length; i++) {
-          var ev = state.events[i];
-          if (ev.seq > ack) { keep.push(ev); bytes += ev.size; }
+        while(head<state.events.length && state.events[head].seq<=ack){
+          state.bytes-=state.events[head].size;
+          state.events[head++]=null;
         }
-        state.events = keep; state.bytes = bytes;
+        if(head>=1024 || head===state.events.length)compact();
       }
       var out = [], size = 0;
-      for (var j = 0; j < state.events.length; j++) {
+      for (var j = head; j < state.events.length; j++) {
         if (out.length && size + state.events[j].size > PULL_BYTES) break;
         out.push(state.events[j]); size += state.events[j].size;
       }
       var result = summary();
-      result.events = out; result.more = out.length < state.events.length;
+      result.events = out; result.more = out.length < state.events.length-head;
       return result;
     },
     stop: function () { finish('stopped'); return summary(); },
     detach: function () {
+      geometryJob=null;compact();
       if (timer) { clearInterval(timer); timer = null; }
       unhookMap(); unhookProto();
       return state;

@@ -5,6 +5,8 @@ function createBattleAssistRuntime(g, allowLanternAssist=false) {
   // 鬼门关 = EBattleType.legionWar；最后一波Boss（饕餮）血量归零后进入 WAIT_DIE，出现原生斩杀线。
   const GHOST_GATE_TYPE=6;
   const SHIJUE=111100;
+  // 万尸水卡秒：十绝比万尸瀑每轮出手晚 0.1 战斗秒；到点后 0.5 秒内仍可补放，容忍帧取整和冷却尾差。
+  const WANSHI=111500, SYNC_LAG=.1, SYNC_WINDOW=.5;
   const LANTERN_SHOT=10006, LANTERN_PET_LEAD=.5, GENGGUI=407, WANXIANG=341500;
   const noPosition=new Set([110400,110800,110900,111000,111200]);
   const supported=new Set([110100,110200,110300,110400,110500,110600,110800,110900,111000,111200,111300,111400,111500,111600,111700]);
@@ -57,23 +59,43 @@ function createBattleAssistRuntime(g, allowLanternAssist=false) {
     for(const key of ['setSpeed','refreshSpeedNode'])if(view[key]===saved[key].wrapper){
       if(saved[key].own)view[key]=saved[key].original;else delete view[key];
     }
-    const node=view.view && view.view.node_gameScale;
-    if(node && valid(node))node.active=saved.visible;
-    if(valid(view.node))view.refreshSpeedNode();
+    if(valid(saved.node))saved.node.active=saved.visible;
+    if(valid(view.node) && valid(view.view?.node_gameScale))view.refreshSpeedNode();
   }
+  const nextSpeedScan=new WeakMap();
   function syncSpeed(worlds) {
-    for(const view of speedViews.keys())if(!valid(view.node) || !worlds.includes(view.battleWorld) || !speedUnlocked(view))restoreSpeed(view);
-    if(!config.enabled || !config.auto_speed)return;
+    const views=new Set(speedViews.keys());
+    for(const [view,saved] of speedViews){
+      if(!valid(view.node) || !valid(saved.node) || saved.node!==view.view?.node_gameScale ||
+         !worlds.includes(view.battleWorld) || !speedUnlocked(view))restoreSpeed(view);
+    }
+    if(!config.enabled || !config.auto_speed || !worlds.some(speedEligible))return;
     const ui=g.UIManager && g.UIManager.ins;
     if(!ui)return;
     const root=ui.root,type=modules.speedUi && modules.speedUi.UIBattleBase;
-    const views=new Set(Object.values(ui.viewParams || {}).map(p=>p.ui).filter(Boolean));
-    if(root && root.getComponentsInChildren && type)for(const view of root.getComponentsInChildren(type))views.add(view);
+    const usable=v=>valid(v?.node) && valid(v.view?.node_gameScale) &&
+      typeof v.setSpeed==='function' && typeof v.refreshSpeedNode==='function';
+    for(const v of views)if(!usable(v))views.delete(v);
+    for(const p of Object.values(ui.viewParams || {}))if(usable(p?.ui))views.add(p.ui);
+    // Let the battle UI register during loading. Only search the tree for missing worlds.
+    if(root && root.getComponentsInChildren && type){
+      const covered=new Set([...views].map(v=>v.battleWorld));
+      const wall=Date.now();
+      let scan=false;
+      for(const world of worlds){
+        if(!speedEligible(world))continue;
+        if(covered.has(world)){nextSpeedScan.delete(world);continue;}
+        const due=nextSpeedScan.get(world);
+        if(due===undefined)nextSpeedScan.set(world,wall+500);
+        else if(wall>=due){scan=true;nextSpeedScan.set(world,wall+2000);}
+      }
+      if(scan)for(const v of root.getComponentsInChildren(type))if(usable(v))views.add(v);
+    }
     for(const view of views){
       const node=view.view && view.view.node_gameScale;
       if(!node || typeof view.setSpeed!=='function' || typeof view.refreshSpeedNode!=='function' || !worlds.includes(view.battleWorld) || !speedUnlocked(view))continue;
       if(!speedViews.has(view)){
-        const saved={visible:node.active,buttons:[],labels:[]};
+        const saved={node,visible:node.active,buttons:[],labels:[]};
         for(const [index,value] of [[0,1],[1,1.3],[2,1.6]]){
           const child=node.children[index];
           const button=child && child.getComponents(cc.Component).find(c=>typeof c.addClick==='function' && 'clickCallback' in c);
@@ -121,8 +143,8 @@ function createBattleAssistRuntime(g, allowLanternAssist=false) {
         };
         speedViews.set(view,saved);
         view.setSpeed=saved.setSpeed.wrapper;view.refreshSpeedNode=saved.refreshSpeedNode.wrapper;
+        view.refreshSpeedNode();
       }
-      view.refreshSpeedNode();
     }
   }
 
@@ -246,7 +268,32 @@ function createBattleAssistRuntime(g, allowLanternAssist=false) {
     if(number(card.cd)>0)return '卡牌冷却中';
     return '';
   }
-  function success(b,skillId,start,end,manual,bookId) {
+  const autoGate=b=>config.gate_auto===true && [6,27,10].includes(b.world.options.battleData.type);
+  // 潭放下后一直在场，按攻击冷却循环出手；锚点固定为本场第一个潭，后续再放不改相位。
+  function recordWanshi(b,skillId) {
+    if(b.wanshi)return;
+    const period=number(summonedSkill(row(modules.cfg.SkillCfg,skillId))?.cd);
+    b.wanshi={time:now(b.world),period:period>0?period:0};
+  }
+  // null=按原有间隔/冷却释放；waiting=等第一个万尸瀑；due=下一次卡秒时刻。
+  function shijueSync(b,time) {
+    if(config.shijue_wanshi_sync!==true)return null;
+    const cards=b.logic.specialCardList;
+    if(!b.wanshi)return cards.some(c=>c.cardId===WANSHI)?{waiting:true}:null;
+    if(!b.wanshi.period)return null;
+    const interval=Number((config.shijue_settings || {}).interval)||0;
+    const cd=number(cards.find(c=>c.cardId===SHIJUE)?.cd)||0;
+    let from=time+Math.max(0,cd)-SYNC_WINDOW;
+    // 补放窗口只给打开开关后才到的卡秒点；刚错过时点开，等下一轮，不立即放。
+    if(Number.isFinite(b.shijueOnAt))from=Math.max(from,b.shijueOnAt);
+    // 每轮只放一次；设置了释放间隔时，它是两次十绝的最短间隔。
+    if(b.shijueLast!==null)from=Math.max(from,b.shijueLast+.001,b.shijueLast+interval-SYNC_WINDOW);
+    return {due:phaseAtOrAfter(b.wanshi.time+SYNC_LAG,b.wanshi.period,from)};
+  }
+  function success(b,skillId,start,end,manual,bookId,uid) {
+    if(Number(bookId)===WANSHI)recordWanshi(b,skillId);
+    if(autoGate(b)){modules.gate?.confirm(b,bookId,uid);return;}
+    if(g.__e0e1BossDaily?.owns(b.world))return;
     bookId=Number(bookId);
     // All successful casts establish the interval baseline, including the
     // player's first cast before enabling the helper and other native inputs.
@@ -287,6 +334,7 @@ function createBattleAssistRuntime(g, allowLanternAssist=false) {
     // separately creates the top countdown and refreshes energy on this signal.
     // Do not send playerManualUseCard: it would cast a second time and toggle us off.
     if(accepted) {
+      if(state.bookId===WANSHI)recordWanshi(b,state.skillId); // Fallback for clients without the success signal.
       if(hero===undefined)signal.playerAutoUseCard.dispatch(state.bookId,undefined,end);
       else signal.playerAutoUseCard.dispatch(hero,state.bookId,0,end);
     }
@@ -294,7 +342,7 @@ function createBattleAssistRuntime(g, allowLanternAssist=false) {
   }
   function toggleShijue(b,value) {
     b.shijue=value;
-    if(value)b.shijueCount=0;
+    if(value){b.shijueCount=0;b.shijueOnAt=now(b.world);}
   }
   function recordShijue(b,time) {
     b.shijueLast=time;
@@ -334,11 +382,12 @@ function createBattleAssistRuntime(g, allowLanternAssist=false) {
     let wave=Infinity, next=null;
     for(const e of monsters){
       const m=e.compMonster, life=e.compLife;
-      if(!m || !life || e.isValid===false || e.compDead || e.compWaitDead || e.compDestroy || !(number(life.current)>0) || controlled(e))continue;
+      if(!m || !life || e.isValid===false || e.compDead || e.compWaitDead || e.compDestroy)continue;
       const w=b.lanternWaves.get(Number(m.phase));
       if(!w || w>wave)continue;
       const recipe=e.compSkillAssistant?.allSkills?.get(LANTERN_SHOT);
       if(!recipe && !String(m.config?.name || e.name || '').includes('提灯人') && !m.config?.skill?.includes?.(LANTERN_SHOT))continue;
+      if(!(number(life.current)>0) || controlled(e))continue;
       if(w<wave){wave=w;next=null;}
       if(!recipe?.executing)continue;
       for(const context of recipe.skillContexts?.values?.() || []){
@@ -383,7 +432,7 @@ function createBattleAssistRuntime(g, allowLanternAssist=false) {
     if(!cooldown || !Number.isFinite(recipe.cdTimer) || !Number.isFinite(recipe.cd) || cooldown.holdTime>0)return false;
     const period=cooldown.getCooldown();
     if(!Number.isFinite(period) || recipe.cd>0 && recipe.cdTimer<period)return false;
-    const shot=nextLanternShot(b,dt);
+    const shot=g.e0e1Perf?.measure?g.e0e1Perf.measure('battle.lantern.sync',nextLanternShot,null,[b,dt]):nextLanternShot(b,dt);
     if(!shot)return false;
     const usable=button=>button?.battleWorld===b.world && valid(button.node) && button.node.activeInHierarchy!==false &&
       button.enabledInHierarchy!==false && button.btn_skill?.interactable!==false && button.btn_skill?.node?.activeInHierarchy!==false &&
@@ -440,7 +489,18 @@ function createBattleAssistRuntime(g, allowLanternAssist=false) {
     return true;
   }
   function tick(b,dt) {
-    if(destroyed || !config.enabled || !running(b))return;
+    if(destroyed || !config.enabled || !running(b) || g.__e0e1BossDaily?.owns(b.world))return;
+    // 堵门接管时同场只有这一条决策路径：控制链、十绝循环、提灯和开发版提前退出都不跑。
+    if(autoGate(b)){
+      if(b.gateFailed)return;
+      try{modules.gate?.tick(b);}
+      catch(e){
+        b.gateFailed=true;
+        try{modules.gate?.close(b,'异常：'+e.message);}catch(_){}
+        console.error('[自动堵门] 本场已停止，请手动接管',e);
+      }
+      return;
+    }
     if(ghostGateTick(b))return;
     const time=now(b.world);
     if(tryLanternPet(b,dt,time))return;
@@ -471,7 +531,11 @@ function createBattleAssistRuntime(g, allowLanternAssist=false) {
     if(b.shijue && config.shijue) {
       const setting=config.shijue_settings || {},limit=Number(setting.count)||0,interval=Number(setting.interval)||0;
       if(limit>0 && b.shijueCount>=limit){b.shijue=false;return;}
-      if(interval>0 && b.shijueFirst!==null){
+      const sync=shijueSync(b,time);
+      if(sync){
+        b.shijuePeriod=0;b.shijueDue=sync.waiting?null:sync.due;
+        if(sync.waiting || time+1e-7<sync.due)return;
+      }else if(interval>0 && b.shijueFirst!==null){
         if(b.shijuePeriod!==interval || b.shijueDue===null){
           b.shijuePeriod=interval;
           b.shijueDue=phaseAtOrAfter(b.shijueFirst+interval,interval,time);
@@ -503,13 +567,13 @@ function createBattleAssistRuntime(g, allowLanternAssist=false) {
     if(current && current.system===system && current.logic===logic && current.heroIndex===heroIndex)return;
     if(current)unbind(current);
     if(typeof system?.onTick!=='function' || typeof logic?.canUseSpecialCard!=='function')return;
-    const b={world,system,logic,heroIndex,chains:new Map(),sending:false,shijue:false,shijueCount:0,shijueLast:null,shijueFirst:null,shijueDue:null,shijuePeriod:0,original:system.onTick,wrapper:null,lanternPetAttempts:new WeakSet()};
+    const b={world,system,logic,heroIndex,chains:new Map(),sending:false,shijue:false,shijueCount:0,shijueLast:null,shijueFirst:null,shijueDue:null,shijuePeriod:0,wanshi:null,original:system.onTick,wrapper:null,lanternPetAttempts:new WeakSet()};
     b.onSuccess=perHero?(sourceHero,...args)=>{if(sourceHero===heroIndex)success(b,...args);}
       :(...args)=>success(b,...args);
     b.wrapper=function(dt){b.original.call(this,dt);try{tick(b,dt);}catch(e){b.shijue=false;for(const s of b.chains.values())s.active=false;console.error('[对战辅助]',e);}};
     system.onTick=b.wrapper;
     world.battleSignal.battleUseSkill.on(b.onSuccess,b);
-    if(debugBuild && world.options.battleData.type===GHOST_GATE_TYPE){
+    if((debugBuild || config.gate_auto) && world.options.battleData.type===GHOST_GATE_TYPE){
       b.ghostGate={status:'等待最后一波Boss斩杀线',waitDie:null,cut:false,maxWave:null,name:null};
       b.onWaitDie=entity=>{if(b.ghostGate && !b.ghostGate.cut && entity)b.ghostGate.waitDie=entity;};
       b.onMaxWave=wave=>{if(b.ghostGate)b.ghostGate.maxWave=Number(wave);};
@@ -521,6 +585,7 @@ function createBattleAssistRuntime(g, allowLanternAssist=false) {
   }
   function unbind(b) {
     diagnostic('battle-unbind',b);
+    try{modules.gate?.close(b,'战斗结束或解绑');}catch(e){console.error('[自动堵门]',e);}
     if(b.system.onTick===b.wrapper)b.system.onTick=b.original;
     try{b.world.battleSignal.battleUseSkill.off(b.onSuccess,b);}catch(_){}
     if(b.onWaitDie)try{b.world.battleSignal.showBossWaitDieLine?.off?.(b.onWaitDie,b);}catch(_){}
@@ -532,7 +597,7 @@ function createBattleAssistRuntime(g, allowLanternAssist=false) {
     if(typeof createPveAssistOverlay==='function' && cc && modules) {
       if(!pveOverlay)pveOverlay=createPveAssistOverlay(g,cc,modules);
       const b=[...bindings.values()].find(b=>acceptable(b.world) && b.world.getFightHero && b.world.getFightHero());
-      pveOverlay.update(b,config,{running,now,blockedReason,toggleShijue,allowLanternAssist,lanternPetEnabled,toggleLanternPet,render:renderOverlay});return;
+      pveOverlay.update(b,config,{running,now,blockedReason,toggleShijue,shijueSync,allowLanternAssist,lanternPetEnabled,toggleLanternPet,render:renderOverlay});return;
     }
     const candidates=[...bindings.values()].filter(b=>acceptable(b.world));
     const b=candidates.find(b=>b.world.getFightHero && b.world.getFightHero());
@@ -626,12 +691,17 @@ function createBattleAssistRuntime(g, allowLanternAssist=false) {
   function discover() {
     if(!modules || destroyed)return;
     const worlds=modules.manager.BattleManager.ins.getBattles();
-    syncSpeed(worlds);
+    if(g.e0e1Perf)g.e0e1Perf.measure('battle.speed.sync',syncSpeed,null,[worlds]);
+    else syncSpeed(worlds);
     for(const [w,b] of bindings)if(!worlds.includes(w) || !acceptable(w))unbind(b);
-    if(config.enabled)for(const w of worlds)bind(w);
+    if(config.enabled)for(const w of worlds){
+      if(g.e0e1Perf)g.e0e1Perf.measure('battle.bind.sync',bind,null,[w]);
+      else bind(w);
+    }
     const first=[...bindings.values()].find(b=>!b.diagnosticRendered);
     if(first)diagnostic('overlay-before-first-render',first);
-    renderOverlay();
+    if(g.e0e1Perf)g.e0e1Perf.measure('battle.overlay.sync',renderOverlay,null,[]);
+    else renderOverlay();
     if(first){first.diagnosticRendered=true;diagnostic('overlay-after-first-render',first);}
     const wall=Date.now();
     if(bindings.size && (diagnosticAt===null || wall-diagnosticAt>=5000)){
@@ -646,6 +716,13 @@ function createBattleAssistRuntime(g, allowLanternAssist=false) {
       if(!config.enabled){syncSpeed([]);for(const b of [...bindings.values()])unbind(b);removePanel();if(pveOverlay){pveOverlay.destroy();pveOverlay=null;}if(timer!==null){clearInterval(timer);timer=null;}return;}
       await load();if(destroyed || !config.enabled)return;
       if(!cc)cc=await g.System.import('cc');
+      if(config.gate_auto && !modules.gate){
+        const [line,hero]=await Promise.all(['boos-line-cut.ts','comp-hero.ts'].map(n=>g.System.import('chunks:///_virtual/'+n)));
+        modules.energy=hero?.CompSkillEnergy;
+        modules.gate=createGateRuntime(g,modules,cc,line.BossLineCut);
+      }
+      // 关掉自动堵门时丢弃各场的堵门状态；重新打开从新状态开始，不沿用旧的待确认或斩杀引用。
+      if(!config.gate_auto && modules.gate)for(const b of bindings.values()){modules.gate.close(b,'关闭自动堵门');b.gateFailed=false;}
       if(config.auto_speed && !modules.speedUi)modules.speedUi=await g.System.import('chunks:///_virtual/ui-battle-base.ts');
       if(typeof createPveAssistOverlay==='function' && !modules.context) {
         const [context,subdue]=await Promise.all(['comp-battle-context.ts','ui-subdue-battle.ts'].map(n=>g.System.import('chunks:///_virtual/'+n)));
@@ -666,6 +743,13 @@ function createBattleAssistRuntime(g, allowLanternAssist=false) {
     },
     resourceStatus(){const o=pveOverlay && pveOverlay.snapshot();return {worlds:bindings.size,chains:[...bindings.values()].reduce((n,b)=>n+b.chains.size,0),timer:timer!==null,speedWorlds:speedViews.size,overlayNodes:o?o.nodeCount:0};},
     pveStatus(){return pveOverlay?pveOverlay.readStatus():null;},
+    gateStatus(world){
+      const b=world?bindings.get(world):[...bindings.values()].find(x=>x.gate);
+      return b && modules?.gate?{enabled:config.enabled && config.gate_auto===true,failed:!!b.gateFailed,...(modules.gate.status(b)||{})}:null;
+    },
+    gateConfigured(){return config.enabled===true && config.gate_auto===true;},
+    // 「解锁3倍速按钮」打开且该战斗类型可加速（鬼门关、诡道深渊等）。
+    speedAllowed(world){return !!(modules && config.enabled && config.auto_speed && speedEligible(world));},
     timingPreview(){
       if(!modules || destroyed)return [];
       const result=[];

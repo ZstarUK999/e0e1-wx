@@ -286,6 +286,38 @@ async function setup({cd=0,period=20,positionless=false,overlay=false,awakened=f
     x.tick(70);assert.equal(x.casts.length,5,'zero interval still follows native CD');
     x.api.destroy();console.log('PASS 20s interval with 10s CD, manual baseline, preserved baseline after toggling, count and zero interval');return;
   }
+  if(process.env.BATTLE_ASSIST_CASE==='shijue-wanshi-sync') {
+    const wanshi={book:111500,root:111500,level:1};
+    const start=async(settings,cd=45,fixtureCase=wanshi)=>{
+      const x=await setup({overlay:true,cd,fixtureCase});
+      await x.api.configure({...x.config,books:{},shijue_wanshi_sync:true,shijue_settings:settings});
+      const panel=x.host.children.find(n=>n.name==='e0e1_battle_assist');
+      x.toggle=()=>{panel.handlers.start();panel.handlers.end({});};
+      x.run=(from,to)=>{for(let i=Math.round(from*32);i<=Math.round(to*32);i++)x.tick(i/32);};
+      x.ten=()=>x.casts.filter(c=>c.key===111100).map(c=>c.time);
+      return x;
+    };
+    const near=(actual,expected)=>{assert.equal(actual.length,expected.length,JSON.stringify(actual));
+      expected.forEach((t,i)=>assert(actual[i]>=t-1e-6 && actual[i]<=t+.07,`${actual[i]} vs ${t}`));};
+    // 先等万尸瀑，放出后 0.1 秒跟；45 秒冷却落在两轮之间，等到第 60 秒那轮。
+    let x=await start({count:0,interval:0});x.toggle();x.run(0,3);assert.equal(x.ten().length,0);
+    x.manual();x.run(3,130);near(x.ten(),[3.1,63.1,123.1]);
+    // 冷却刚好等于整轮时，帧取整不能让它漏掉一轮。
+    x.api.destroy();x=await start({count:0,interval:0},20);x.toggle();x.manual();x.run(0,85);
+    assert.equal(x.ten().length,5);x.ten().forEach((t,i)=>assert(t>=20*i+.1-1e-6 && t<=20*i+.6));
+    x.api.destroy();
+    // 无冷却也每轮只放一次；第二个潭不改相位；缺能跳过该轮；中途打开开关也对齐。
+    x=await start({count:0,interval:0},0);x.manual();x.run(0,5);x.toggle();x.run(5,7);x.manual();x.run(7,22);near(x.ten(),[20.1]);
+    x.energy(false);x.run(22,42);x.energy(true);x.run(42,62);near(x.ten(),[20.1,60.1]);x.api.destroy();
+    // 刚过卡秒点才点开（20.3 秒）：不立即放，等 40.1 秒。
+    x=await start({count:0,interval:0},0);x.manual();x.run(0,20.3);x.toggle();x.run(20.3,41);near(x.ten(),[40.1]);x.api.destroy();
+    // 间隔为最短间隔，次数限制照旧。
+    x=await start({count:2,interval:40},0);x.toggle();x.manual();x.run(0,130);near(x.ten(),[.1,40.1]);
+    assert.equal(x.api.snapshot()[0].shijue,false);x.api.destroy();
+    // 没带万尸瀑：按原逻辑立即释放。
+    x=await start({count:0,interval:0},45,null);x.toggle();x.tick(1);assert.deepEqual(x.ten(),[1]);x.api.destroy();
+    console.log('PASS Shijue follows each Wanshi cycle by 0.1s: waiting, cooldown, energy skip, second pool, interval/count, fallback');return;
+  }
   if(process.env.BATTLE_ASSIST_CASE==='shijue-settings') {
     const x=await setup({overlay:true});
     await x.api.configure({...x.config,shijue_settings:{count:2,interval:5}});

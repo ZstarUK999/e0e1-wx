@@ -118,13 +118,13 @@ class EnergyTask:
             if ctx.stop_requested():
                 return TaskResult("waiting", "已请求停止")
             await self.game.set_eye(catalog["eye"])
-            # 方案选择交给驻留脚本：三尸页内逐个实测、法器按词条数据直选，不再逐组合反复开关页面。
+            # 三尸按直接加成描述、法器按贪财词条选套，整轮扫荡共用一次换装。
             optimized = await self.game.optimize()
             if not isinstance(optimized, dict) or not isinstance(optimized.get("choice"), dict):
                 raise ExecutionUncertain("方案选择回执无效，未确认当前配置，禁止继续扫荡")
             best_score = _finite_number(optimized["gold"], "自身贪财")
-            LOG.info("方案已选定：三尸%s（各方案实测贪财 %s）、法器%s、方案%s，贪财%g",
-                     optimized["choice"]["sanshi"], optimized.get("measured") or "未返回",
+            LOG.info("方案已选定：三尸%s（各方案贪财加成%% %s）、法器%s、方案%s，贪财%g",
+                     optimized["choice"]["sanshi"], optimized.get("desire_scores") or "未返回",
                      optimized["choice"]["artifact"], optimized["choice"]["plan"], best_score)
             result = await self.perform(ctx, best_score)
         except ExecutionUncertain:
