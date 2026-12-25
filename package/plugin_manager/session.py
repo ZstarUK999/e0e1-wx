@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import logging
+import sys
 import time
 
 import psutil
@@ -22,7 +23,20 @@ DEBUG_MAX_RETRIES = 10
 PROCESS_CHECK_SECONDS = 5.0
 
 
+def _is_mac_wmpf(name: str, path: str) -> bool:
+    """macOS：微信小程序运行时是 WeChat.app 里内嵌的 WeChatAppEx（进程名不带 .exe）。"""
+    return name.casefold() == 'wechatappex' and 'wechat.app/' in path.casefold()
+
+
 def wechat_ready() -> bool:
+    if sys.platform == 'darwin':
+        for process in psutil.process_iter(['name']):
+            try:
+                if _is_mac_wmpf(str(process.info['name']), process.exe()):
+                    return True
+            except (psutil.NoSuchProcess, psutil.AccessDenied):
+                pass
+        return False
     for process in psutil.process_iter(['name']):
         try:
             if str(process.info['name']).casefold() == 'wechatappex.exe' and 'radiumwmpf' in process.exe().casefold() and 'wxwork' not in process.exe().casefold():

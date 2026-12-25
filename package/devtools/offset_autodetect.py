@@ -1,7 +1,13 @@
 """WMPF 偏移自动检测：本机出现没有现成配置的运行时版本时，用 frida 脚本现算偏移。
 
-检测脚本是 frida/autodetect/win32.js 的裁剪副本（见 tools/wmpf_autodetect/win32.js），
-只支持 Windows x64 的新版 WMPF（老版本都有现成配置，不会走到这里）。
+两条路径并行维护：
+
+- Windows（``platform_dir="win"``）：``tools/wmpf_autodetect/win32.js``，产出新版
+  ``MiniAppConfigStructOffsets`` 形状（flue.dll，x64）。
+- macOS（``platform_dir="mac"``）：``tools/wmpf_autodetect/darwin.js``，产出
+  ``LoadStartHookOffset2 + StructOffset`` 形状（WeChatAppEx Framework，arm64 / x64 均可）。
+
+两边都通过同一套 ``RESULT_MESSAGE`` / ``ERROR_MESSAGE`` 与宿主通信。
 """
 import json
 import os
@@ -9,7 +15,9 @@ import tempfile
 import threading
 from pathlib import Path
 
-AUTODETECT_SCRIPT_PATH = Path(__file__).resolve().parents[2] / "tools" / "wmpf_autodetect" / "win32.js"
+AUTODETECT_DIR = Path(__file__).resolve().parents[2] / "tools" / "wmpf_autodetect"
+AUTODETECT_SCRIPTS = {"win": "win32.js", "mac": "darwin.js"}
+AUTODETECT_SCRIPT_PATH = AUTODETECT_DIR / AUTODETECT_SCRIPTS["win"]
 
 RESULT_MESSAGE = "wmpf-offsets"
 ERROR_MESSAGE = "wmpf-offsets-error"
@@ -27,14 +35,64 @@ REQUIRED_STRUCT_KEYS = (
     "WebSocketURLStringOffset",
     "RemoteDebugModeOffset",
 )
+# macOS 的 hook.js darwin 分支用这几个字段。
+REQUIRED_DARWIN_KEYS = (
+    "LoadStartHookOffset",
+    "LoadStartHookOffset2",
+    "CDPFilterHookOffset",
+    "StructOffset",
+)
+DARWIN_ARCHES = ("arm64", "x64")
 
 _write_lock = threading.Lock()
 
 
-def normalize_detected_config(version: int, config: dict) -> dict:
+def script_path_for(platform_dir: str = "win") -> Path:
+    """返回该平台对应的自动检测脚本路径。
+
+    Windows 仍返回模块级 ``AUTODETECT_SCRIPT_PATH``，方便测试替换该常量。
+    """
+    if platform_dir == "win":
+        return AUTODETECT_SCRIPT_PATH
+    name = AUTODETECT_SCRIPTS.get(platform_dir)
+    if name is None:
+        raise RuntimeError(f"未知平台的偏移自动检测：{platform_dir}")
+    return AUTODETECT_DIR / name
+
+
+def _normalize_darwin_config(version: int, config: dict) -> dict:
+    """校验 macOS 脚本结果：必须是 {Arch: {arm64|x64: {...}}}，且字段齐全。"""
+    table = config.get("Arch") or config.get("arch")
+    if not isinstance(table, dict) or not table:
+        raise RuntimeError("macOS 自动检测结果缺少 Arch 表")
+    normalized = json.loads(json.dumps(config))
+    normalized["Arch"] = {}
+    picked = 0
+    for key, entry in table.items():
+        if key not in DARWIN_ARCHES:
+            continue
+        if not isinstance(entry, dict):
+            raise RuntimeError(f"macOS 自动检测的 Arch.{key} 不是对象")
+        missing = [name for name in REQUIRED_DARWIN_KEYS if name not in entry]
+        if missing:
+            raise RuntimeError(f"macOS 自动检测的 Arch.{key} 缺少字段：{', '.join(missing)}")
+        struct_offset = entry["StructOffset"]
+        if not isinstance(struct_offset, int) or struct_offset <= 0 or struct_offset % 8:
+            raise RuntimeError(f"macOS 自动检测的 Arch.{key}.StructOffset 不合理：{struct_offset!r}")
+        normalized["Arch"][key] = entry
+        picked += 1
+    if picked == 0:
+        raise RuntimeError(f"macOS 自动检测结果里没有可用的架构：{sorted(table)}")
+    normalized["Version"] = int(version)
+    return normalized
+
+
+def normalize_detected_config(version: int, config: dict, platform_dir: str = "win") -> dict:
     """把脚本算出的偏移整理成 hook.js 能直接吃的配置（补 Version + 校验形状）。"""
     if not isinstance(config, dict):
         raise RuntimeError(f"自动检测返回了非对象结果：{type(config).__name__}")
+    if platform_dir == "mac":
+        return _normalize_darwin_config(version, config)
     if "SceneOffsets" in config:
         # 老版链路（三个偏移的数组）不属于本副本支持的形状，避免写坏配置。
         raise RuntimeError("自动检测返回了 legacy 结构（SceneOffsets），本版本不支持")
@@ -83,14 +141,15 @@ def persist_addresses_config(version: int, config: dict, platform_dir: str = "wi
     return path
 
 
-def detect_offsets_sync(pid: int, timeout: float = 180.0, frida=None, session=None) -> dict:
+def detect_offsets_sync(pid: int, timeout: float = 180.0, frida=None, session=None,
+                        platform_dir: str = "win") -> dict:
     """挂到指定 WMPF 进程算出偏移；失败抛 RuntimeError（带脚本里的原始报错）。"""
     if frida is None:
         import frida as frida_module
 
         frida = frida_module
 
-    script_path = AUTODETECT_SCRIPT_PATH
+    script_path = script_path_for(platform_dir)
     if not script_path.exists():
         raise RuntimeError(f"自动检测脚本缺失：{script_path}")
 

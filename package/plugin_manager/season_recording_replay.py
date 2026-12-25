@@ -416,9 +416,9 @@ def attach_art(replay: dict, folder: Path, asset_dirs=None) -> None:
 
 def default_reports_path() -> Path | None:
     """血月透视的战报库（插件数据目录下 season_reports.sqlite3）；找不到返回 None。"""
-    import os
-    root = os.environ.get('LOCALAPPDATA')
-    path = Path(root) / 'e0e1' / 'e0e1-wx-plugins' / 'season_reports.sqlite3' if root else None
+    from .season_recording_insight import default_data_dir
+    root = default_data_dir()
+    path = root / 'season_reports.sqlite3' if root else None
     return path if path and path.exists() else None
 
 

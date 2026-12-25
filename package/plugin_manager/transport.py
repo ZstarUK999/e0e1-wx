@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import sys
 import hashlib
 import json
 import logging
@@ -711,6 +712,9 @@ return {{resident_id:id,capabilities:['lazy-v1']}};
 
     async def wechat_restart_after_kick(self, event):
         if not self.connected or self.context_id is None:
+            return False
+        if sys.platform != 'win32':
+            # 重开游戏要点微信控件（Win32/UIA），Mac 上暂不支持，交给玩家手动重开。
             return False
         from .wechat_launch import prepare_wechat_game, reopen_wechat_game
         prepared=await prepare_wechat_game()

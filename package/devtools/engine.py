@@ -662,34 +662,80 @@ class DebugEngine:
 
         return [main_pid], version
 
+    @staticmethod
+    def _mac_wmpf_version(version_text: str) -> int:
+        """从 WeChatAppEx.app 的 CFBundleVersion 取 WMPF 版本号。
+
+        旧版微信 3.x 形如 "1.11633.x"（取第二段）；4.x 的格式未实测，取第一个 >=10000 的数字段兜底。
+        """
+        parts = [int(part) for part in re.findall(r"\d+", version_text or "")]
+        if len(parts) >= 2 and parts[1] >= 10000:
+            return parts[1]
+        return next((part for part in parts if part >= 10000), 0)
+
+    @staticmethod
+    def _mac_info_plist(process_path: str) -> Path | None:
+        """由进程路径 .../WeChatAppEx.app/Contents/MacOS/WeChatAppEx 找到同一 bundle 的 Info.plist。"""
+        path = Path(process_path)
+        for parent in path.parents:
+            if parent.suffix == ".app" and parent.name.startswith("WeChatAppEx"):
+                plist = parent / "Contents" / "Info.plist"
+                return plist if plist.exists() else None
+        fallback = Path("/Applications/WeChat.app/Contents/MacOS/WeChatAppEx.app/Contents/Info.plist")
+        return fallback if fallback.exists() else None
+
+    @staticmethod
+    def _is_mac_wmpf_main(proc_path: str) -> bool:
+        """WMPF 主进程的可执行文件是 WeChatAppEx.app/Contents/MacOS/WeChatAppEx。
+
+        注意不能按进程名挑：Frida 里 WeChatAppEx 主进程的名字会报成 "WeChat"，
+        和微信主进程重名，Helper 才是 "WeChatAppEx Helper"。只能认路径。
+        """
+        normalized = str(proc_path or "").replace("\\", "/").casefold()
+        if not normalized.endswith("/wechatappex.app/contents/macos/wechatappex"):
+            return False
+        return "/helpers/" not in normalized
+
     def _find_wmpf_pids_darwin(self):
-        """macOS: find WeChatAppEx PIDs and the bundled version number."""
-        try:
-            output = subprocess.check_output(
-                ["pgrep", "-f", "/MacOS/WeChatAppEx.app/Contents/MacOS/WeChatAppEx"],
-                text=True,
-            ).strip()
-            pids = [int(pid) for pid in output.splitlines() if pid.strip()]
-        except (subprocess.CalledProcessError, ValueError):
-            pids = []
-        if not pids:
-            raise RuntimeError("[frida] WeChatAppEx process not found on macOS")
+        """macOS：找 WeChat.app 内嵌的 WeChatAppEx 主进程和 WMPF 版本号。
 
-        try:
-            version_output = subprocess.check_output(
-                [
-                    "defaults",
-                    "read",
-                    "/Applications/WeChat.app/Contents/MacOS/WeChatAppEx.app/Contents/Info.plist",
-                    "CFBundleVersion",
-                ],
-                text=True,
-            ).strip()
-            version = int(version_output.split(".")[1])
-        except Exception:
-            raise RuntimeError("[frida] cannot detect WeChatAppEx version from Info.plist")
+        主进程按可执行路径识别；识别不出来时退回「按父进程出现次数挑」
+        （子进程都是 Helper，父进程是主进程）。
+        """
+        import plistlib
 
-        return pids, version
+        frida = self._load_frida()
+        processes = frida.get_local_device().enumerate_processes(scope="metadata")
+        candidates = [
+            process for process in processes
+            if "wechatappex" in str(process.parameters.get("path", "")).casefold()
+            and "wechat.app/" in str(process.parameters.get("path", "")).casefold()
+        ]
+        if not candidates:
+            raise RuntimeError("[frida] macOS 上没找到 WeChatAppEx 进程，请先在微信里打开一次小程序")
+
+        main = next(
+            (process for process in candidates
+             if self._is_mac_wmpf_main(process.parameters.get("path", ""))),
+            None,
+        )
+        if main is None:
+            names = {process.pid: process for process in candidates}
+            parents = [process.parameters.get("ppid", 0) or 0 for process in candidates]
+            main = next((names[pid] for pid, _ in Counter(parents).most_common() if pid in names),
+                        candidates[0])
+
+        plist = self._mac_info_plist(str(main.parameters.get("path", "")))
+        if plist is None:
+            raise RuntimeError("[frida] 找不到 WeChatAppEx.app 的 Info.plist，无法判断 WMPF 版本")
+        with plist.open("rb") as handle:
+            info = plistlib.load(handle)
+        version_text = str(info.get("CFBundleVersion") or info.get("CFBundleShortVersionString") or "")
+        version = self._mac_wmpf_version(version_text)
+        self.logger.info(f"[frida] macOS WeChatAppEx pid={main.pid} CFBundleVersion={version_text!r} -> {version}")
+        if version == 0:
+            raise RuntimeError(f"[frida] 无法从 CFBundleVersion={version_text!r} 解析 WMPF 版本")
+        return [main.pid], version
 
     async def _start_frida(self):
         """在线程中启动 Frida 链路，避免阻塞 DevTools worker 的事件循环。"""
@@ -727,16 +773,17 @@ class DebugEngine:
         config_path = tools_root() / "config" / platform_dir / f"addresses.{wmpf_version}.json"
         if androws_config is None and not config_path.exists():
             # 兜底：本机出现新版本运行时时，现算偏移并落盘，之后照常从磁盘读。
-            if is_mac:
-                raise RuntimeError(
-                    f"[frida] macOS 不支持自动检测，请手动补充 tools/config/mac/addresses.{wmpf_version}.json"
-                )
+            # Windows 走 win32.js，macOS 走 darwin.js（arm64 / x64 由脚本自己判断）。
             self._notify_status("message", f"正在自动检测 {wmpf_version} 偏移…")
             self._notify_status("offset_detect", True)
             try:
                 prepared_session=frida.get_local_device().attach(pids[0])
-                detected = offset_autodetect.detect_offsets_sync(pids[0], frida=frida,session=prepared_session)
-                normalized = offset_autodetect.normalize_detected_config(wmpf_version, detected)
+                detected = offset_autodetect.detect_offsets_sync(
+                    pids[0], frida=frida, session=prepared_session, platform_dir=platform_dir
+                )
+                normalized = offset_autodetect.normalize_detected_config(
+                    wmpf_version, detected, platform_dir=platform_dir
+                )
                 saved_path = offset_autodetect.persist_addresses_config(
                     wmpf_version, normalized, platform_dir
                 )

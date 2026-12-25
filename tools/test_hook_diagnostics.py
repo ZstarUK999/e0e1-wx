@@ -51,6 +51,8 @@ def test_native_callback_forwards_diagnostics_and_errors_but_keeps_noise_filtere
     session=SimpleNamespace(create_script=lambda source:script,on=lambda *args:None)
     frida=SimpleNamespace(get_local_device=lambda:SimpleNamespace(attach=lambda pid:session))
     monkeypatch.setattr(module,'tools_root',lambda:tools)
+    # 本用例只覆盖 Windows 链路；在 Mac 上跑测试时也要固定到 win。
+    monkeypatch.setattr(module.sys,'platform','win')
     monkeypatch.setattr(module.DebugEngine,'_load_frida',lambda self:frida)
     monkeypatch.setattr(module.DebugEngine,'_find_wmpf_pids_win',lambda self:([1234],25799))
     logger=SimpleNamespace(info=lambda *a:None,error=lambda *a:None,frida_debug=lambda *a:noise.append(a))

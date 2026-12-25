@@ -221,13 +221,16 @@ def test_start_frida_sync_falls_back_to_autodetect(tmp_path, monkeypatch):
             statuses.append((key, value))
 
     monkeypatch.setattr(engine.DebugEngine, "_load_frida", lambda self: fake_frida)
+    # 本用例只覆盖 Windows 链路；在 Mac 上跑测试时也要固定到 win。
+    monkeypatch.setattr(engine.sys, "platform", "win")
     monkeypatch.setattr(
         engine.DebugEngine,
         "_find_wmpf_pids_win",
         lambda self: ([1234], 25799),
     )
     monkeypatch.setattr(
-        offset_autodetect, "detect_offsets_sync", lambda pid, timeout=180.0, frida=None, session=None: detected()
+        offset_autodetect, "detect_offsets_sync",
+        lambda pid, timeout=180.0, frida=None, session=None, platform_dir="win": detected()
     )
 
     instance = StubEngine.__new__(StubEngine)
@@ -264,11 +267,13 @@ def test_start_frida_sync_reports_autodetect_failure(tmp_path, monkeypatch):
     (tmp_path / "tools" / "hook.js").write_text("// @@CONFIG@@", encoding="utf-8")
 
     monkeypatch.setattr(engine.DebugEngine, "_load_frida", lambda self: FakeFrida([]))
+    monkeypatch.setattr(engine.sys, "platform", "win")
     monkeypatch.setattr(engine.DebugEngine, "_find_wmpf_pids_win", lambda self: ([1234], 25799))
     monkeypatch.setattr(
         offset_autodetect,
         "detect_offsets_sync",
-        lambda pid, timeout=180.0, frida=None, session=None: (_ for _ in ()).throw(RuntimeError("flue.dll is not loaded")),
+        lambda pid, timeout=180.0, frida=None, session=None, platform_dir="win":
+        (_ for _ in ()).throw(RuntimeError("flue.dll is not loaded")),
     )
 
     instance = engine.DebugEngine.__new__(engine.DebugEngine)

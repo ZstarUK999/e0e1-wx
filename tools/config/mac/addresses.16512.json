@@ -1,0 +1,11 @@
+{
+  "Version": 16512,
+  "Arch": {
+    "arm64": {
+      "LoadStartHookOffset": "0x4eaf634",
+      "LoadStartHookOffset2": "0x7d822e8",
+      "CDPFilterHookOffset": "0x7d7e7c4",
+      "StructOffset": 1336
+    }
+  }
+}
