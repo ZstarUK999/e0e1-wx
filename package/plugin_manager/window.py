@@ -27,7 +27,7 @@ from .season_insight import SeasonInsightPanel
 from .season_activity import SeasonActivityPanel
 from .flag_upgrade import FlagUpgradePanel
 from .auction import AuctionPanel
-from .battle_assist import create_battle_assist_panel, create_zhongkui_panel
+from .battle_assist import create_battle_assist_panel, create_talisman_panel, create_zhongkui_panel
 from .voice_panel import VoicePanel
 
 PAGE_TASKS = {
@@ -148,6 +148,7 @@ class PluginWindow(QMainWindow):
         self._add_page("battle_assist", create_battle_assist_panel(self.store, root=True))
         self.pages["battle_assist"].gate_drill_button.clicked.connect(lambda: self.request_gate_drill())
         self._add_page("control_chain", create_battle_assist_panel(self.store))
+        self._add_page("talisman", create_talisman_panel(self.store))
         self._add_page("zhongkui", create_zhongkui_panel(self.store))
         self._add_page("bloodmoon", BloodmoonPanel(self.store))
         self._add_page("voice", VoicePanel(self.store))
@@ -173,7 +174,7 @@ class PluginWindow(QMainWindow):
         tree_layout = (
             ("global", "全局设置", ()),
             ("daily", "日常自动化", daily_children),
-            ("battle_assist", "PVE辅助", (("control_chain", "控制链"), ("zhongkui", "钟馗伏魔"))),
+            ("battle_assist", "PVE辅助", (("talisman", "符咒自动管理"), ("control_chain", "控制链"), ("zhongkui", "钟馗伏魔"))),
             ("bloodmoon", "血月战场", (("season_insight", "血月数据透视"), ("season_activity", "血月积极度考核"), ("flag_upgrade", "战旗升级"))),  # 语音配置已永久隐藏
             ("player", "玩家信息透视", (("legion", "阴司透视"),)),
             ("auction", "拍卖助手", (("fengdu_auction", "酆都拍卖"),)),
@@ -513,7 +514,7 @@ class PluginWindow(QMainWindow):
         name = panel.gate_drill_kind.itemText(panel.gate_drill_kind.findData(kind)) or kind
         assist = self.store.snapshot()["battle_assist"]
         if not (assist.get("enabled") and assist.get("gate_auto")):
-            panel.gate_drill_status.setText("请先勾选「启用PVE辅助」和「自动堵门」")
+            panel.gate_drill_status.setText("请先勾选「启用PVE辅助」和「手动进场时自动堵门」")
             return
         if confirmed is None:
             choice = QMessageBox.question(self, "确认本地演练",

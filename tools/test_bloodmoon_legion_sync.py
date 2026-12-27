@@ -111,6 +111,23 @@ def test_live_roster_is_independent_of_flag_snapshots_and_retains_match_name(tmp
         assert not LegionScanStore(db.path,'douyin').bloodmoon_affiliations('first')
     asyncio.run(run())
 
+def test_match_result_reaches_the_relations_panel_outside_the_battlefield():
+    async def run():
+        match=dict(day='2026-12-26',bTimeId=1,warId='w',selfId=1,rows=[dict(id=2,name='甲',members=5)])
+        packets=[dict(status={},match=match,roster=None),dict(status={},match=None,matchError='x',roster=None)]
+        async def capture():return packets.pop(0)
+        async def poll_passive(read,epoch):pass
+        async def insight(op,args):raise AssertionError(op)
+        got,missing=[],[]
+        runtime=SimpleNamespace(_next_bloodmoon_roster=0,transport=SimpleNamespace(season_insight=insight,season_capture=capture),
+            state=SimpleNamespace(closing=False),session=SimpleNamespace(stale=lambda epoch:False),
+            season=SimpleNamespace(set_match=got.append,note_match_missing=lambda reason,level:missing.append(reason['error'])),_poll_passive_capture=poll_passive)
+        await PluginRuntime._capture_bloodmoon_roster(runtime,1,10)
+        await PluginRuntime._capture_bloodmoon_roster(runtime,1,20)
+        assert got==[match] and missing==['x']
+    asyncio.run(run())
+
+
 def test_import_persistent_idempotent_preserves_live_data_and_no_ranges(tmp_path):
     db=LegionScanStore(tmp_path/'scan.db')
     db.record(12000100,dict(id=12000100,name='新名字',fightPower=999,legionId='77',legionName='新阴司',sName='540服'))

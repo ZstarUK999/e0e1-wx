@@ -66,7 +66,7 @@ output/ logs/ build/ dist/ .venv/   产物与本地环境（均不入库）
 |---|---|---|
 | 装配 | `app.py`、`paths.py`、`logging_setup.py`、`native_diagnostics.py` | 单实例锁、日志、崩溃堆栈、待安装更新，再起窗口 |
 | 连接 | `session.py`、`transport.py`（CDP，微信）、`douyin.py` + `douyin_bridge.js`（改抖音缓存 game.js + 本地文件邮箱，不是 CDP）、`androws.py`（应用宝） | 只回答"现在能不能操作游戏"；`gate.py` 是连接就绪前的门禁界面 |
-| 微信进程/界面 | `wechat_launch.py`、`wechat_native_launch.py` + `wechat_native_controls.js`（Frida 读 Qt 控件树点击）、`wechat_reconnect.js`、`reconnect.py`、`blank_recovery.py` | 启动/重开游戏、顶号恢复、白屏黑屏恢复（见 `docs/wechat-image-recovery.md`） |
+| 微信进程/界面 | `wechat_launch.py`、`wechat_native_launch.py` + `wechat_native_controls.js`（Frida 读 Qt 控件树点击）、`wechat_reconnect.js`、`reconnect.py`、`blank_recovery.py`、`graphics_recovery.py`（两平台共用的黑屏检测与游戏内重启） | 启动/重开游戏、顶号恢复、白屏黑屏恢复（见 `docs/wechat-image-recovery.md`） |
 | 编排 | `runtime.py`（PluginRuntime）、`automation.py`（日常调度）、`resident.py`（驻留脚本操作封装）、`lazy_runtime.py`（JS 运行时懒加载工厂） | 把会话、调度、功能接到窗口 |
 | 功能 | `features/`（damage/desire/season/treasure）、`legion*.py`、`auction.py`、`season_*.py`、`flag_upgrade*.py`、`battle_assist.py`、`player_pvp.py`、`voice_*.py` | 业务功能；对应的游戏内逻辑在同名 `*_runtime.js` |
 | 报告 | `damage_report/`、`desire_report/`、`season_*_html.py` | 本地 HTML 报告（内联 SVG，GUI 与 CLI 共用模板） |
@@ -141,7 +141,7 @@ publish.bat [版本号]                      # 构建 + 上传 + 发布（调用
 | `douyin-plugin-guide.md`、`douyin-minigame-re.md` | 平台选择、抖音注入机制 |
 | `wechat-image-recovery.md` | 微信控件定位、游戏重开与白/黑屏恢复 |
 | `background-controls.md` | 后台功能开关语义 |
-| `battle-assist.md` | PVE 辅助 · 控制链 |
+| `battle-assist.md` | PVE 辅助 · 符咒自动管理、控制链 |
 | `damage-source-audit.md` | 伤害报告：记录与分析分离、用词核对 |
 | `bloodmoon-audit-2026-10-17.md`、`bloodmoon-audit/` | 血月功能复核（微信/抖音包比对） |
 | `legion-cross-battle.md`、`legion-scan.md`、`legion-bargain.md` | 阴司透视：跨服战场、区段扫描、砍一刀盘点 |
@@ -542,6 +542,7 @@ World 一创建就同步挂上（`e0e1PatchBattleManager` / `e0e1TryAttachWorld`
 
 ### 赛季战场
 
+- 血月当前血量显示与换鬼仆测试按钮：见 `docs/bloodmoon-next-hp.md`（`hpForecast`／`swapPet`，待实测）
 - 潜行（`ESeasonExtKey.stealth = 4`，`player.ext.get(4) > 0`）：**状态服务端给，隐藏客户端做**（`shouldHideStealthMarch`），潜行单位数据照样下发
 - 战旗：`flagId` 在同步的队伍数据 `{roleId, energy, flagId}` 里，渲染时直接读 → 同战场内可见（设计意图待确认）
 - 可见范围：仅限你所在的那张战场地图

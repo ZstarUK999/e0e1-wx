@@ -21,9 +21,13 @@
 | `season_recording_insight.py`、`season_recording_replay.py`、`wechat_position_cache.py` | 不再直接拼 `LOCALAPPDATA`，统一走 `paths.data_dir()` |
 | `debug_link.py` | Chrome 候选路径加 `/Applications/Google Chrome.app` |
 | `session.py` | `wechat_ready()` 在 Mac 上认 `WeChat.app` 内的 `WeChatAppEx` 进程 |
-| `runtime.py` | 白屏黑屏恢复只在 Windows 启用；退出时只在 Windows 收尾 PowerShell/Win32 控件会话 |
+| `runtime.py` | 截图式白屏黑屏恢复只在 Windows 启用（绘图环境丢失的恢复两个平台共用，见下）；退出时只在 Windows 收尾 PowerShell/Win32 控件会话 |
 | `transport.py` | 顶号后自动重开游戏只在 Windows 做，Mac 交给玩家手动重开 |
 | `devtools/engine.py` | `_find_wmpf_pids_darwin` 改为用 Frida 进程列表按父进程挑主进程、从进程所在 bundle 读 Info.plist；版本号兼容 `1.11633.x`，4.x 格式未知时取第一个 ≥10000 的数字段 |
+| `monitor/paths.py`、`config/defaults.py`、`wechat_debug_export.py` | 微信包目录统一由 `wechat_radium_root()` 给出，Mac 为 `~/Library/Containers/com.tencent.xinWeChat/Data/Documents/app_data/radium`；主程序监控启动时清空 `wx*` 包目录的动作在 Mac 上不执行 |
+| `runtime_memory.py` | 内存诊断在 Mac 上按 WeChatAppEx.app 路径统计主进程与全部子进程 |
+| `plugin_manager/keep_awake.py` | 全局设置「日常托管时防熄屏（仅接电源时）」（`ui.keep_awake_on_ac`，默认关闭，只在 Mac 显示）。微信 4.1.1 收到锁屏或系统睡眠通知会主动关闭小程序窗口（2026-12-25 三次断线的系统日志都对得上），所以托管运行且接电源时用 `caffeinate -di` 阻止自动熄屏；每 5 秒查一次电源，用电池时放开。手动锁屏、合盖拦不住 |
+| `plugin_manager/graphics_recovery.py` | 黑屏恢复，Windows／Mac 共用：每 5 秒读 `gl.isContextLost()`，连续 3 次为真就停下当前任务，调 `wx.restartMiniProgram` 在原窗口重启并接着托管。Mac 上重启失败只提醒手动重开。背景：微信 GPU 进程的 IOSurface 单进程上限 16384，文字画布会占着不放，2026-12-26 挂机约 4.5 小时后耗尽全黑；`wx.triggerGC` 和强制 GC 都不释放，重启小游戏后从 2354 降到约 100 |
 | `tools/mac_wmpf_probe.py` | 新增只读探针：系统/架构/SIP、WeChat.app 内各 bundle 版本、进程树、签名权限；`--attach` 测试 Frida 附加并列出候选主模块 |
 | `tools/mac_hook_smoke_test.py` | 注入冒烟测试：附加 → 挂 `connect`/`mach_msg` → 观察触发（2026-12-14 通过） |
 
@@ -111,4 +115,4 @@ Frida 里 **WeChatAppEx 主进程的名字会报成 `"WeChat"`**，和微信主�
 
 ## 暂不支持（Mac）
 
-微信控件点击/自动重开/白屏恢复（Win32 + PowerShell UIA）、应用宝、PyInstaller .app 打包与自动更新（`updater.py` 仍是 PowerShell）。
+微信控件点击/顶号自动重开/纯白屏与卡死恢复（Win32 + PowerShell UIA）、应用宝、PyInstaller .app 打包与自动更新（`updater.py` 仍是 PowerShell）。

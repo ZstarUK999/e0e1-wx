@@ -1,5 +1,6 @@
 // 日常里的鬼门关开战、诡道深渊、钟馗伏魔普通版（25 关）：只负责进场、结算返回和领奖，
-// 战斗里的出牌、天书、鬼仆全部交给「PVE辅助 → 自动堵门」。没开自动堵门就不进场。
+// 战斗里的出牌、天书、鬼仆由自动堵门接管。只在日常自己进的这一局生效，不需要玩家打开
+// 「PVE辅助 → 自动堵门」（那个开关只管手动进场的对局）。
 // 每次只开一局；进场前按游戏实时数据复核，状态变了就不点。
 function createPveDailyRuntime(g,h,{mod,bound,active,legionHall,legionBuild,closePage,settleRewards}){
   const KINDS={
@@ -24,7 +25,16 @@ function createPveDailyRuntime(g,h,{mod,bound,active,legionHall,legionBuild,clos
     return b[name] || cfg()[name];
   }
   function assist(){return g.__e0e1BattleAssist;}
-  function gateReady(){return !!assist()?.gateConfigured?.();}
+  // 先接管再点挑战：堵门模块加载失败时不进场，不白费次数。
+  async function takeGate(){
+    try{
+      const runtime=await g.__e0e1PluginRuntime.ensure('battle_assist');
+      await runtime.holdGate(true);
+    }catch(e){releaseGate();fail('自动堵门加载失败，未进场：'+(e.message||e),'rejected');}
+  }
+  function releaseGate(){
+    assist()?.holdGate?.(false)?.catch?.(e=>g.console?.error?.('[堵门日常] 归还自动堵门失败',e));
+  }
 
   // ── 鬼门关 ──
   // 阶段时间以开放当天北京时间 0 点为基准加配置分钟数，与鬼门关页面上显示的时间一致。
@@ -73,6 +83,7 @@ function createPveDailyRuntime(g,h,{mod,bound,active,legionHall,legionBuild,clos
     const stage=start.stageList[last]?.stageId;
     if((Number(g.ROLE.legionWar?.battleNumDay)||0)>0 || Number(m.getLegionWarState())!==S.start)fail('开战前状态变化，未点击','rejected');
     await bound(start.view.btn_fight,'挑战按钮');
+    await takeGate();
     begin('legion',{stage,label:'难度'+(last+1)+'（'+stage+'）'});
     await h.click(start.view.btn_fight,{waitCompletion:false});
     return {state:'running',stage};
@@ -153,6 +164,7 @@ function createPveDailyRuntime(g,h,{mod,bound,active,legionHall,legionBuild,clos
     if(preview.selectIdx!==t.index || preview.pendingDifficulty)await preview.selectLevel(t.index);
     await h.wait(()=>preview.selectIdx===t.index && !preview.pendingDifficulty,'难度页签未切换');
     const level=t.stage.seasonStageLevelInfoList[preview.selectIdx];
+    await takeGate();
     if(level!==t.level || !level.unlock || level.pass || !(Number(m.gdSeasonStage.ticket)>=1))fail('挑战前状态变化，未点击','rejected');
     await bound(preview.view.btn_challenge,'挑战按钮');
     begin('abyss',{stage:level.stagePointId,label:t.stage.seasonStageId+' '+(t.index+1)+'星（'+level.tabDesc+'）',ticket:Number(m.gdSeasonStage.ticket)});
@@ -241,6 +253,7 @@ function createPveDailyRuntime(g,h,{mod,bound,active,legionHall,legionBuild,clos
     const score=edit.allSelectedBuffCfgs.reduce((n,b)=>n+b.num,0);
     if(!(score>0))fail('词条难度为 0，未开战','rejected');
     await bound(edit.view.btn_save_and_go,'保存并挑战按钮');
+    await takeGate();
     begin('zhongkui',{stage:m.hyakkiCfg.stageId[0],label:'难度 '+score,score,picked,cycle:s.cycle});
     await h.click(edit.view.btn_save_and_go,{waitCompletion:false});
     return {state:'running',score,picked};
@@ -261,6 +274,7 @@ function createPveDailyRuntime(g,h,{mod,bound,active,legionHall,legionBuild,clos
     current={kind,spec:KINDS[kind],...info,started:Date.now(),heartbeat:Date.now(),world:null,win:null,stopped:false};
   }
   function stop(reason='已停止'){
+    releaseGate();
     if(!current)return;
     current.stopped=true;current.reason=reason;
   }
@@ -304,7 +318,7 @@ function createPveDailyRuntime(g,h,{mod,bound,active,legionHall,legionBuild,clos
     try{await h.waitPage(landing,'结算后未回到'+j.spec.landing);}
     catch(e){h.diagnostic?.('堵门日常：结算后未等到 '+j.spec.landing+'，直接回大厅');}
     await h.home();
-    current=null;
+    current=null;releaseGate();
     const message=j.spec.name+' '+(j.label||'')+(j.win===true?' 胜利':j.win===false?' 失败':' 结算');
     return {state:'done',win:j.win,message,stage:j.stage,status:j.status||null};
   }
@@ -313,9 +327,9 @@ function createPveDailyRuntime(g,h,{mod,bound,active,legionHall,legionBuild,clos
     if(op==='routine_pve_poll')return poll(a);
     if(op==='routine_pve_stop'){stop();const j=current;current=null;return {state:'stopped',status:j?.status||null};}
     if(op==='routine_pve_state'){
-      if(a.kind==='legion')return {...legionState(),gate:gateReady(),server_now:(await serverNow())/1000};
-      if(a.kind==='abyss')return {...abyssState(),gate:gateReady(),server_now:(await serverNow())/1000};
-      if(a.kind==='zhongkui')return {...zhongkuiState(),gate:gateReady(),server_now:(await serverNow())/1000};
+      if(a.kind==='legion')return {...legionState(),server_now:(await serverNow())/1000};
+      if(a.kind==='abyss')return {...abyssState(),server_now:(await serverNow())/1000};
+      if(a.kind==='zhongkui')return {...zhongkuiState(),server_now:(await serverNow())/1000};
       fail('未知玩法：'+a.kind,'rejected');
     }
     if(op==='routine_pve_reward'){
@@ -327,12 +341,13 @@ function createPveDailyRuntime(g,h,{mod,bound,active,legionHall,legionBuild,clos
     if(op==='routine_pve_start'){
       if(current && !current.stopped)fail('已有进行中的对局');
       if(String(g.ROLE.id)!==String(a.role))fail('角色已切换，未进场','rejected');
-      if(!gateReady())return {state:'skip',message:'未开启「PVE辅助 → 自动堵门」，不进场'};
       if(g.__e0e1AutomationOverlay?.shouldStop())fail('已请求停止，未进场','rejected');
-      if(a.kind==='legion')return legionStart(a);
-      if(a.kind==='abyss')return abyssStart(a);
-      if(a.kind==='zhongkui')return zhongkuiStart(a);
-      fail('未知玩法：'+a.kind,'rejected');
+      const start={legion:legionStart,abyss:abyssStart,zhongkui:zhongkuiStart}[a.kind];
+      if(!start)fail('未知玩法：'+a.kind,'rejected');
+      current=null;
+      try{return await start(a);}
+      // 还没点挑战就中止：立即归还。点过之后结果未知，留给战场结束或超时归还。
+      catch(e){if(!current)releaseGate();throw e;}
     }
     fail('未知堵门日常操作：'+op,'rejected');
   }

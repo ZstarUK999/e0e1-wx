@@ -76,9 +76,11 @@ function createEnergyRuntime(g, timing) {
     'SeasonMainGatherUI','SeasonStageUI','SeasonStagePreviewUI','SeasonStageSweepUI'];
   // 确认类弹窗与巅峰斗法页只在扩展节点操作期间当普通页；其他任务遇到仍按阻挡处理（不打断巅峰会话）。
   const ROUTINE_DIALOGS=['FashionDetail','CommonConfirmTwiceUI','CommonConfirm','PrivilegeRenewConfirm','CrossArenaUI','CrossArenaChallengeUI'];
-  let extraPagesActive=false;
+  // 酆都战场首领进场那一下，战场界面就是当前页；其他任何操作遇到战场界面仍按阻挡处理。
+  const THEATER_PAGES=['LegionTheaterSceneUI','LegionTheaterBossUI'];
+  let extraPagesActive=false, theaterPagesActive=false;
   function extraPages(){
-    return [...ROUTINE_PAGES,...(extraPagesActive ? ROUTINE_DIALOGS : [])].map(key=>cfg[key]).filter(Boolean);
+    return [...ROUTINE_PAGES,...(extraPagesActive ? ROUTINE_DIALOGS : []),...(theaterPagesActive ? THEATER_PAGES : [])].map(key=>cfg[key]).filter(Boolean);
   }
   function blockedViews(allowItemTips=false) {
     const allowed = [cfg.MainUI, ...normalPages(), ...extraPages(), cfg.Congrats, cfg.HeroLevelUp].filter(Boolean);
@@ -1412,6 +1414,7 @@ function createEnergyRuntime(g, timing) {
       // home 也要能关掉日常扩展留下的页面（如巅峰斗法中途失败留下的 CrossArenaUI），
       // 否则它们在 home 里被算作阻挡页，所有任务都会卡在「无法返回主界面」。
       extraPagesActive=op==='home' || ROUTINE_OPS.some(prefix=>op.startsWith(prefix));
+      theaterPagesActive=op==='routine_boss_start' && args?.kind==='dragon';
       await initialize();
       if (guard.tomb_navigation && !g.__e0e1TombTransitions) {
         try {await trackTombTransitions();}

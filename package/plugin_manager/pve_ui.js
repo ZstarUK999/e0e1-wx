@@ -33,7 +33,7 @@ function createPveUi(){
   function send(j,comp,action,cards,books,modules,point){
     const normal=action.action==='card', w=j.world;
     const c=normal?cards.find(x=>x.uid===action.uid):books.find(x=>x.id===action.id);
-    if(!c?.ready || !c.skill || w.options.isReplay || ![4,6,9,10,12,27].includes(j.type) ||
+    if(!c?.ready || !c.skill || w.options.isReplay || !(j.types||[4,6,10,12,17,27]).includes(j.type) ||
        modules.helper.isFrameSyncType?.(j.type) || modules.helper.isServerResultPvpType?.(j.type))return false;
     const logic=comp.cardLogic, sig=w.battleSignal, uid=normal?c.uid:0;
     // 每张牌按读取时选定的落点施放（堵门换过候选点的书用自己的点）。

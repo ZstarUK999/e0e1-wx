@@ -8,7 +8,7 @@ vm.runInContext(fs.readFileSync('package/plugin_manager/plugin_runtime.js','utf8
   loaded.push(name);created[name]=(created[name]||0)+1;
   if(name==='ui')return {dispatch:async op=>op==='wait'?new Promise(resolve=>release=resolve):{status:'ok',value:op}};
   if(name==='daily'||name==='desire')return ()=>{};
-  if(name==='battle_assist')return {configure:async value=>{g.assist=!!value.enabled;},destroy(){g.assist=false;}};
+  if(name==='battle_assist')return {configure:async value=>{g.assist=!!value.enabled || !!value.talisman?.enabled;},destroy(){g.assist=false;}};
   throw Error('unknown');
  });
  assert.equal(loaded.length,0,'bootstrap must not execute any feature');
@@ -20,6 +20,7 @@ vm.runInContext(fs.readFileSync('package/plugin_manager/plugin_runtime.js','utf8
  await r.dispatch('tomb_state');assert.deepEqual(loaded,['ui','desire','daily']);
  await r.dispatch('configure',{battle_assist:{enabled:true}});assert.equal(g.assist,true);
  await r.dispatch('configure',{battle_assist:{enabled:false}});assert.equal(g.assist,false);
+ await r.dispatch('configure',{battle_assist:{enabled:false,talisman:{enabled:true}}});assert.equal(g.assist,true,'符咒管理不依赖 PVE辅助总开关');
  await r.dispatch('configure',{battle_assist:{enabled:true}});assert.equal(created.battle_assist,1);
  const job=r.dispatch('wait');assert.equal(r.pending,true);
  assert.equal((await r.dispatch('sweep')).status,'uncertain');

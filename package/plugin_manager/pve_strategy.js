@@ -7,7 +7,7 @@ function planPveStep(s) {
   const boss = s.mode === 'boss' && (
     (type === 12 && source === 'legion-shipping' && stage === 101 && monster === 4006) ||
     (type === 4 && source === 'world-boss' && [4001,4002,4003,4004,4004,4004,4004,4004][stage-1] === monster && !!monster) ||
-    (type === 9 && source === 'world-boss-cross-server' && stage === 1 && s.activity === 6005 && monster === 4005)
+    (type === 17 && source === 'legion-theater' && stage === 101 && monster === 4005)
   );
   if (!gate && !boss) return wait('范围外');
   if (s.remaining <= 0 || !s.localPve || !s.running || s.blocked || s.pending) return wait('等待可操作');

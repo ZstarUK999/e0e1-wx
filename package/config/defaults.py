@@ -1,8 +1,8 @@
 """保存应用默认路径、功能开关和主界面模块定义。"""
 
 import math
-from pathlib import Path
 
+from package.monitor.paths import default_applet_packages_root
 from package.regex_rules.presets import copy_default_regex_rules
 
 
@@ -18,9 +18,7 @@ CONTROL_DEFS = [
 
 ACTION_MODULE_KEYS = {"config", "regex", "crypto", "js_injection", "mcp"}
 
-DEFAULT_APPLET_PACKAGES_PATH = str(
-    Path.home() / "AppData" / "Roaming" / "Tencent" / "xwechat" / "radium" / "Applet" / "packages"
-)
+DEFAULT_APPLET_PACKAGES_PATH = str(default_applet_packages_root())
 DEFAULT_CLOUD_CALL_TIMEOUT_SECONDS = 5
 MIN_CLOUD_CALL_TIMEOUT_SECONDS = 1
 MAX_CLOUD_CALL_TIMEOUT_SECONDS = 120

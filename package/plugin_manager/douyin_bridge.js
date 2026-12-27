@@ -389,8 +389,11 @@
       }
       case 'season-capture': {
         const status = await staticScripts.seasonInsight('passive', {});
-        try { return {status, roster:await staticScripts.seasonInsight('live_roster', {})}; }
-        catch (error) { return {status, error:String(error)}; }
+        let match = null, matchError;
+        try { match = await staticScripts.seasonInsight('match_legions', {}); }
+        catch (error) { matchError = String(error); }
+        try { return {status, match, matchError, roster:await staticScripts.seasonInsight('live_roster', {})}; }
+        catch (error) { return {status, match, matchError, error:String(error)}; }
       }
       case 'season-insight': {
         if(!['open_view','history','ranks','reports','replay','replay_status','statistics','legion_roster','guard_count','passive'].includes(args.op))throw Error('未知血月数据操作');
@@ -424,7 +427,7 @@
         return recorder ? await recorder[args.op](args.payload || {}) : {ok:false,status:'unavailable',message:'录制脚本尚未注入'};
       }
       case 'season-call': {
-        const allowed = ['reset','diagnose','stop','marks','flags','voiceSnapshot','voiceRoster','march','speedUp','candidates','attack','automationConfigure','automationEvents'];
+        const allowed = ['reset','diagnose','stop','marks','hpForecast','flags','voiceSnapshot','voiceRoster','march','speedUp','candidates','attack','automationConfigure','automationEvents'];
         if (!allowed.includes(args.name)) throw new Error('不支持的血月命令');
         const api = g.e0e1Season;
         return api && typeof api[args.name] === 'function' ? api[args.name](args.payload || {})

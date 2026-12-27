@@ -304,6 +304,29 @@ def test_stop_during_fight(tmp_path):
     assert (tmp_path / "boss-daily" / str(game.role)).exists()
 
 
+def test_dragon_leaves_theater(tmp_path):
+    """真龙准备好后停在酆都战场里：取消或点击前出错，都要让运行时退出战场。"""
+    game = Fake()
+    ops = []
+
+    async def call(op, args):
+        ops.append(op)
+        if op == "routine_boss_start":
+            raise RuntimeError("当前界面被阻挡")
+        return dict(ready=True, attempt=1, limit=3)
+
+    game.call = call
+    ctx = SimpleNamespace(stop_requested=lambda: bool(ops), task=SimpleNamespace(params={"dragon": True}))
+    task = BossDailyTask(game, tmp_path / "boss-daily")
+    assert asyncio.run(task.run(ctx)).status == "skipped"
+    assert ops == ["routine_boss_prepare", "routine_boss_stop"] and game.homes == 1
+    ops.clear()
+    ctx.stop_requested = lambda: False
+    with pytest.raises(ExecutionUncertain, match="界面被阻挡"):
+        asyncio.run(task.run(ctx))
+    assert ops == ["routine_boss_prepare", "routine_boss_start", "routine_boss_stop"]
+
+
 def test_shipping_exclusive():
     from package.daily_tasks.routine_items import item_runners
     from package.plugin_manager.automation import AutomationScheduler

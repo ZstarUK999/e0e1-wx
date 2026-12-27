@@ -50,7 +50,7 @@ class FileLogging:
             ancestor=ancestor.parent
         self.queue_handler=BoundedQueueHandler(queue.Queue(maxsize=4096))
         self.file_handler=logging.handlers.RotatingFileHandler(self.path,maxBytes=20*1024*1024,backupCount=5,encoding='utf-8')
-        self.file_handler.setFormatter(logging.Formatter('%(asctime)s %(levelname)s %(message)s',datefmt='%Y-%m-%d %H:%M:%S'))
+        self.file_handler.setFormatter(logging.Formatter('%(asctime)s.%(msecs)03d %(levelname)s %(message)s',datefmt='%Y-%m-%d %H:%M:%S'))
         self.listener=BoundedQueueListener(self.queue_handler.queue,self.file_handler)
         self.logger.addHandler(self.queue_handler)
         self.memory_logger=logging.getLogger('plugin_manager.memory')

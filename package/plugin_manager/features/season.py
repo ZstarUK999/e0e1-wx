@@ -10,7 +10,7 @@ import time
 import uuid
 from datetime import datetime
 
-from ..store import BLOODMOON_POWER_MAX
+from ..store import BLOODMOON_POWER_MAX, active_relations, beijing_today
 
 LOG = logging.getLogger('plugin_manager')
 
@@ -61,6 +61,30 @@ SOURCE_TEXT = {
 }
 
 
+def _hp_line(kind, detail) -> str:
+    """把血量／鬼仆记录事件写成面板上的一行；其它事件返回空串。"""
+    if kind not in ('hp_battle', 'hp_replay', 'hp_pet_changed', 'hp_pet_swap') or not isinstance(detail, dict):
+        return ''
+    stamp = ''
+    if detail.get('server_time'):
+        stamp = datetime.fromtimestamp(float(detail['server_time']) / 1000).strftime('%H:%M:%S') + ' '
+    if kind == 'hp_pet_changed':
+        return f"{stamp}换阵眼：{detail.get('from')} → {detail.get('to')}"
+    if kind == 'hp_pet_swap':
+        return f"{stamp}换鬼仆按钮：{detail.get('message')}"
+    if kind == 'hp_battle':
+        target = '守卫' if detail.get('robot') else f"玩家 {detail.get('other') or '未知'}"
+        return (f"{stamp}第 {detail.get('n')} 局 对{target} {detail.get('result')}：阵眼 {detail.get('pet_name')}，"
+                f"开局预估 {detail.get('start_text')}，下场 {detail.get('next_text')}（耐力 {detail.get('energy_after')}）")
+    matched = f"第 {detail['matched']} 局" if detail.get('matched') else '未对上记录的对局'
+    percent = detail.get('start_percent')
+    text = (f"{stamp}回放（{matched}）：实际鬼仆 {detail.get('pet_name')}，"
+            f"实际开局 {'未知' if percent is None else str(percent) + '%'}（耐力 {detail.get('energy')}）")
+    if detail.get('predicted_text'):
+        text += f"，当时预估 {detail['predicted_text']}"
+    return text + (f"。结论：{detail['verdict']}" if detail.get('verdict') else '')
+
+
 class SeasonFeature:
     def __init__(self, transport, state, panel, store):
         self.transport = transport
@@ -75,6 +99,7 @@ class SeasonFeature:
         self._next_probe = 0.0
         self.scan_interval_ms = 1000
         self._marks = None
+        self._hp_forecast = None
         self._next_mark_check = 0.0
         self._lock = asyncio.Lock()
         self._automation_lock = asyncio.Lock()
@@ -90,10 +115,14 @@ class SeasonFeature:
         self._power_cache = {}
         self._power_epoch = 0
         self._config_epoch = 0
+        self._match_missing = None
+        self._logged_config = None
+        self._log_configuration()
         self.store.changed.connect(self._configuration_changed)
 
     def _configuration_changed(self, _state) -> None:
         self._config_epoch += 1
+        self._log_configuration()
         if self._injected and self.state.installed and not self.state.closing:
             try:
                 loop = asyncio.get_running_loop()
@@ -101,6 +130,25 @@ class SeasonFeature:
                 return
             if self._config_task is None or self._config_task.done():
                 self._config_task = loop.create_task(self._push_configuration())
+
+    def _log_configuration(self) -> None:
+        """血月设置改了什么：逐项记旧值和新值，不论此时有没有连上游戏。"""
+        current = self.store.snapshot().get('bloodmoon') or {}
+        previous, self._logged_config = self._logged_config, current
+        if previous is None:
+            LOG.info('血月当前设置：%s', json.dumps(current, ensure_ascii=False, sort_keys=True, default=str))
+            return
+        changes = {}
+
+        def compare(old, new, path):
+            if isinstance(old, dict) and isinstance(new, dict):
+                for key in sorted(set(old) | set(new)):
+                    compare(old.get(key), new.get(key), f'{path}.{key}' if path else key)
+            elif old != new:
+                changes[path] = [old, new]
+        compare(previous, current, '')
+        if changes:
+            LOG.info('血月设置变更：%s', json.dumps(changes, ensure_ascii=False, default=str))
 
     async def _push_configuration(self) -> None:
         try:
@@ -196,6 +244,7 @@ class SeasonFeature:
         self._scan_ready = False
         self._battle_live = False
         self._marks = None
+        self._hp_forecast = None
         self._automation_config = None
         self._event_stream = None
         self._event_cursor = 0
@@ -209,9 +258,45 @@ class SeasonFeature:
 
     # ── 每秒轮询 ──
 
+    def set_match(self, match) -> None:
+        """匹配结果页面里的本场对手阴司，不要求血月总开关已打开。"""
+        if not isinstance(match, dict):
+            return
+        if match.get('why'):
+            self.note_match_missing(match)
+            return
+        self._match_missing = None
+        if self.panel.set_match(match):
+            relations = active_relations((self.store.snapshot().get('bloodmoon') or {}).get('relations'))
+            legions = [{**row, 'relation': relations['legions'].get(str(row.get('id')), relations.get('default', 'enemy'))}
+                       for row in match['rows']]
+            LOG.info('已读取今日血月匹配结果：day=%s bTimeId=%s warId=%s selfId=%s，对手阴司 %s 个：%s',
+                     match.get('day'), match.get('bTimeId'), match.get('warId') or '-', match.get('selfId'),
+                     len(legions), json.dumps(legions, ensure_ascii=False))
+
+    def note_match_missing(self, reason: dict, level: int = logging.INFO) -> None:
+        """没读到匹配结果的原因，只在变化时记一条。"""
+        encoded = json.dumps(reason, ensure_ascii=False, sort_keys=True, default=str)
+        if encoded != self._match_missing:
+            self._match_missing = encoded
+            LOG.log(level, '未读到血月匹配结果：%s', encoded)
+
+    def _expire_relations(self, relations: dict) -> None:
+        """阴司关系当天有效：过了当天清掉；旧版本没有日期的设置从今天起算。"""
+        today, day = beijing_today(), relations.get('legions_day') or ''
+        expired = bool(relations.get('legions')) and bool(day) and day != today
+        if relations.get('legions') and day != today:
+            if day:
+                LOG.info('阴司关系已过期，清空 %s 的 %s 条设置', day, len(relations['legions']))
+                self.store.set_bloodmoon({'relations': {'legions': {}, 'legions_day': ''}})
+            else:
+                self.store.set_bloodmoon({'relations': {'legions_day': today}})
+        self.panel.expire_legions(expired)
+
     async def poll(self, config: dict) -> None:
         config_epoch = self._config_epoch
         bloodmoon = config.get('bloodmoon') or {}
+        self._expire_relations(bloodmoon.get('relations') or {})
         ready = self.state.installed and not self.state.closing
         _decision('poll', {'config': bloodmoon, 'installed': bool(self.state.installed), 'closing': self.state.closing, 'injected': self._injected, 'probing': self._probing, 'probe_due': time.monotonic() >= self._next_probe})
         self.panel.set_ready(ready)
@@ -231,12 +316,14 @@ class SeasonFeature:
                     if not isinstance(result,dict) or result.get('ok') is not True:
                         raise RuntimeError('JS停止未确认')
                     LOG.info('血月JS循环及反隐已停止：总开关关闭')
+                    await self.drain_events()
                 except Exception as exc:
                     LOG.exception('停止血月脚本失败：%s', exc)
                     return  # Retry cleanup while the switch remains off.
                 self._injected = False
                 self._automation_config = None
                 self._marks = None
+                self._hp_forecast = None
             return
         try:
             await self._ensure_injected()
@@ -253,6 +340,7 @@ class SeasonFeature:
             if voice is not None and self._battle_live:
                 voice.poll(config)
             await self._sync_marks(bloodmoon)
+            await self._sync_hp_forecast(bloodmoon)
             if not self._scan_ready:
                 return
             if self._probing and time.monotonic() >= self._next_probe:
@@ -263,6 +351,18 @@ class SeasonFeature:
             if voice is not None:
                 voice.reset()
             LOG.exception('血月轮询失败：%s', exc)
+
+    async def _sync_hp_forecast(self, bloodmoon: dict) -> None:
+        # 不限于战场内：离场后点开自己的回放，才能读到那一局实际上场的鬼仆。
+        on = bool((bloodmoon.get('hp_forecast') or {}).get('enabled'))
+        if on == bool(self._hp_forecast):
+            return
+        result = await self.transport.season_call('hpForecast', {'on': on})
+        if not isinstance(result, dict) or result.get('ok') is not True:
+            LOG.error('换鬼仆测试设置失败：on=%s receipt=%r', on, result)
+            return
+        self._hp_forecast = on
+        LOG.info('换鬼仆测试：%s', '开启' if on else '关闭')
 
     async def _sync_marks(self, bloodmoon: dict) -> None:
         if not self._battle_live and self._marks is None:
@@ -408,7 +508,7 @@ class SeasonFeature:
         payload["profile"] = bloodmoon.get("profile", "semi")
         payload["power_role"] = bloodmoon.get("power_role", "")
         payload["farm"] = dict(bloodmoon.get("farm") or {})
-        payload["relations"] = dict(bloodmoon.get("relations") or {})
+        payload["relations"] = active_relations(bloodmoon.get("relations"))
         payload["auto"] = {**dict(bloodmoon.get("auto") or {}),
                            "gold_reserve": int(self.store.snapshot("ui")["ui"].get("gold_reserve", 8000))}
         # Preserve the old on-disk key while promoting execution to a global runtime setting.
@@ -440,6 +540,40 @@ class SeasonFeature:
                 result = await self.transport.season_call('automationEvents', {'after_seq': self._event_cursor,'stream_id':self._event_stream})
                 if epoch == self._config_epoch and isinstance(result, dict) and result.get('ok'):
                     self._display_automation(result)
+
+    async def drain_events(self) -> None:
+        """停止后把游戏里还没取走的最后一批事件写进日志。"""
+        try:
+            while True:
+                before = self._event_cursor
+                result = await self.transport.season_call(
+                    'automationEvents', {'after_seq': before, 'stream_id': self._event_stream})
+                if not isinstance(result, dict) or not result.get('ok'):
+                    return
+                self._log_events(result)
+                if not result.get('events') or self._event_cursor <= before:
+                    return
+        except Exception as exc:
+            LOG.warning('停止后读取剩余血月事件失败：%s', exc)
+
+    def _log_events(self, result: dict) -> None:
+        for event in result.get('events') or []:
+            if int(event.get('seq') or 0) > self._event_cursor:
+                detail=event.get('detail')
+                if event.get('kind')=='debug_trace' and isinstance(detail,dict) and detail.get('step')=='branch.stop':
+                    values=detail.get('values') or {}
+                    if values.get('status')=='unavailable' and values.get('message') in (
+                        '当前没有自己的战场角色','当前没有自己的战场角色（可能还未入场）'):
+                        continue
+                level = {'DEBUG':logging.DEBUG,'INFO':logging.INFO,'WARNING':logging.WARNING,'ERROR':logging.ERROR}.get(event.get('level'),logging.INFO)
+                LOG.log(level,'血月JS事件：%s game_at_ms=%s seq=%s %s',
+                        event.get('kind'),event.get('at'),event.get('seq'),detail)
+                line = _hp_line(event.get('kind'), detail)
+                if line:
+                    self.panel.add_hp_record(line)
+        if result.get('dropped'):
+            LOG.warning('血月事件缓冲已覆盖 %s 条较早事件', result['dropped'])
+        self._event_cursor = int(result.get('cursor') or self._event_cursor)
 
     def _display_automation(self, result: dict) -> None:
         battle_live=result.get('battle_live') is True
@@ -496,20 +630,7 @@ class SeasonFeature:
             except Exception:
                 self._overlay_control_seq = previous
                 raise
-        for event in result.get('events') or []:
-            if int(event.get('seq') or 0) > self._event_cursor:
-                detail=event.get('detail')
-                if event.get('kind')=='debug_trace' and isinstance(detail,dict) and detail.get('step')=='branch.stop':
-                    values=detail.get('values') or {}
-                    if values.get('status')=='unavailable' and values.get('message') in (
-                        '当前没有自己的战场角色','当前没有自己的战场角色（可能还未入场）'):
-                        continue
-                level = {'DEBUG':logging.DEBUG,'INFO':logging.INFO,'WARNING':logging.WARNING,'ERROR':logging.ERROR}.get(event.get('level'),logging.INFO)
-                LOG.log(level,'血月JS事件：%s game_at_ms=%s seq=%s %s',
-                        event.get('kind'),event.get('at'),event.get('seq'),detail)
-        if result.get('dropped'):
-            LOG.warning('血月事件缓冲已覆盖 %s 条较早事件', result['dropped'])
-        self._event_cursor = int(result.get('cursor') or self._event_cursor)
+        self._log_events(result)
         self._battles = int(result.get('battles') or 0)
         self.panel.set_attack_status(result.get('attack_status') or 'JS循环已配置')
         self.panel.set_targets(result.get('march_target'), result.get('strike'))

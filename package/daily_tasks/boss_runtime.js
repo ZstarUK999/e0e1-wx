@@ -3,7 +3,8 @@ function createBossDailyRuntime(g,h,{mod,bound,active,base}) {
   const specs={
     ship:['LegionShippingUI','LegionShipBattleUI','LegionShipBattleResultUI',12,'legion-shipping'],
     spider:['WorldBossUI','BossBattleUI','BossBattleResultUI',4,'world-boss'],
-    dragon:['WorldBossCrossServerUI','BossBattleActivityUI','BossBattleActivityResultUI',9,'world-boss-cross-server']
+    // 酆都战场周日首领。战斗界面与活动首领共用，战斗类型是通用首领 commonBoss=17。
+    dragon:['LegionTheaterBossUI','BossBattleActivityUI','BossBattleCommonResultUI',17,'legion-theater']
   };
   const fail=message=>{throw Object.assign(new Error(message),{status:'uncertain'});};
   const open=c=>c && h.ui().findOpen(c);
@@ -49,12 +50,56 @@ function createBossDailyRuntime(g,h,{mod,bound,active,base}) {
       if(!m?.isUnlock() || !cfg || !data?.worldBoss?.has(cfg.activityId) || !(cfg.dayTimes>0))return null;
       return {limit:cfg.dayTimes,used:a.getWorldBossActivityInfo(cfg.id)?.dayBattleNum,stage:m.worldBossInfo?.activity?.bossId};
     }
-    if(kind==='dragon'){
-      const cfg=a.getRunningWorldBossCrossServer();
-      if(cfg?.activityId!==6005 || cfg.id!==1 || cfg.monster?.[0]!==4005 || !(cfg.chance>0) ||
-        !data?.activityBoss?.has(6005) || mod('WORLDBOSS_CROSS_SERVER').isInCheckPoint())return null;
-      return {limit:cfg.chance,used:a.getWorldBossCrossServerActivityInfo(cfg.id)?.dayBattleNum,stage:cfg.id};
+    if(kind==='dragon')return inspectTheater();
+  }
+  const theater=()=>mod('LEGION_THEATER');
+  // 酆都战场 TheaterTimeCfg 8「黑夜·BOSS」：周日 00:00–22:00，之后结算。先查这里，不能打就不进战场。
+  function inspectTheater(){
+    const m=theater(), data=h.configuration().data||{};
+    if(!m?.isUnlock())return {message:'未加入阴司或酆都战场未解锁'};
+    if(!m.isBossStage())return {message:m.getCurrentStage()?.[0]?.id===9?
+      '本周已结束，酆都战场结算中（周日 22:00 截止）':'未到开放时间（酆都战场周日 00:00–22:00）'};
+    if(!m.myBfId)return {message:'阴司未参加本周酆都战场，或战场数据尚未加载'};
+    const monster=data.TheaterMonsterCfg?.list?.find(x=>x.type===9 && x.group===m.theaterCfg?.monster);
+    const final=monster && data.FinalDayCfg?.getById(monster.stageId);
+    const boss=final && data.CommonBossCfg?.getById(final.bossId);
+    if(boss?.id!==101 || boss.monster?.[0]!==4005)return {message:'酆都战场首领不是真龙或配置已变化，未进场'};
+    // 进战场后以战场角色数据为准；没进之前只有登录时同步的本人概要。次数本周只增不减，取大的。
+    const counts=[m.getRoleInfo(m.myBfId,g.ROLE.id)?.bossBattleCnt,m.myBfInfo?.bossBattleCnt].filter(Number.isInteger);
+    return {limit:final.chance,used:counts.length?Math.max(...counts):undefined,stage:boss.id,monsterId:monster.id};
+  }
+  // 进入战场场景，再像点击场景里的首领一样打开首领界面。战场里没有首领时返回 null。
+  async function openTheaterBoss(monsterId){
+    const cfg=h.configuration().cfg, m=theater();
+    await h.bounded(m.openBattleFieldScene(),'酆都战场加载超时');
+    await h.waitPage(cfg.LegionTheaterSceneUI,'酆都战场界面未就绪',p=>p.view.button_close);
+    const field=await h.wait(()=>m.getMyLegionField(),'酆都战场数据未同步');
+    let line=null;
+    field.lines?.forEach((monsters,id)=>{if(monsters?.get(monsterId))line=id;});
+    if(line==null)return null;
+    m.bossData.openBossUI(m.myBfId,g.ROLE.legion.legionId,line,monsterId);
+    return h.waitPage(cfg.LegionTheaterBossUI,'酆都战场首领界面未就绪',p=>p.view.button_fight);
+  }
+  const theaterLoading=()=>{
+    const cfg=h.configuration().cfg;
+    return Object.values(h.ui().viewParams||{}).some(v=>v.loading && [cfg.LegionTheaterSceneUI,cfg.LegionTheaterBossUI].includes(v.cfg));
+  };
+  // 战场场景不在通用的可关闭页面里（玩家自己在看战场时不能被任务关掉），由这里负责收尾。
+  async function leaveTheater(){
+    const cfg=h.configuration().cfg;
+    await h.wait(()=>!theaterLoading(),'酆都战场界面仍在加载');
+    for(const id of ['LegionTheaterItemChooseUI','LegionTheaterBossUI']){
+      const view=cfg[id] && Object.values(h.ui().viewParams||{}).find(v=>v.showing && v.cfg===cfg[id]);
+      if(view)await h.bounded(h.ui().closeUI(view),'酆都战场页面关闭超时');
     }
+    const scene=open(cfg.LegionTheaterSceneUI);
+    if(!scene)return;
+    await h.click(scene.view.button_close,{waitCompletion:false});
+    await h.wait(()=>!open(cfg.LegionTheaterSceneUI),'酆都战场界面未关闭');
+  }
+  async function goHome(kind){
+    if(kind==='dragon')await leaveTheater();
+    await h.home();
   }
   // 与客户端 SpecialSkillHelper.getCurrentEquipSkillPlanNotAsync 一致，0 代表方案一。
   function bookProblem(){
@@ -159,6 +204,7 @@ function createBossDailyRuntime(g,h,{mod,bound,active,base}) {
     return wrong;
   }
   function unavailable(a,state){
+    if(state?.message)return state.message;
     if(!Number.isInteger(state?.used) || state.used<0 || !Number.isInteger(state.limit) || state.limit<=0)
       return '未开放、结算中或次数未知';
     if(state.used>=state.limit)return '今日挑战次数已用完';
@@ -171,7 +217,8 @@ function createBossDailyRuntime(g,h,{mod,bound,active,base}) {
     if(a.kind==='ship')return state.stage===101;
     if(a.kind==='spider')return page.view.node_typeRunning?.active && state.stage>=1 && state.stage<=8 &&
       page.worldBossInfo?.activity?.bossId===state.stage;
-    return a.kind==='dragon' && page.worldBossId===1;
+    const boss=theater().bossData;
+    return a.kind==='dragon' && open(h.configuration().cfg.LegionTheaterBossUI)===page && boss.isOpen && boss.monsterId===state.monsterId;
   }
   function launch(j){
     j.heartbeat=Date.now();
@@ -184,7 +231,7 @@ function createBossDailyRuntime(g,h,{mod,bound,active,base}) {
     const [,battle,,type,source]=specs[a.kind];
     const cfg=await h.battleCfg();
     if(!cfg[battle])fail('客户端缺少本地首领界面');
-    const stage=a.kind==='ship'?101:a.kind==='spider'?(mod('WORLDBOSS')?.worldBossInfo?.activity?.bossId||1):1;
+    const stage=a.kind==='ship'?101:a.kind==='spider'?(mod('WORLDBOSS')?.worldBossInfo?.activity?.bossId||1):101;
     const allowed=['MainUI','GuideUI','TipsUI','LegionUI','LegionShippingUI','WorldBossUI','WorldBossCrossServerUI'];
     const showing=()=>Object.values(h.ui().viewParams||{}).filter(p=>p.showing);
     if(showing().some(p=>!allowed.includes(p.cfg?.id)))
@@ -250,21 +297,33 @@ function createBossDailyRuntime(g,h,{mod,bound,active,base}) {
     const cfg=h.configuration().cfg, b=await h.battleCfg();
     if(!cfg[entry] || !b[battle] || !b[result])return {message:'客户端缺少首领界面'};
     await h.home();
-    await h.bounded(h.ui().openAwaitLoad(cfg[entry]),'首领入口加载超时');
-    const page=await h.waitPage(cfg[entry],'首领界面未就绪',p=>p.view.button_fight &&
-      (a.kind!=='spider'||p.worldBossInfo?.activity) && (a.kind!=='ship'||mod('LEGION_SHIPPING').infoGD) && (a.kind!=='dragon'||p.worldBossId));
-    await bound(page.view.button_fight,'挑战');
-    if(!eligible(a,page)){
-      await h.home();
-      return {message:'次数变化、准备中或未到挑战时间'};
+    let page;
+    try{
+      if(a.kind==='dragon')page=await openTheaterBoss(state.monsterId);
+      else{
+        await h.bounded(h.ui().openAwaitLoad(cfg[entry]),'首领入口加载超时');
+        page=await h.waitPage(cfg[entry],'首领界面未就绪',p=>p.view.button_fight &&
+          (a.kind!=='spider'||p.worldBossInfo?.activity) && (a.kind!=='ship'||mod('LEGION_SHIPPING').infoGD));
+      }
+      if(page)await bound(page.view.button_fight,'挑战');
+    }catch(e){
+      // 留在战场里会挡住后面所有任务。
+      if(a.kind==='dragon')await goHome(a.kind).catch(()=>{});
+      throw e;
+    }
+    if(!page || !eligible(a,page)){
+      // 进战场后次数才是最新的：在别处打过的，这里给出准确原因。
+      const late=page?a.kind==='dragon' && unavailable(a,inspect(a.kind)):'战场里没有找到真龙，未进场';
+      await goHome(a.kind);
+      return {message:late || '次数变化、准备中或未到挑战时间'};
     }
     if(gear){
-      await h.home();
+      await goHome(a.kind);
       return {wear:gear};
     }
     current={...a,page,entry:cfg[entry],battle:b[battle],result:b[result],type,source,
       attempts:inspect(a.kind).used,stage:inspect(a.kind).stage,casts:[],used:new Map(),petUses:0,books:0,cards:0};
-    return {ready:true,attempt:state.used+1,limit:state.limit};
+    return {ready:true,attempt:current.attempts+1,limit:state.limit};
   }
   const ui=createPveUi();
   const hand=createPveHand();
@@ -272,8 +331,7 @@ function createBossDailyRuntime(g,h,{mod,bound,active,base}) {
     const w=page.battleWorld, st=w.options.stageConfig, type=w.options.battleData.type;
     const monster=Array.isArray(st.monster)?st.monster[0]:st.monster;
     if(w.options.isReplay || type!==j.type || st.id!==j.stage ||
-        monster!==(j.kind==='ship'?4006:j.kind==='dragon'?4005:Math.min(4004,4000+st.id)) ||
-        (j.kind==='dragon' && st.activityId!==6005))fail('非目标首领，已停止');
+        monster!==(j.kind==='ship'?4006:j.kind==='dragon'?4005:Math.min(4004,4000+st.id)))fail('非目标首领，已停止');
     j.events=[];j.trace=[];j.castTimes=new Map();
     if(j.manual && w!==j.localWorld)fail('演练战场不匹配');
     j.world=w;j.monster=monster;
@@ -285,6 +343,12 @@ function createBossDailyRuntime(g,h,{mod,bound,active,base}) {
       if(hi!==j.hero)return;
       const book=base.configs.SkillBookCfg.getById(id);
       const t=w.battleTime.battleTime;
+      // 阴司典籍会在酆都战场开局自动放一座 1 阶阵（system-start-auto-cast，书号与技能号相同）。
+      // 不是自己放的十绝，不能拿它对齐万尸瀑或算施放次数。
+      if(j.kind==='dragon' && t<=4 && !manual && !uid && id===skill && j.pending?.id!==id){
+        j.trace.push({kind:'auto_book',t,id});
+        return;
+      }
       j.events.push([t,id,skill]);
       if(book?.type===2){
         j.used.set(id,(j.used.get(id)||0)+1);
@@ -431,7 +495,7 @@ function createBossDailyRuntime(g,h,{mod,bound,active,base}) {
       lookahead:extended?prediction.slice(0,depth):undefined,
       pendingDrawBoost:pendingBoost,
       secondIn:j.poolCasts?.length===1?j.secondAt-now:undefined,drawMargin:near*2+1/32,
-      stage:j.stage,monster:j.monster,activity:w.options.stageConfig.activityId,monsterUid:enemy.uuid,
+      stage:j.stage,monster:j.monster,monsterUid:enemy.uuid,
       energy:[1,2,3,4].map(e=>logic.cardScore.get(e)||0),books,cards:cards.filter(x=>!x.artifact),
       occupied:logic.cardCountForLimit,capacity:logic.cardMaxCount,preview:logic.cardDrawRuntime?.forceCardId?.[0],
       drawIn:logic.curCardCountDown,dropExpected:false,actionSeconds:near,remaining:w.battleTime.battleDuration-now,
@@ -481,7 +545,7 @@ function createBossDailyRuntime(g,h,{mod,bound,active,base}) {
     }
     const page=open(j.battle);
     if(!page?.battleWorld){
-      if(!j.world && Date.now()-j.started>35000)stop('未确认进入目标首领');
+      if(!j.world && Date.now()-j.started>35000){j.notEntered=true;stop('未确认进入目标首领');}
       return;
     }
     if(!j.world)bind(j,page);
@@ -530,11 +594,25 @@ function createBossDailyRuntime(g,h,{mod,bound,active,base}) {
     const drain=()=>({books:j.books,cards:j.cards,petUses:j.petUses,warning:j.petWarning,
       sample:j.sample,events:j.events?.splice(0),trace:j.trace?.splice(0),pools:j.poolCasts?.slice(),damage:j.damage,
       accuracy:j.accuracy?.map(a=>({...a}))});
-    if(op==='routine_boss_stop'){stop();return {state:'stopped',...drain()};}
-    if(j.stopped)return {state:'failed',message:j.reason,...drain()};
+    if(op==='routine_boss_stop'){
+      stop();
+      // 还没点挑战就取消：退出战场，否则战场界面会挡住其他任务。
+      if(j.kind==='dragon' && !j.manual && !j.started)await goHome(j.kind).catch(()=>{});
+      return {state:'stopped',...drain()};
+    }
+    if(j.stopped){
+      if(j.kind==='dragon' && j.notEntered && open(j.entry)){
+        j.notEntered=false;
+        await goHome(j.kind).catch(()=>{});
+      }
+      return {state:'failed',message:j.reason,...drain()};
+    }
     if(op==='routine_boss_start'){
       if(j.manual || j.started || inspect(j.kind)?.used!==j.attempts || bookProblem() || loadoutProblems(j.loadout).length || open(j.entry)!==j.page || !eligible(a,j.page) || open(j.result) ||
-          g.__e0e1AutomationOverlay?.shouldStop())fail('进场前状态变化，未点击');
+          g.__e0e1AutomationOverlay?.shouldStop()){
+        if(j.kind==='dragon' && !j.manual && !j.started)await goHome(j.kind).catch(()=>{});
+        fail('进场前状态变化，未点击');
+      }
       j.started=j.heartbeat=Date.now();
       await h.click(j.page.view.button_fight,{waitCompletion:false});
       launch(j);
@@ -552,11 +630,17 @@ function createBossDailyRuntime(g,h,{mod,bound,active,base}) {
       if(open(j.result)!==j.resultPage || j.returned)fail('结算页面已改变');
       j.returned=true;
       stop('已结算');
-      const back=j.resultPage.view.btn_back;
+      const button=j.resultPage.view.btn_back;
       j.resultPage=null;
-      await h.click(await bound(back,'结算返回'),{waitCompletion:false});
-      await h.wait(()=>open(h.configuration().cfg.MainUI) && !open(j.result),'等待首领返回大厅');
-      await h.home();
+      await h.click(await bound(button,'结算返回'),{waitCompletion:false});
+      const pages=h.configuration().cfg, dragon=j.kind==='dragon';
+      await h.wait(()=>(open(pages.MainUI) || dragon && open(pages.LegionTheaterSceneUI)) && !open(j.result),'等待首领返回大厅');
+      // 真龙结算后游戏会自己重开战场和首领界面（加入战场失败时也会弹首领界面），等它开完再退出，否则会盖住大厅。
+      // 过了 22:00 首领界面不再打开，只等战场。加载慢时多等两轮，仍等不到就直接回大厅。
+      const back=()=>!theaterLoading() && (open(pages.LegionTheaterBossUI) ||
+        !theater().isBossStage() && open(pages.LegionTheaterSceneUI));
+      if(dragon)for(let n=0;n<3 && !back();n++)await h.wait(back,'等待返回酆都战场').catch(()=>{});
+      await goHome(j.kind);
       return {state:'done',message:'已结算'+summary,...drain()};
     }
     const snapshot=j.snapshot;

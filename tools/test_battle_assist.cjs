@@ -124,7 +124,11 @@ async function setup({cd=0,period=20,positionless=false,overlay=false,awakened=f
     cfg.SkillType={ENERGY:5};cfg.EmitterCfg={getById:id=>id===10006?{prepare:.2}:null};
     let energyReady=true,presses=0;
     const energy={active:false,auto:false,petEnergySkillCastCount:0,checkCanUseEnergy:()=>energyReady};
-    const petSkill={cfg:{bookId:340600},cd:10,cdTimer:10,preCond:{cond:[{getCooldown:()=>10}]}};
+    // v78 起冷却周期是类的静态方法，鬼仆用的是它的子类；旧版是实例方法。同一套流程两种都要能放。
+    class SkillCondCD{static getCooldown(recipe){return recipe.cd;}}
+    class SkillCondHoldCd extends SkillCondCD{holdTime=0;}
+    const holdCd=process.env.LANTERN_COOLDOWN==='legacy'?{getCooldown:()=>10,holdTime:0}:new SkillCondHoldCd();
+    const petSkill={cfg:{bookId:340600},cd:10,cdTimer:10,preCond:{cond:[{check:()=>true},holdCd]}};
     const passive=new Map([[341504,{}]]);
     const pet={compPet:{config:{id:407}},compSkillAssistant:{typeSkills:new Map([[5,[petSkill]]]),allSkills:passive},getComponent:()=>energy};
     world.getFightPet=()=>pet;
@@ -158,6 +162,7 @@ async function setup({cd=0,period=20,positionless=false,overlay=false,awakened=f
     higher.action.time=1.7;energyReady=false;f.tick(.2);assert.equal(presses,0,'insufficient energy');energyReady=true;
     passive.clear();f.tick(.25);assert.equal(presses,0,'no Wanxiang anti-heal');passive.set(341504,{});
     petSkill.cdTimer=9.9;f.tick(.3);assert.equal(presses,0,'native CD');petSkill.cdTimer=10;
+    holdCd.holdTime=1;f.tick(.32);assert.equal(presses,0,'linked skill hold');holdCd.holdTime=0;
     higher.context.shareData.skillEmitted=true;f.tick(.35);assert.equal(presses,0,'shot already emitted');higher.context.shareData.skillEmitted=false;
     g.UIManager.ins.popup={children:[{active:true}]};f.tick(.4);assert.equal(presses,0,'no action over modal');g.UIManager.ins.popup.children=[];
     f.tick(.45);assert.equal(presses,1);assert.equal(higher.action.time,1.7);assert.equal(f.diagnostics.at(-1).lanternPet.lead,.5);

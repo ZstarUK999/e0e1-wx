@@ -16,7 +16,7 @@ async function startBossTraining(j,snapshot,h,chunk,modules){
   if(manager.inBattle() || !ui.findOpen(cfg.MainUI))throw Error('请先回到大厅再演练');
   if(!snapshot?.leftTeam || String(snapshot.leftTeam.roleId)!==j.role)
     throw Error('缺少当前角色的本地阵容');
-  const table={ship:data.LegionShippingBossCfg,spider:data.WorldBossPointCfg,dragon:data.ActivityBossCfg}[j.kind];
+  const table={ship:data.LegionShippingBossCfg,spider:data.WorldBossPointCfg,dragon:data.CommonBossCfg}[j.kind];
   const stageConfig=table.getById(j.stage);
   const battleData=new defs.BattleData();
   const {leftTeam,version,randomSeed}=snapshot;
@@ -24,7 +24,7 @@ async function startBossTraining(j,snapshot,h,chunk,modules){
   battleData.setValue({leftTeam,type:j.type,stageId:j.stage,roleId:Number(j.role),version,randomSeed});
   const fighter=battleData.leftTeam?.team?.values().next().value;
   if(!fighter?.equipSkills?.has(111100))throw Error('本地快照缺少十绝阵');
-  if(!stageConfig || (j.kind==='dragon' && stageConfig.activityId!==6005))throw Error('缺少本地首领配置');
+  if(!stageConfig)throw Error('缺少本地首领配置');
   const node=await (j.kind==='ship'?modules.view.createLegionShipBattleWorld():modules.view.createBattleWorld());
   let world,closed=false,opened=false;
   const ready=()=>{if(!closed)world.startBattle();};

@@ -26,7 +26,7 @@ function createPluginRuntime(g,id,loader) {
       args=args||{};
       g.__e0e1GameOverlaysEnabled=!args.ui || args.ui.game_overlays!==false;
       const assist=args.battle_assist||{enabled:false};
-      if(assist.enabled)await (await this.ensure('battle_assist')).configure(assist);
+      if(assist.enabled || assist.talisman?.enabled)await (await this.ensure('battle_assist')).configure(assist);
       else if(features.battle_assist)await features.battle_assist.configure(assist);
       this.config=args;
       return {status:'ok',value:true};

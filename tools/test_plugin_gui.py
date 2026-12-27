@@ -125,7 +125,7 @@ def test_tree_navigation_and_truthful_unconnected_state(window):
     assert [root.child(i).text(0) for i in range(root.childCount())] == ["日常扫荡", "鬼仆", "阴墟墓葬", "黄泉集市", "固定玩法", "阴司日常", "首领对战", "堵门玩法", "定时斗法", "定时拍卖准备"]
     assert children("damage") == ["斗法模拟器"]
     assert not window.pages["friend_sim"].simulate.isEnabled()
-    assert set(window.pages) == {"global", "daily", "energy", "pet_hatch", "mines", "arena", "daily_auctions", "routine_market", "routine_fixed", "routine_legion", "boss_daily", "pve_daily", "battle_assist", "control_chain", "zhongkui", "bloodmoon", "voice", "season_insight", "season_activity", "flag_upgrade", "player", "treasure", "legion", "auction", "fengdu_auction", "damage", "friend_sim", "desire", "debug"}
+    assert set(window.pages) == {"global", "daily", "energy", "pet_hatch", "mines", "arena", "daily_auctions", "routine_market", "routine_fixed", "routine_legion", "boss_daily", "pve_daily", "battle_assist", "talisman", "control_chain", "zhongkui", "bloodmoon", "voice", "season_insight", "season_activity", "flag_upgrade", "player", "treasure", "legion", "auction", "fengdu_auction", "damage", "friend_sim", "desire", "debug"}
     assert "未接入" in window.connection_label.text()
     assert not window.game_connected
     # 血月页已接入：有开关，但游戏与插件未就绪时按钮一律不可用。

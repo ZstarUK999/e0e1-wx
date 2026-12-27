@@ -5,10 +5,10 @@ const src=['plugin_manager/pve_hand','plugin_manager/boss_timing','plugin_manage
  .map(x=>fs.readFileSync('package/'+x+'.js','utf8')).join('\n');
 const make=vm.runInNewContext(src+';createBossDailyRuntime',{setInterval:fn=>(tick=fn,1),clearInterval:()=>{}});
 async function run(kind,type,source,stage,monster){
-  const cfg={MainUI:'home',WorldBossUI:'spider',LegionShippingUI:'ship',WorldBossCrossServerUI:'dragon',FashionDetail:'fashion'};
+  const cfg={MainUI:'home',WorldBossUI:'spider',LegionShippingUI:'ship',LegionTheaterBossUI:'dragon',LegionTheaterSceneUI:'scene',FashionDetail:'fashion'};
   const pages={}, entry={view:{button_fight:{},node_red:{active:true},node_typeRunning:{active:true}},
-    worldBossId:1,worldBossInfo:{activity:{bossId:stage}}};
-  const world={options:{stageConfig:{id:stage,monster:kind==='ship'?monster:[monster],activityId:6005},battleData:{type}},
+    worldBossInfo:{activity:{bossId:stage}}};
+  const world={options:{stageConfig:{id:stage,monster:kind==='ship'?monster:[monster]},battleData:{type}},
     battleSignal:{battleUseSkill:{on(fn){this.fn=fn},off(){this.fn=null}}},battleTime:{battleTime:1,battleDuration:300,timeScale:1},
     battleState:{curState:1},getLayerRoot(){},getHeroByHeroIndex(){return {}},
     sceneEntity:{getComponent:()=>({pickupMonsters:[{uuid:22,compMonster:{config:{id:monster}},transform:{position:{x:800,y:0}}}]})},
@@ -33,12 +33,21 @@ async function run(kind,type,source,stage,monster){
     specialCardList:[{cardId:111100,node,cd:0,blockTime:0,isEnough:true}]};
   const battle={battleWorld:world,view:{cardComp:comp}}, result={view:{btn_back:{}}};
   const b={BossBattleUI:'battle',BossBattleActivityUI:'battle',LegionShipBattleUI:'battle',
-    BossBattleResultUI:'result',BossBattleActivityResultUI:'result',LegionShipBattleResultUI:'result'};
+    BossBattleResultUI:'result',BossBattleCommonResultUI:'result',LegionShipBattleResultUI:'result'};
   const state={dayBattleNum:0};
-  const activityHelper={getRunningWorldBoss:()=>({id:1,activityId:1003,dayTimes:3}),
-    getRunningWorldBossCrossServer:()=>({id:1,chance:3,activityId:6005,monster:[4005]}),
-    getWorldBossCrossServerActivityInfo:()=>state,getWorldBossActivityInfo:()=>state};
-  const ui={findOpen:k=>pages[k],openAwaitLoad:async(k,id)=>{pages[k]=k==='fashion'?{fashionId:id,view:{btn_equip:equip}}:entry}}, equip={};
+  const activityHelper={getRunningWorldBoss:()=>({id:1,activityId:1003,dayTimes:3}),getWorldBossActivityInfo:()=>state};
+  // 酆都战场：先进战场场景，再开首领界面；进场后才有本场角色数据。
+  const scene={view:{button_close:{}}}, lines=new Map([[2,new Map([[104,{}]])],[5,new Map([[507,{}]])]]);
+  const theater={stage:8,myBfId:'bf',myBfInfo:{bossBattleCnt:0},theaterCfg:{monster:5},joined:null,joins:0,
+    isUnlock:()=>true,getCurrentStage:()=>[theater.stage?{id:theater.stage}:null,0],isBossStage:()=>theater.stage===8,
+    getRoleInfo:(bf,id)=>bf==='bf' && id===42?theater.joined:undefined,getMyLegionField:()=>({lines}),
+    openBattleFieldScene:async()=>{theater.joins++;theater.joined={bossBattleCnt:state.dayBattleNum};pages.scene=scene;},
+    bossData:{isOpen:true,openBossUI(bf,legion,line,id){
+      assert.deepEqual([bf,legion,line,id],['bf',9,5,507]);
+      this.monsterId=id;pages.dragon=entry;
+    }}};
+  const ui={findOpen:k=>pages[k],get viewParams(){return Object.fromEntries(['scene','dragon'].filter(k=>pages[k]).map(k=>[k,{cfg:k,ui:pages[k],showing:true}]));},
+    closeUI:async v=>{delete pages[v.cfg];},openAwaitLoad:async(k,id)=>{pages[k]=k==='fashion'?{fashionId:id,view:{btn_equip:equip}}:entry}}, equip={};
   const cc={Vec3:class{},Vec2:class{constructor(x,y){this.x=x;this.y=y}},EventTouch:class{},
     Node:{EventType:{TOUCH_START:'start',TOUCH_MOVE:'move',TOUCH_CANCEL:'cancel'}}};
   // 橙符会在读取手牌时检查鬼仆的被动技能，不能延后初始化鬼仆。
@@ -46,21 +55,27 @@ async function run(kind,type,source,stage,monster){
     compSkillAssistant:{allSkills:new Map([[340620,{}]])},getComponent:()=>null});
   comp.cardList.push({cardData:{cardState:1,cardId:21000,uid:88},skillId:21001});
   const data={SkillCfg:{getById:()=>({skillFunctionType:3})},
-    SkillBookCfg:{getById:id=>({type:id===21000?1:2,elementalType:1,quality:4})}};
-  const g={ROLE:{id:42,activity:{worldBoss:new Set([1003]),activityBoss:new Set([6005])},legionShipping:{times:0}},
+    SkillBookCfg:{getById:id=>({type:id===21000?1:2,elementalType:1,quality:4})},
+    TheaterMonsterCfg:{list:[{id:104,type:1,group:5},{id:199,type:9,group:1,stageId:101},{id:507,type:9,group:5,stageId:101}]},
+    FinalDayCfg:{getById:id=>id===101?{id,bossId:101,chance:3}:null},CommonBossCfg:{getById:id=>({id,monster:[monster]})}};
+  const g={ROLE:{id:42,activity:{worldBoss:new Set([1003]),activityBoss:new Set()},legion:{legionId:9},legionShipping:{times:0}},
     System:{import:async()=>({SystemCardLogic:'logic',Vector2:cc.Vec2,BattleConst:{HERO_INIT_POS:{clone:()=>({})}},activityHelper,viewHelper:{battlePosToGlobal:(_,p)=>p},BattleState:{Running:1},CardItemState:{Common:1},
       battleHelper:{getLocalHeroIndex:()=>0,getEvolutionSkillId:()=>111145,battleSkillViewIndicatorFixBattlePos:p=>p}})}};
-  const h={ui:()=>ui,configuration:()=>({cfg,cc,data}),battleCfg:async()=>b,home:async()=>{},bounded:x=>x,
-    waitPage:async k=>pages[k],wait:async fn=>assert.ok(fn()),click:async btn=>{
-      if(btn===entry.view.button_fight){pages.battle=battle;actions.push('fight');}
-      else if(btn===result.view.btn_back){pages.home={};delete pages.result;actions.push('back');}
+  const h={ui:()=>ui,configuration:()=>({cfg,cc,data}),battleCfg:async()=>b,home:async()=>{assert.ok(!pages.scene,'没退出战场就回大厅');if(kind==='dragon')delete pages.dragon;},bounded:x=>x,
+    waitPage:async k=>pages[k],wait:async fn=>{const v=fn();assert.ok(v);return v;},click:async btn=>{
+      if(btn===entry.view.button_fight){if(kind==='dragon'){delete pages.scene;delete pages.dragon;}pages.battle=battle;actions.push('fight');}
+      else if(btn===result.view.btn_back){
+        pages.home={};delete pages.result;actions.push('back');
+        if(kind==='dragon'){await theater.openBattleFieldScene();theater.bossData.openBossUI('bf',9,5,507);}
+      }
+      else if(btn===scene.view.button_close){assert.ok(!pages.dragon,'先关首领界面');delete pages.scene;}
       else if(btn===equip){
         const id=pages.fashion.fashionId;
         actions.push('wear'+id);g.ROLE.fashion.onUse.set(1,id);delete pages.fashion;
       }
       else assert.fail('意外点击');
     }};
-  const mod=()=>({isUnlock:()=>true,isRed:()=>true,getState:()=>1,worldBossInfo:entry.worldBossInfo,
+  const mod=name=>name==='LEGION_THEATER'?theater:({isUnlock:()=>true,isRed:()=>true,getState:()=>1,worldBossInfo:entry.worldBossInfo,
     isInCheckPoint:()=>false,legionShippingCfg:{challengeTimes:3},infoGD:{bossId:stage}});
   const api=make(g,h,{mod,bound:x=>x,active:x=>!!x,base:{configs:data,clock:{serverTime:Date.UTC(2026,11,20)}}});
   const args={kind,role:'42',day:'2026-12-20'};
@@ -126,6 +141,39 @@ async function run(kind,type,source,stage,monster){
     args.loadout={eye:410,links:[407,408],sanshi:0,artifact:5,temper:2,artifact_desire:1,zijin:true};
     assert.deepEqual(actions,[]);
   }
+  if(kind==='dragon'){
+    // 不能打时说清原因，而且不进战场。
+    const why=async()=>{const r=await call('prepare');assert.ok(!r.ready);assert.deepEqual(actions,[]);return r.message;};
+    theater.stage=6;assert.match(await why(),/未到开放时间（酆都战场周日/);
+    theater.stage=9;assert.match(await why(),/结算中/);
+    theater.stage=0;assert.match(await why(),/未到开放时间/);
+    theater.stage=8;theater.myBfId='';assert.match(await why(),/未参加本周酆都战场/);
+    theater.myBfId='bf';theater.isUnlock=()=>false;assert.match(await why(),/未加入阴司/);
+    theater.isUnlock=()=>true;theater.myBfInfo=null;assert.match(await why(),/次数未知/);
+    theater.myBfInfo={bossBattleCnt:3};assert.equal(await why(),'今日挑战次数已用完');
+    theater.myBfInfo={bossBattleCnt:0};theater.theaterCfg.monster=4;assert.match(await why(),/不是真龙/);
+    theater.theaterCfg.monster=5;
+    assert.equal(theater.joins,0);
+    // 概要是旧的：进战场才发现打满，退出后给出准确原因。
+    state.dayBattleNum=3;assert.equal(await why(),'今日挑战次数已用完');
+    assert.ok(theater.joins===1 && !pages.scene && !pages.dragon);
+    state.dayBattleNum=0;theater.joined=null;
+    const boss=lines.get(5);lines.delete(5);assert.match(await why(),/没有找到真龙/);lines.set(5,boss);
+    assert.ok(!pages.scene);
+    entry.view.button_fight=null;await why();
+    assert.ok(!pages.scene && !pages.dragon);
+    entry.view.button_fight={};
+    // 准备好后取消，或进场前次数变了：都不点挑战，并退出战场。
+    assert.ok((await call('prepare')).ready);
+    assert.ok(pages.scene && pages.dragon);
+    assert.equal((await call('stop')).state,'stopped');
+    assert.ok(!pages.scene && !pages.dragon);
+    assert.ok((await call('prepare')).ready);
+    theater.joined={bossBattleCnt:1};
+    await assert.rejects(call('start'),/进场前状态变化/);
+    assert.ok(!pages.scene && !pages.dragon);
+    assert.deepEqual(actions,[]);
+  }
   assert.ok((await call('prepare')).ready);
   if(kind==='ship'){
     skill.equipPlanId=3;
@@ -148,7 +196,15 @@ async function run(kind,type,source,stage,monster){
   assert.equal(JSON.stringify(autos),'[[[2],[1,2],false,true]]');
   assert.deepEqual([comp.inAuto,comp.node_ziDong.active,comp.node_shouDong.active],[false,false,true]);
   assert.deepEqual(actions,['fight',111100,'refresh111100'],source);
-  assert.equal((await call('poll')).books,1);
+  if(kind==='dragon'){
+    // 阴司典籍开局自动放的 1 阶十绝不算自己放的，不影响次数和万尸瀑对齐。
+    world.battleTime.battleTime=2;
+    world.battleSignal.battleUseSkill.fn(0,111100,{},{},false,111100,0);
+    world.battleTime.battleTime=1;
+  }
+  const polled=await call('poll');
+  assert.equal(polled.books,1);
+  assert.equal(polled.trace.filter(x=>x.kind==='auto_book').length,kind==='dragon'?1:0);
   assert.notEqual(system.onTick,originalTick);
   const logic=comp.cardLogic;
   logic.cardList=comp.cardList.map(item=>item.cardData);
@@ -185,11 +241,13 @@ async function run(kind,type,source,stage,monster){
   assert.equal(system.onTick,originalTick);
   assert.equal(world.battleSignal.cardAddSync.fn,null);
   assert.equal(actions.at(-1),'back');
+  assert.ok(!pages.scene && !pages.dragon || kind!=='dragon','结算后要退出重新打开的战场');
   state.dayBattleNum=1;g.ROLE.legionShipping.times=1;
   entry.view.node_red.active=false;
   // 三个首领都按最好成绩记分：免费次数打满，第二次照样能进。
   const again=await call('prepare');
   assert.equal(again.ready,true,kind);assert.equal(again.attempt,2,kind);
+  if(kind==='dragon')await call('stop');
   state.dayBattleNum=3;g.ROLE.legionShipping.times=3;
   assert.equal((await call('prepare')).message,'今日挑战次数已用完');
   args.manual=true;
@@ -201,14 +259,14 @@ async function run(kind,type,source,stage,monster){
   const sim={...world,battleSignal:{...signals,battleReadySignal:signal(),battleQuitSignal:signal(),
       battleResultSignal:signal(),battleUseSkill:signal()},addLoaderDefer(){},
       startBattle(){this.started=true},quitBattle(){this.closed=true}};
-  const table={getById:id=>({id,activityId:6005,monster:[monster]})};
+  const table={getById:id=>({id,monster:[monster]})};
   const factory={inBattle:()=>false,createBattle(t,options){
     assert.equal(t,type);sim.options=options;return sim;
   }};
   const original=g.System.import;
   const nodeFactory=async()=>({getComponent:()=>({init:async()=>{}})});
   const defs={BattleData:class{setValue(raw){Object.assign(this,raw)}}};
-  Object.assign(data,{LegionShippingBossCfg:table,WorldBossPointCfg:table,ActivityBossCfg:table});
+  Object.assign(data,{LegionShippingBossCfg:table,WorldBossPointCfg:table,CommonBossCfg:table});
   g.System.import=async name=>({...await original(name),BattleManager:{ins:factory},
     resolveUIBaseBackRef:()=>()=>{},Defer:class{resolve(){sim.battleSignal.battleReadySignal.fn()}},
     viewHelper:{createLegionShipBattleWorld:nodeFactory,createBattleWorld:nodeFactory,battlePosToGlobal:(_,p)=>p}});
@@ -235,7 +293,7 @@ async function run(kind,type,source,stage,monster){
 (async()=>{
   await run('ship',12,'货舫',101,4006);
   await run('spider',4,'山蜘蛛',2,4002);
-  await run('dragon',9,'真龙',1,4005);
-  console.log('通过：三种首领、橙符、结算、日常防重、次数耗尽时仍可本地演练');
+  await run('dragon',17,'真龙',101,4005);
+  console.log('通过：三种首领、酆都战场进出与提示、橙符、结算、日常防重、次数耗尽时仍可本地演练');
 })().catch(e=>{console.error(e);process.exitCode=1});
 

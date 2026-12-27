@@ -114,10 +114,16 @@ class PluginRuntime(QObject):
         self._next_summary = time.monotonic() + 3600
         from .runtime_memory import RuntimeMemoryMonitor
         self.memory_monitor=RuntimeMemoryMonitor()
+        from .keep_awake import KeepAwake
+        self.keep_awake=KeepAwake()
         from .blank_recovery import BlankScreenRecovery
         self.blank_recovery = BlankScreenRecovery(restart=self._restart_blank_game) if self.platform_name == '微信' and sys.platform == 'win32' else None
-        # 白屏黑屏恢复靠 Win32 截图+窗口激活，Mac 上暂不支持（游戏需手动重开）。
+        # 截图恢复靠 Win32 截图+窗口激活，只在 Windows 用；绘图环境丢失的检测和游戏内重启两个平台共用。
         self._recovery_job = None
+        from .graphics_recovery import GraphicsRecovery
+        self.graphics_recovery = (GraphicsRecovery(self.transport.graphics_lost, self._restart_lost_graphics)
+                                  if self.platform_name == '微信' and hasattr(self.transport, 'graphics_lost') else None)
+        self._graphics_job = None
         from .restart_resume import RestartResume
         self.restart_resume = RestartResume()
         if self.platform_name == '微信':
@@ -274,6 +280,10 @@ class PluginRuntime(QObject):
             async def cached_status(op, args):
                 return packet.get('status')
             await self._poll_passive_capture(cached_status, epoch)
+            if packet.get('matchError'):
+                self.season.note_match_missing({'why': '读取出错', 'error': packet['matchError']}, logging.WARNING)
+            elif packet.get('match') and not self.state.closing and not self.session.stale(epoch):
+                self.season.set_match(packet['match'])
         else:
             await self._poll_passive_capture(read, epoch)
         try:
@@ -408,13 +418,16 @@ class PluginRuntime(QObject):
         if self.state.closing:
             return
         self._observe_restart_tasks()
+        self.keep_awake.update(self.automation.running and self.window.store.snapshot('ui')['ui'].get('keep_awake_on_ac', False))
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:
             return
         if self._controls_job is None or self._controls_job.done():
             self._controls_job = loop.create_task(self._sync_optional_controls())
-        if self.blank_recovery is not None and self.window.store.snapshot('ui')['ui'].get('blank_recovery', True):
+        recovery_enabled = self.window.store.snapshot('ui')['ui'].get('blank_recovery', True)
+        graphics = self.graphics_recovery
+        if self.blank_recovery is not None and recovery_enabled and not (graphics is not None and graphics.active):
             active = bool(self.state.installed) or self.automation.running or self.automation.busy or self.desire.busy
             self.blank_recovery.observe(active)
             if ((self._recovery_job is None or self._recovery_job.done())
@@ -422,6 +435,9 @@ class PluginRuntime(QObject):
                 self._recovery_job = loop.create_task(self._check_blank_game(active))
             if self.blank_recovery.restarting:
                 return
+        if (graphics is not None and recovery_enabled and graphics.due()
+                and (self._graphics_job is None or self._graphics_job.done())):
+            self._graphics_job = loop.create_task(self._check_graphics())
         if self._poll_job and not self._poll_job.done():
             return
         self._poll_job = loop.create_task(self.poll())
@@ -467,6 +483,88 @@ class PluginRuntime(QObject):
         self.window.action_label.setText(reason + '，正在重新打开游戏')
         await reopen_wechat_game(before_open=self.session.prepare_reopen,prepared=prepared)
         self._mark_reopened()
+
+    async def _check_graphics(self):
+        try:
+            await self.graphics_recovery.poll(
+                self.state.installed if self.transport.connected else None,
+                kicked=bool(self.wechat_reconnect and self.wechat_reconnect.event), closing=self.state.closing)
+        except (TimeoutError, ConnectionError, OSError, ContextDestroyed):
+            pass  # 游戏正忙或会话正在切换，下一轮再查。
+        except Exception as exc:
+            self.graphics_recovery.next_check = time.monotonic() + 30
+            LOG.warning('绘图环境检查未完成：%s', exc)
+
+    async def _wait_until(self, ready, timeout):
+        deadline = time.monotonic() + timeout
+        while not ready():
+            if self.state.closing or time.monotonic() >= deadline:
+                return False
+            await asyncio.sleep(0.2)
+        return True
+
+    async def _restart_lost_graphics(self):
+        """停下当前任务后在游戏内重启；失败时 Windows 改用窗口重开，Mac 提醒玩家手动重开。"""
+        session = self.state.installed
+        self._observe_restart_tasks()
+        self.restart_resume.arm()
+        reason = '正在重启游戏：绘图环境丢失，画面全黑'
+        LOG.warning('游戏绘图环境丢失已确认，停下当前任务后重启游戏')
+        self.state.stop_operation = True
+        self.state.blocked, self.state.blocked_session = reason, session
+        if self.automation.running:
+            self.automation.set_automation(False)
+        if self.desire.busy:
+            self.desire.request('stop')
+        self.window.action_label.setText(reason)
+        if not await self._wait_until(lambda: not self.automation.busy and not self.desire.busy, 120):
+            if self.state.closing:
+                return False
+            LOG.warning('当前任务120秒内未收尾，仍继续重启；未确认的操作不重发')
+        if self.state.installed != session:
+            # 等待期间玩家已手动重开。
+            self._mark_reopened()
+            return True
+        # 新会话几秒内就会就绪，先标记，之后手动重开也能接着托管。
+        self._mark_reopened()
+        try:
+            accepted = await self.transport.restart_in_game()
+        except (TimeoutError, ConnectionError, OSError, ContextDestroyed):
+            accepted = True  # 回执丢失不等于没重启，以会话是否变化为准，不重发。
+        if accepted and await self._wait_until(lambda: self.state.installed != session, 20):
+            LOG.info('游戏已重启，等待重新接入')
+            if self.blank_recovery is not None:
+                self.blank_recovery.next_check = time.monotonic() + 60
+            return True
+        if self.state.closing:
+            return False
+        LOG.warning('游戏内重启未生效：%s', '会话20秒内没有变化' if accepted else '微信没有提供重启接口')
+        if self.blank_recovery is not None and await self._reopen_lost_graphics():
+            return True
+        self._continue_after_failed_restart(session)
+        return False
+
+    async def _reopen_lost_graphics(self):
+        self.blank_recovery.reason = '绘图环境丢失'
+        self.blank_recovery.restarting = True
+        try:
+            await self._restart_blank_game()
+            return True
+        except Exception as exc:
+            LOG.warning('窗口方式重开失败：%s', exc)
+            return False
+        finally:
+            self.blank_recovery.next_restart = time.monotonic() + 300
+            self.blank_recovery.restarting = False
+
+    def _continue_after_failed_restart(self, session):
+        LOG.error('自动重启未成功，请手动关闭并重新打开游戏；本次不再自动尝试')
+        # 黑屏不影响后台执行：旧会话还在就让托管接着跑，等玩家手动重开。
+        if self.state.installed == session and self.state.blocked.startswith('正在重启游戏：'):
+            self.state.blocked, self.state.blocked_session = '', None
+            if 'daily' in self.restart_resume.pending and not self.automation.busy:
+                self.automation.set_automation(True)
+        self.window.action_label.setText('画面黑屏且自动重启未成功，请手动重新打开游戏')
 
     def _observe_restart_tasks(self):
         tasks = set()
@@ -543,6 +641,8 @@ class PluginRuntime(QObject):
         self.state.configured = None
         self._next_overlay_sync = 0
         self._next_controls_sync = 0
+        if not state['ui'].get('blank_recovery', True) and self.graphics_recovery is not None:
+            self.graphics_recovery.reset()
         if not state['ui'].get('blank_recovery', True) and self.blank_recovery is not None:
             if self._recovery_job and not self._recovery_job.done():self._recovery_job.cancel()
             self.blank_recovery.candidate = None
@@ -704,6 +804,9 @@ class PluginRuntime(QObject):
             await apply('血月', lambda: self.season.poll(config))
         elif self.season._injected and not config['bloodmoon']['stealth_mark']['enabled'] and self.season._marks:
             await apply('血月标注', lambda: self.season._sync_marks(config['bloodmoon']))
+        if (config['bloodmoon']['enabled'] and self.season._injected and self.season._hp_forecast
+                and not config['bloodmoon']['hp_forecast']['enabled']):
+            await apply('血月换鬼仆测试', lambda: self.season._sync_hp_forecast(config['bloodmoon']))
         if self.auction and not self.window.store.snapshot('ui')['ui'].get('auction_poll', False):
             await apply('拍卖', lambda: self.auction.poll(read_daily=False))
         if self.fengdu_auction and not self.window.store.snapshot('ui')['ui'].get('fengdu_auction_poll', False):
@@ -763,10 +866,9 @@ class PluginRuntime(QObject):
             self._overlay_error = True
 
     def _publish_battle_assist_timing(self, rows):
-        for key in ('battle_assist','control_chain'):
-            panel=self.window.pages.get(key)
-            if panel is not None and hasattr(panel,'set_timing_preview'):
-                panel.set_timing_preview(rows)
+        panel=self.window.pages.get('control_chain')
+        if panel is not None and hasattr(panel,'set_timing_preview'):
+            panel.set_timing_preview(rows)
 
     def _publish_zhongkui(self, status, stale=False):
         panel=self.window.pages.get('zhongkui')
@@ -782,7 +884,7 @@ class PluginRuntime(QObject):
             getter = getattr(self.transport, 'battle_assist_status', None)
             publish = self._publish_zhongkui
             empty = None
-        elif visible in (pages.get('battle_assist'), pages.get('control_chain')):
+        elif visible is pages.get('control_chain'):
             getter = getattr(self.transport, 'battle_assist_timing', None)
             publish = self._publish_battle_assist_timing
             empty = []
@@ -1235,6 +1337,10 @@ class PluginRuntime(QObject):
             self._recovery_job.cancel()
             try:await self._recovery_job
             except asyncio.CancelledError:pass
+        if self._graphics_job is not None and not self._graphics_job.done():
+            self._graphics_job.cancel()
+            try:await self._graphics_job
+            except asyncio.CancelledError:pass
         if self.auction is not None:
             await self.auction.close()
         if self.fengdu_auction is not None:
@@ -1261,6 +1367,8 @@ class PluginRuntime(QObject):
                 if hasattr(self.transport, 'season_call'):
                     try:
                         await self.transport.season_call('stop')
+                        if self.season._injected:
+                            await self.season.drain_events()
                     except Exception as exc:
                         LOG.warning('退出时停止血月标注失败：%s', exc)
                 try:
@@ -1281,6 +1389,7 @@ class PluginRuntime(QObject):
             self.service.shutdown(wait=True)
             self.state.installed = self.state.configured = None
             self.window.reset_session()
+            self.keep_awake.release()
             self._closed.set()
             LOG.info('游戏操作收尾完成，关闭插件窗口：平台=%s',self.platform_name)
             self.window.complete_shutdown()
@@ -1327,6 +1436,7 @@ class PluginRuntime(QObject):
             self.state.installed = self.state.configured = None
             self.window.set_operation_running(False)
             self.window.reset_session()
+            self.keep_awake.release()
             self._closed.set()
             LOG.info('游戏操作收尾完成，关闭插件窗口：平台=%s',self.platform_name)
             self.window.complete_shutdown()

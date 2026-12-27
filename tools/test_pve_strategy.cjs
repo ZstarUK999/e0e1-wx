@@ -14,9 +14,9 @@ const cards = [card,{...card,uid:2},{...card,id:31000,uid:3,element:2}];
 for (const type of [1,2,10,11,14,17,24,26,29]) {
   for (const mode of ['gate','boss']) if (!(mode==='gate' && type===10)) assert.equal(step({mode,type}).reason,'范围外');
 }
-const dragon = {type:9,source:'world-boss-cross-server',activity:6005,monster:4005};
+const dragon = {type:17,stage:101,source:'legion-theater',monster:4005};
 assert.equal(step(dragon).id,ten.id);
-assert.equal(step({...dragon,activity:6094}).reason,'范围外');
+assert.equal(step({...dragon,type:9}).reason,'范围外');
 assert.equal(step({...dragon,source:'activity'}).reason,'范围外');
 assert.equal(step({type:12,stage:101,source:'legion-shipping',monster:4006}).id,ten.id);
 assert.equal(step({stage:8,monster:4004}).id,ten.id);

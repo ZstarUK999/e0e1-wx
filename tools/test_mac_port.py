@@ -215,3 +215,46 @@ def test_is_mac_wmpf_main_path_only():
         "/Applications/WeChat.app/Contents/MacOS/WeChatAppEx.app/Contents/Frameworks/WeChatAppEx Helper.app/Contents/MacOS/WeChatAppEx Helper")
     assert not DebugEngine._is_mac_wmpf_main("/Applications/WeChat.app/Contents/MacOS/WeChat")
     assert not DebugEngine._is_mac_wmpf_main("")
+
+
+def test_mac_monitor_finds_packages_but_never_bulk_deletes(tmp_path, monkeypatch):
+    from package.monitor import paths as monitor_paths
+    from package.monitor.worker_files import MonitorFileMixin
+
+    monkeypatch.setattr(sys, "platform", "darwin")
+    root = monitor_paths.default_applet_packages_root(tmp_path)
+    assert root == tmp_path / ("Library/Containers/com.tencent.xinWeChat/Data/Documents/"
+                               "app_data/radium/Applet/packages")
+    package = root / "wx6d5e82c174635a48/78/game.wxapkg"
+    package.parent.mkdir(parents=True)
+    package.write_bytes(b"x")
+    worker = MonitorFileMixin()
+    worker.home_dir = tmp_path
+    # 配置成默认目录或别的目录，都要能找到微信的包。
+    for configured in (root, tmp_path / "custom"):
+        worker.root_path = str(configured)
+        worker.prepare_root_path()
+        assert list(worker.snapshot_dirs()[str(root)]) == ["wx6d5e82c174635a48/78"]
+    assert package.is_file()
+
+
+def test_windows_monitor_paths_unchanged(tmp_path, monkeypatch):
+    from package.monitor import paths as monitor_paths
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    radium = tmp_path / "AppData/Roaming/Tencent/xwechat/radium"
+    assert monitor_paths.default_applet_packages_root(tmp_path) == radium / "Applet/packages"
+    assert monitor_paths.default_users_root(tmp_path) == radium / "users"
+
+
+def test_memory_diagnostics_match_runtime_processes(monkeypatch):
+    from package.plugin_manager.runtime_memory import _is_wechat_runtime as match
+
+    monkeypatch.setattr(sys, "platform", "darwin")
+    bundle = "/Applications/WeChat.app/Contents/MacOS/WeChatAppEx.app/Contents"
+    assert match("WeChatAppEx", bundle + "/MacOS/WeChatAppEx")
+    assert match("WeApp", bundle + "/Frameworks/x/Helpers/WeApp.app/Contents/MacOS/WeApp")
+    assert not match("WeChat", "/Applications/WeChat.app/Contents/MacOS/WeChat")
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert match("WeChatAppEx.exe", r"C:\\x\\RadiumWMPF\\1\\WeChatAppEx.exe")
+    assert not match("WeChatAppEx.exe", r"C:\\x\\WXWork\\RadiumWMPF\\WeChatAppEx.exe")

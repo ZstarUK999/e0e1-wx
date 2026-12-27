@@ -18,10 +18,14 @@ class NativeUI{constructor(world){this.battleWorld=world;this.usedSpecialCardNum
  getSpeedUpConfig(){return [15,3];}isSpeedUpVisible(){return this.battleWorld.options.battleData.type===11 && this.usedSpecialCardNum>=15;}
  refreshSpeedUpButtonVisible(){this.speedUpNode.active=this.isSpeedUpVisible();}refreshSpeedNode(){} }
 // Execute the game's actual threshold method, rather than duplicating its condition in this test.
-const game=fs.readFileSync(process.env.PVE_GAME_SOURCE || path.join(__dirname,'../output/wx6d5e82c174635a48/65/subpackages/game/game.js'),'utf8');
-const gate=game.match(/r\.isSpeedUpVisible = (function\(\) \{[\s\S]*?)\}, r\.refreshSpeedUpButtonVisible/);
+// 优先用美化过的 65 版，没有时用最新导出的版本（自动导出的源码是压缩的）。
+const exported=path.join(__dirname,'../output/wx6d5e82c174635a48'),gameFile=v=>path.join(exported,v,'subpackages/game/game.js');
+const version=['65',...(fs.existsSync(exported)?fs.readdirSync(exported).filter(v=>/^\d+$/.test(v)).sort((a,b)=>b-a):[])].find(v=>fs.existsSync(gameFile(v)));
+const game=fs.readFileSync(process.env.PVE_GAME_SOURCE || gameFile(version || '65'),'utf8');
+const gate=game.match(/r\.isSpeedUpVisible\s*=\s*(function\(\)\s*\{[\s\S]*?)\},\s*r\.refreshSpeedUpButtonVisible/);
 assert(gate,'actual native Zhongkui speed gate');
-NativeUI.prototype.isSpeedUpVisible=new Function('C','return ('+gate[1]+'});')({advSubdue:11});
+const battleTypes=gate[1].match(/(\w+)\.advSubdue/)[1];
+NativeUI.prototype.isSpeedUpVisible=new Function(battleTypes,'return ('+gate[1]+'});')({advSubdue:11});
 const original=NativeUI.prototype.isSpeedUpVisible,originalConfig=NativeUI.prototype.getSpeedUpConfig;
 let monsterScans=0,cameraReads=0;
 const world={options:{battleData:{type:11},stageConfig:{phase:[7110201,7110202,7110203,7110204,7110205,7110206]}},battleTime:{timeScale:1,baseTimeScale:1},sceneEntity:{getComponent(){monsterScans++;return context;}},battleNode:{getComponentsInChildren(){cameraReads++;return [{camera:{worldToScreen(out,p){Object.assign(out,p);}},visibility:1}];}}};
@@ -94,9 +98,12 @@ assert(api.readStatus().monsters.length,'GUI scanning remains independent of in-
 assert.equal(api.snapshot().nodeCount,0);
 g.__e0e1GameOverlaysEnabled=true;update();assert(find('pve.panel'));
 // Lanterns are independent of the lowest-wave HP list and its count limit.
+class SkillCondCD{static getCooldown(recipe){return recipe.period;}}
 function lantern(id,phase,{elapsed=0,cd=14,target=true,tags={},executing=false}={}){
   const e=monster(id,phase);e.compMonster.config={name:'精英·提灯人',skill:[10006]};e.compBuffTags=tags;
-  const recipe={cdTimer:elapsed,preCond:{cond:[{getCooldown:()=>cd}]},getActiveSkillCfg:()=>({castType:1}),
+  // 一半用 v78 起的静态方法，一半用旧版实例方法。
+  const condition=id%2?new SkillCondCD():{getCooldown:()=>cd};
+  const recipe={period:cd,cdTimer:elapsed,preCond:{cond:[condition]},getActiveSkillCfg:()=>({castType:1}),
     executing,skillContexts:new Map([[1,{shareData:{skillEmitted:false}}]])};
   e.compSkillAssistant={allSkills:new Map([[10006,recipe]]),activeExecuting:executing,getTakeAim(context,active){
     assert.equal(context.shareData.source,e);assert.equal(active.castType,1);return target?{isValid:true}:null;

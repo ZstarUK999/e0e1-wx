@@ -1,3 +1,12 @@
+// 技能的冷却条件与当前周期。游戏 v78 起 SkillCondCD.getCooldown 由实例方法改成类的静态方法 getCooldown(recipe)，
+// 两种都要认；都没有时返回 null，由调用方按“读不到冷却”处理。battle_assist_runtime.js 共用。
+function readSkillCooldown(recipe) {
+  for(const condition of recipe?.preCond?.cond || []){
+    if(typeof condition?.getCooldown==='function')return {condition,period:condition.getCooldown()};
+    if(typeof condition?.constructor?.getCooldown==='function')return {condition,period:condition.constructor.getCooldown(recipe)};
+  }
+  return null;
+}
 // PvE presentation only. No service calls, action-log edits, RNG, or battle-result edits.
 function createPveAssistOverlay(g,cc,modules) {
   const ui=g.UIManager.ins,valid=n=>!!n && (typeof cc.isValid==='function'?cc.isValid(n,true):n.isValid!==false),num=v=>Number(v && v.toNumber?v.toNumber():v);
@@ -73,8 +82,7 @@ function createPveAssistOverlay(g,cc,modules) {
     }
     // Use the live condition that applies pre-CD, interval modifiers and
     // the native freeze/stun behavior. Never advance the battle clock here.
-    const condition=recipe?.preCond?.cond?.find(c=>typeof c.getCooldown==='function');
-    const cd=condition?.getCooldown(),elapsed=recipe?.cdTimer;
+    const cd=readSkillCooldown(recipe)?.period,elapsed=recipe?.cdTimer;
     if(!Number.isFinite(cd) || !Number.isFinite(elapsed) || !(scale>0))
       return {...monster,attack:'unknown',seconds:null,warning:false};
     const seconds=Math.max(0,cd-elapsed)/scale;

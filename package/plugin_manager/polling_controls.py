@@ -1,4 +1,6 @@
 """Explicit opt-in controls for optional background work."""
+import sys
+
 from PySide6.QtCore import QSignalBlocker
 from PySide6.QtWidgets import QCheckBox
 
@@ -33,7 +35,9 @@ def install_switches(pages, store):
         ('fengdu_auction', 'fengdu_auction_poll', '启用酆都拍卖与自动读取（关闭即停止购买）'),
         ('desire', 'desire_poll', '自动读取三尸库存（关闭后仍可手动操作）'),
         ('debug', 'memory_poll', '定期采集运行内存诊断（每5分钟）'),
-        ('global', 'blank_recovery', '检测持续白屏／黑屏或无响应并自动重开（仅微信）'),
+        # Mac 只有绘图环境丢失（全黑）能自动恢复，白屏和卡死还得手动重开。
+        ('global', 'blank_recovery', '检测黑屏并自动重启游戏（仅微信）' if sys.platform == 'darwin'
+         else '检测持续白屏／黑屏或无响应并自动重开（仅微信）'),
         ('daily', 'automation_overlay', '同步游戏内托管状态与浮层（关闭后停止同步及浮层定时器）'),
     ):
         if page in pages:

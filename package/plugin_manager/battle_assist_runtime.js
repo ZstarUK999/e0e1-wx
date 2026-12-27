@@ -10,7 +10,13 @@ function createBattleAssistRuntime(g, allowLanternAssist=false) {
   const LANTERN_SHOT=10006, LANTERN_PET_LEAD=.5, GENGGUI=407, WANXIANG=341500;
   const noPosition=new Set([110400,110800,110900,111000,111200]);
   const supported=new Set([110100,110200,110300,110400,110500,110600,110800,110900,111000,111200,111300,111400,111500,111600,111700]);
-  let config={enabled:false,shijue:false,books:{}}, modules=null, loading=null, timer=null;
+  const off=()=>({enabled:false,shijue:false,books:{}});
+  // base 是玩家在 PVE辅助里的设置；日常自己进场的那一局用 gateHold 临时接管堵门，不受这些开关影响。
+  // 「符咒自动管理」有自己的开关，同样不依赖 PVE辅助总开关。
+  // config 是合成后的生效配置：PVE辅助没开时只带堵门或符咒管理，不顺带打开控制链、十绝等其它功能。
+  const GATE_HOLD_TYPES=[6,27,10], GATE_HOLD_WAIT=60000;
+  let base=off(), gateHold=null;
+  let config=off(), modules=null, loading=null, timer=null;
   let pveOverlay=null;
   let destroyed=false, panel=null, label=null, cc=null, overlayWorld=null, dragPos=null, panelGraph=null, panelTransform=null, textTransform=null, buttonPressed=false, buttonBounds=null;
   const bindings=new Map();
@@ -293,6 +299,7 @@ function createBattleAssistRuntime(g, allowLanternAssist=false) {
   function success(b,skillId,start,end,manual,bookId,uid) {
     if(Number(bookId)===WANSHI)recordWanshi(b,skillId);
     if(autoGate(b)){modules.gate?.confirm(b,bookId,uid);return;}
+    modules.talisman?.confirm(b,uid);
     if(g.__e0e1BossDaily?.owns(b.world))return;
     bookId=Number(bookId);
     // All successful casts establish the interval baseline, including the
@@ -428,9 +435,9 @@ function createBattleAssistRuntime(g, allowLanternAssist=false) {
     const recipe=assistant?.typeSkills?.get(modules.cfg.SkillType?.ENERGY)?.[0];
     if(!recipe || recipe.cfg?.bookId!==340600 || recipe.executing || assistant.activeExecuting)return false;
     if(![0,1,2,3,4].some(i=>assistant.allSkills?.has(WANXIANG+i)))return false;
-    const cooldown=recipe.preCond?.cond?.find(c=>typeof c.getCooldown==='function');
-    if(!cooldown || !Number.isFinite(recipe.cdTimer) || !Number.isFinite(recipe.cd) || cooldown.holdTime>0)return false;
-    const period=cooldown.getCooldown();
+    const cooldown=readSkillCooldown(recipe);
+    if(!cooldown || !Number.isFinite(recipe.cdTimer) || !Number.isFinite(recipe.cd) || cooldown.condition.holdTime>0)return false;
+    const period=cooldown.period;
     if(!Number.isFinite(period) || recipe.cd>0 && recipe.cdTimer<period)return false;
     const shot=g.e0e1Perf?.measure?g.e0e1Perf.measure('battle.lantern.sync',nextLanternShot,null,[b,dt]):nextLanternShot(b,dt);
     if(!shot)return false;
@@ -502,6 +509,11 @@ function createBattleAssistRuntime(g, allowLanternAssist=false) {
       return;
     }
     if(ghostGateTick(b))return;
+    // 符咒与天书互不占用，和下面的控制链、十绝循环并行。
+    if(config.talisman?.enabled && modules.talisman && !b.talismanFailed){
+      try{modules.talisman.tick(b);}
+      catch(e){b.talismanFailed=true;console.error('[符咒自动管理] 本场已停止',e);}
+    }
     const time=now(b.world);
     if(tryLanternPet(b,dt,time))return;
     // Control-chain casts have priority over the optional energy-consuming Shijue loop.
@@ -586,6 +598,7 @@ function createBattleAssistRuntime(g, allowLanternAssist=false) {
   function unbind(b) {
     diagnostic('battle-unbind',b);
     try{modules.gate?.close(b,'战斗结束或解绑');}catch(e){console.error('[自动堵门]',e);}
+    try{modules.talisman?.close(b);}catch(e){console.error('[符咒自动管理]',e);}
     if(b.system.onTick===b.wrapper)b.system.onTick=b.original;
     try{b.world.battleSignal.battleUseSkill.off(b.onSuccess,b);}catch(_){}
     if(b.onWaitDie)try{b.world.battleSignal.showBossWaitDieLine?.off?.(b.onWaitDie,b);}catch(_){}
@@ -594,6 +607,8 @@ function createBattleAssistRuntime(g, allowLanternAssist=false) {
   }
   function removePanel(){if(valid(panel))panel.destroy();panel=label=null;panelGraph=panelTransform=textTransform=null;overlayWorld=null;buttonPressed=false;buttonBounds=null;}
   function renderOverlay() {
+    // 只为日常堵门临时接管时不显示 PVE辅助浮窗。
+    if(!base.enabled){removePanel();if(pveOverlay){pveOverlay.destroy();pveOverlay=null;}return;}
     if(typeof createPveAssistOverlay==='function' && cc && modules) {
       if(!pveOverlay)pveOverlay=createPveAssistOverlay(g,cc,modules);
       const b=[...bindings.values()].find(b=>acceptable(b.world) && b.world.getFightHero && b.world.getFightHero());
@@ -691,6 +706,7 @@ function createBattleAssistRuntime(g, allowLanternAssist=false) {
   function discover() {
     if(!modules || destroyed)return;
     const worlds=modules.manager.BattleManager.ins.getBattles();
+    expireGateHold(worlds);
     if(g.e0e1Perf)g.e0e1Perf.measure('battle.speed.sync',syncSpeed,null,[worlds]);
     else syncSpeed(worlds);
     for(const [w,b] of bindings)if(!worlds.includes(w) || !acceptable(w))unbind(b);
@@ -708,10 +724,26 @@ function createBattleAssistRuntime(g, allowLanternAssist=false) {
       diagnosticAt=wall;for(const b of bindings.values())diagnostic('heartbeat',b);
     }
   }
+  // 日常那一局的战场消失，或点了挑战却一直没进战斗时自动归还，避免之后手动进场也被接管。
+  function expireGateHold(worlds){
+    if(!gateHold)return;
+    if(!gateHold.world)gateHold.world=worlds.find(w=>GATE_HOLD_TYPES.includes(w.options.battleData?.type) && !w.options.isReplay)||null;
+    if(gateHold.world?!worlds.includes(gateHold.world):Date.now()-gateHold.at>GATE_HOLD_WAIT)
+      api.holdGate(false).catch(e=>console.error('[自动堵门]',e));
+  }
   const api={
-    async configure(value) {
+    configure(value){base=value || off();return api.apply();},
+    // 堵门日常开局前调用 true，结算或停止时调用 false。返回后堵门模块已就绪。
+    async holdGate(on){
+      if(!on && !gateHold)return;
+      gateHold=on?{at:Date.now(),world:null}:null;
+      await api.apply();
+      if(on && !(modules?.gate && gateHold))throw Error('自动堵门未就绪');
+    },
+    async apply() {
       const previousLantern=config.zhongkui?.lantern_auto_pet;
-      config=value || {enabled:false,shijue:false,books:{}};
+      config=base.enabled?base:{...off(),talisman:base.talisman,enabled:!!base.talisman?.enabled};
+      if(gateHold)config={...config,enabled:true,gate_auto:true};
       if(previousLantern!==config.zhongkui?.lantern_auto_pet)for(const b of bindings.values())b.lanternPetOverride=undefined;
       if(!config.enabled){syncSpeed([]);for(const b of [...bindings.values()])unbind(b);removePanel();if(pveOverlay){pveOverlay.destroy();pveOverlay=null;}if(timer!==null){clearInterval(timer);timer=null;}return;}
       await load();if(destroyed || !config.enabled)return;
@@ -719,11 +751,15 @@ function createBattleAssistRuntime(g, allowLanternAssist=false) {
       if(config.gate_auto && !modules.gate){
         const [line,hero]=await Promise.all(['boos-line-cut.ts','comp-hero.ts'].map(n=>g.System.import('chunks:///_virtual/'+n)));
         modules.energy=hero?.CompSkillEnergy;
-        modules.gate=createGateRuntime(g,modules,cc,line.BossLineCut);
+        if(!modules.gate)modules.gate=createGateRuntime(g,modules,cc,line.BossLineCut);
       }
       // 关掉自动堵门时丢弃各场的堵门状态；重新打开从新状态开始，不沿用旧的待确认或斩杀引用。
       if(!config.gate_auto && modules.gate)for(const b of bindings.values()){modules.gate.close(b,'关闭自动堵门');b.gateFailed=false;}
-      if(config.auto_speed && !modules.speedUi)modules.speedUi=await g.System.import('chunks:///_virtual/ui-battle-base.ts');
+      if((config.auto_speed || config.talisman?.enabled) && !modules.speedUi)modules.speedUi=await g.System.import('chunks:///_virtual/ui-battle-base.ts');
+      if(config.talisman?.enabled){
+        if(!modules.autoUse)modules.autoUse=(await g.System.import('chunks:///_virtual/system-card-auto-use.ts')).SystemCardAutoUse;
+        if(!modules.talisman)modules.talisman=createTalismanRuntime(g,modules,()=>config.talisman);
+      }else if(modules.talisman)for(const b of bindings.values()){modules.talisman.close(b);b.talismanFailed=false;}
       if(typeof createPveAssistOverlay==='function' && !modules.context) {
         const [context,subdue]=await Promise.all(['comp-battle-context.ts','ui-subdue-battle.ts'].map(n=>g.System.import('chunks:///_virtual/'+n)));
         modules.context=context;modules.subdue=subdue;
@@ -747,7 +783,7 @@ function createBattleAssistRuntime(g, allowLanternAssist=false) {
       const b=world?bindings.get(world):[...bindings.values()].find(x=>x.gate);
       return b && modules?.gate?{enabled:config.enabled && config.gate_auto===true,failed:!!b.gateFailed,...(modules.gate.status(b)||{})}:null;
     },
-    gateConfigured(){return config.enabled===true && config.gate_auto===true;},
+    gateConfigured(){return base.enabled===true && base.gate_auto===true;},
     // 「解锁3倍速按钮」打开且该战斗类型可加速（鬼门关、诡道深渊等）。
     speedAllowed(world){return !!(modules && config.enabled && config.auto_speed && speedEligible(world));},
     timingPreview(){
@@ -771,7 +807,7 @@ function createBattleAssistRuntime(g, allowLanternAssist=false) {
     },
     snapshot(){return [...bindings.values()].map(b=>({battleId:b.world.options.battleData.id,ghostGate:b.ghostGate?{status:b.ghostGate.status,cut:b.ghostGate.cut,name:b.ghostGate.name,maxWave:b.ghostGate.maxWave,cutAt:b.ghostGate.cutAt,quitAt:b.ghostGate.quitAt}:null,shijue:b.shijue,shijueCount:b.shijueCount,shijueLast:b.shijueLast,shijueFirst:b.shijueFirst,shijueDue:b.shijueDue,
       chains:[...b.chains].map(([id,s])=>({id,skillId:s.skillId,attackSkillId:s.attackSkillId,level:s.level,period:s.period,duration:s.duration,interval:s.interval,mode:s.mode,recommendedCount:s.recommendedCount,active:s.active,count:s.count,target:s.target,due:s.due,status:s.status}))}));},
-    destroy(){destroyed=true;config={enabled:false,shijue:false,books:{}};syncSpeed([]);if(timer!==null)clearInterval(timer);timer=null;for(const b of [...bindings.values()])unbind(b);removePanel();if(pveOverlay){pveOverlay.destroy();pveOverlay=null;}}
+    destroy(){destroyed=true;gateHold=null;base=off();config=off();syncSpeed([]);if(timer!==null)clearInterval(timer);timer=null;for(const b of [...bindings.values()])unbind(b);removePanel();if(pveOverlay){pveOverlay.destroy();pveOverlay=null;}}
   };
   return api;
 }

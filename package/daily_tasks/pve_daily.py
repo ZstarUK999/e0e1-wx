@@ -1,6 +1,7 @@
 """堵门玩法日常：鬼门关开战、诡道深渊、钟馗伏魔普通版（25 关）。
 
-战斗里的出牌交给「PVE辅助 → 自动堵门」；这里只决定什么时候进场、打哪一关、何时领奖。
+战斗里的出牌由自动堵门接管，只在日常自己进的这一局生效，与「PVE辅助 → 自动堵门」开关无关；
+这里只决定什么时候进场、打哪一关、何时领奖。
 每次调度最多开一局，打完把调度权交回，下一轮再看还要不要打。
 
 - 鬼门关：开战当天（北京时间 0 点到 20 点）用最高难度打一次；当天已打过（含手动）就不再打。
@@ -127,8 +128,6 @@ class PveDailyTask:
             if state.get("fought") or mine.get("fought"):
                 mine["fought"] = True
                 return False, "今天已打过，20:00 后领奖", _until(now, state.get("battle_end"))
-            if not state.get("gate"):
-                return False, "未开启「PVE辅助 → 自动堵门」，不进场", IDLE_SECONDS
             result = await self._battle(ctx, role, "legion", {})
             if result.get("state") == "done":
                 mine["fought"] = True
@@ -161,8 +160,6 @@ class PveDailyTask:
                     or (None if target else f"能打的关卡都已通关，剩 {state.get('ticket')} 张券留着"))
         if finished:
             return False, finished + await self._abyss_sweep(ctx, mine, state), tomorrow
-        if not state.get("gate"):
-            return False, "未开启「PVE辅助 → 自动堵门」，不进场", IDLE_SECONDS
         result = await self._battle(ctx, role, "abyss", {"stage": target.get("stage")})
         if result.get("state") != "done":
             return False, result.get("message") or "未进场", IDLE_SECONDS
@@ -205,8 +202,6 @@ class PveDailyTask:
                 result = await call("routine_pve_reward", {"kind": "zhongkui"})
                 return False, result.get("message") or "已领积分奖励", until_end
             return False, "本期已打过", until_end
-        if not state.get("gate"):
-            return False, "未开启「PVE辅助 → 自动堵门」，不进场", IDLE_SECONDS
         result = await self._battle(ctx, role, "zhongkui", {"cycle": state.get("cycle")})
         if result.get("state") != "done":
             return False, result.get("message") or "未进场", IDLE_SECONDS
@@ -221,7 +216,7 @@ class PveDailyTask:
         zhongkui = await call("routine_pve_state", {"kind": "zhongkui"})
         stamp = lambda t: datetime.fromtimestamp(float(t), BEIJING).strftime("%m-%d %H:%M") if t else "未知"
         phase = {"prepare": "备战", "start": "开战", "reward": "领奖", "end": "已结束", "none": "未开放"}
-        notes = ["自动堵门：" + ("已开启" if legion.get("gate") else "未开启（不会进场）")]
+        notes = []
         notes.append(f"鬼门关：{phase.get(legion.get('phase'), legion.get('phase'))}阶段，开战 {stamp(legion.get('battle_start'))}～"
                      f"{stamp(legion.get('battle_end'))}，今天已打 {legion.get('fought', 0)} 次"
                      + ("，有奖励可领" if legion.get("result_claim") or legion.get("rank_claim") else ""))

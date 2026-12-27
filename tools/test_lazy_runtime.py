@@ -30,9 +30,12 @@ def test_dependency_mapping_and_factory_isolation():
     assert operation_features('identity')==[]
     assert operation_features('configure',{'battle_assist':{'enabled':False}})==[]
     assert operation_features('configure',{'battle_assist':{'enabled':True}})==['battle_assist']
+    assert operation_features('configure',{'battle_assist':{'enabled':False,'talisman':{'enabled':True}}})==['battle_assist']
     assert operation_features('player_information')==['ui']
     assert operation_features('tomb_raid')==['ui','daily']
     assert operation_features('desire_compose_once')==['ui','desire']
+    assert operation_features('routine_pve_state')==['ui','routine','pve_daily']
+    assert operation_features('routine_pve_start')==['ui','routine','pve_daily','battle_assist']
     assert 'createDesireRuntime' not in factory_source('daily')
     assert 'function createDailyRuntime' not in factory_source('ui')
 

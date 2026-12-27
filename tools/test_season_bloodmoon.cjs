@@ -414,7 +414,7 @@ async function test(name, fn) { await fn(); console.log('PASS',name); }
     f.api.version='old-fixture';
     await f.run(vm.runInNewContext('(async()=>{'+source+'})()',f.context));
     const updated=f.context.e0e1Season;
-    assert.equal(updated.version,'2026-12-20-bloodmoon-resilience-v48');assert.notEqual(updated,f.api);
+    assert.equal(updated.version,'2026-12-26-bloodmoon-strike-button-v58');assert.notEqual(updated,f.api);
     assert.equal((await f.run(updated.march())).speed_up.times,1);
     assert.equal((await f.run(updated.speedUp({max_times:1}))).ok,false);
     assert.equal(f.sent.length,1);
@@ -918,21 +918,22 @@ async function test(name, fn) { await fn(); console.log('PASS',name); }
   await test('event-mode listeners detach on disable and mode switching never duplicates them',async()=>{
     const f=controlledFixture();f.enemy.planPower=[2000];
     await f.run(f.api.automationConfigure(autoConfig({mode:'event'})));
-    assert.equal(f.signals.buildingUpdated.size,1);assert.equal(f.signals.roleUpdated.size,1);assert.equal(f.listeners.size,1);
+    assert.equal(f.signals.buildingUpdated.size,1);assert.equal(f.signals.roleUpdated.size,1);assert.equal(f.listeners.size,2,'攻击监听 + 复盘日志监听');
     await f.run(f.api.automationConfigure(autoConfig({mode:'event'},{},{revision:2})));
-    assert.equal(f.signals.buildingUpdated.size,1);assert.equal(f.listeners.size,1);
+    assert.equal(f.signals.buildingUpdated.size,1);assert.equal(f.listeners.size,2);
     f.enemy.planPower=[500];f.signals.roleUpdated.emit();
     await f.run(f.api.automationConfigure(autoConfig({enabled:false,mode:'event'},{},{revision:3})));
     await advance(f,1000);assert.equal(f.packets.length,0);
-    assert.equal(f.signals.buildingUpdated.size,0);assert.equal(f.listeners.size,0);
+    assert.equal(f.signals.buildingUpdated.size,0);assert.equal(f.listeners.size,1,'只剩复盘日志监听');
     await f.run(f.api.automationConfigure(autoConfig({mode:'predictive'},{},{revision:4})));
-    assert.equal(f.listeners.size,0);assert.equal(f.packets.length,1);
+    assert.equal(f.listeners.size,1);assert.equal(f.packets.length,1);
     await advance(f,200);assert.equal(f.packets.length,2);
+    await f.run(f.api.stop());assert.equal(f.listeners.size,0,'停止后不留监听');
   });
   await test('event mode requires supported signals and an open map',async()=>{
     const f=controlledFixture();delete f.signals.buildingUpdated;
     await f.run(f.api.automationConfigure(autoConfig({mode:'event'})));
-    await advance(f,400);assert.equal(f.packets.length,0);assert.equal(f.listeners.size,0);
+    await advance(f,400);assert.equal(f.packets.length,0);assert.equal(f.listeners.size,1,'只有复盘日志监听');
     assert.match((await f.run(f.api.automationEvents())).attack_status,/事件监听不可用/);
     const h=controlledFixture(),find=h.ui.findOpen;
     h.ui.findOpen=function(cfg){return cfg.id==='SeasonMapUI'?null:find.call(this,cfg);};
@@ -1736,7 +1737,7 @@ async function test(name, fn) { await fn(); console.log('PASS',name); }
     assert.equal(attempts.length,3);
     await f.run(f.api.automationConfigure(autoConfig({enabled:false},{},{execution:'event',profile:'semi'})));
     f.me.state=1;f.signals.roleUpdated.emit();await advance(f,1000);
-    assert.equal(attempts.length,3);assert.equal(f.listeners.size,0);
+    assert.equal(attempts.length,3);assert.equal(f.listeners.size,1,'只剩复盘日志监听');
   });
   await test('guard uncertainty halts the loop; missing retreat receipt retries unless already marching',async()=>{
     const f=farmer();let attempts=0;
@@ -1962,14 +1963,247 @@ async function test(name, fn) { await fn(); console.log('PASS',name); }
     f.scene.sourceMap.navPath=(x1,y1,x2,y2)=>[{x:x1,y:y1},{x:x2,y:y2}];
     f.scene.sourceMap.BuildingTileMap=new Map([['1_1',{buildingCfg:{buildingName:'金鼎'}}],['2_2',{buildingCfg:{buildingName:'木鼎'}}],['3_3',{buildingCfg:{buildingName:'水鼎'}}]]);
   }
-  await test('full auto low energy: below the minimum falls back only when nobody is killable',async()=>{
-    const f=autoFixture();seekMap(f);f.me.energy=20;f.me.reTimes=0;
-    f.enemy.energy=5;   // an exhausted enemy is still beatable
-    await f.run(f.api.automationConfigure(autoArgs({min_energy:30})));
-    await advance(f,400);
-    assert.deepEqual(f.calls.map(c=>c[0]),['move'],'goes to kill instead of rebirth');
-    f.enemy.state=4;f.calls.length=0;await advance(f,2000);
-    assert.deepEqual(f.calls.map(c=>c[0]),['rebirth'],'nobody killable: fallback at once');
+  // 1_1 是我所在的节点：3 号正飞过来，eta 秒后到；far=true 时 3_3 有一个现成能打的人。
+  async function waitCase(eta,{far=true,auto={},steps=5}={}){
+    const f=autoFixture();seekMap(f);
+    f.module.getSeasonMapMarchTimeByLength=()=>steps;
+    f.data.roles.set(3,{id:3,name:'慢',lId:20,state:2,power:400,planPower:[400],energy:100});
+    f.data.moveInfos.set(3,{to:{x:1,y:1},start:90000,arrive:f.context.Date.now()+eta*1000});
+    if(!far)f.enemy.state=4;
+    await f.run(f.api.automationConfigure(autoArgs(auto)));await advance(f,400);
+    const ev=await f.run(f.api.automationEvents());
+    return {f,ev,moves:f.calls.filter(c=>c[0]==='move').map(c=>c[1].to.x+'_'+c[1].to.y)};
+  }
+  await test('full auto: does not sit waiting for a slow flyer when another kill is quicker',async()=>{
+    const slow=await waitCase(20);
+    assert.deepEqual(slow.moves,['3_3']);assert.match(slow.ev.auto.status,/^等人太慢，改去寻敌/);
+    const plan=JSON.parse(JSON.stringify(slow.ev.events)).find(e=>e.kind==='auto_plan').detail;
+    assert.equal(plan.stay.wait,20);assert(plan.score>plan.stay.rate);
+    const soon=await waitCase(4);
+    assert.deepEqual(soon.moves,[],'几秒内就到：留下来打');assert.match(soon.ev.auto.status,/本节点可杀 1 人$/);
+    const costly=await waitCase(8,{steps:40});
+    assert.deepEqual(costly.moves,[],'去别处更慢：留下来等');assert.match(costly.ev.auto.status,/等人飞来/);
+    const only=await waitCase(20,{far:false});
+    assert.deepEqual(only.moves,[],'没有别的目标：等他');
+    const off=await waitCase(20,{auto:{seek:false}});
+    assert.deepEqual(off.moves,[],'寻敌关闭时不离开');
+  });
+  await test('full auto: a node whose only enemy arrives long after me ranks below one I can hit at once',async()=>{
+    const f=autoFixture();seekMap(f);
+    f.module.getSeasonMapMarchTimeByLength=()=>5;
+    f.data.roles.set(3,{id:3,name:'慢',lId:20,state:2,power:400,planPower:[400],energy:100});
+    f.data.moveInfos.set(3,{to:{x:2,y:2},start:90000,arrive:f.context.Date.now()+25000});
+    await f.run(f.api.automationConfigure(autoArgs()));await advance(f,400);
+    assert.deepEqual(f.calls.filter(c=>c[0]==='move').map(c=>c[1].to.x),[3]);
+  });
+  // 主攻 = 双击过并且已经到过的 3_3，之后人回到 30_3（例如复活）。near / far 两个鼎各有一个能打的人，far 离我更近、收益更高。
+  async function mainCase({main=true,near=true,wait=400,threat=false}={}){
+    const f=autoFixture();f.me.state=1;f.me.energy=100;f.me.position={x:30,y:3};f.me.lId=10;
+    const extra=id=>f.data.roles.set(id,{id,name:'e'+id,lId:20,state:1,power:400,planPower:[400],energy:100});
+    extra(3);extra(4);f.enemy.state=4;const foes=[3,4].map(id=>f.data.roles.get(id));foes.forEach(role=>{role.state=4;});
+    f.data.buildings=new Map([['30_3',{ownerId:10,members:new Set([1])}],['3_3',{ownerId:20,members:new Set()}],
+      ['5_5',{ownerId:threat?10:20,members:new Set(near?[3]:[])}],['28_3',{ownerId:threat?10:20,members:new Set([4])}]]);
+    f.module.getSeasonMapMarchTimeByLength=steps=>steps;
+    f.scene.sourceMap.navPath=(x1,y1,x2,y2)=>Array.from({length:Math.abs(x1-x2)+1},(_,i)=>i===Math.abs(x1-x2)?{x:x2,y:y2}:{x:x1-i*Math.sign(x1-x2),y:y1});
+    f.scene.sourceMap.BuildingTileMap=new Map([...f.data.buildings.keys()].map(k=>[k,{buildingCfg:{buildingName:'金鼎'}}]));
+    f.data.moveInfos.clear();f.uiCount=1e6;
+    await f.run(f.api.automationConfigure(autoArgs({gold_reserve:0},{speed_up:{enabled:true,max_times:0,interval_seconds:0}})));
+    if(main){
+      await f.run(f.api.target({x:3,y:3}));await advance(f,400);
+      f.me.position={x:3,y:3};f.data.buildings.get('30_3').members.delete(1);f.data.buildings.get('3_3').members.add(1);await advance(f,2000);
+      const ev=await f.run(f.api.automationEvents());
+      assert.deepEqual(JSON.parse(JSON.stringify([ev.march_target,ev.strike])),[{x:3,y:3},null],'到达后主攻保留，不会自己变成强攻');
+      f.me.position={x:30,y:3};f.data.buildings.get('3_3').members.delete(1);f.data.buildings.get('30_3').members.add(1);
+    }
+    f.calls.length=0;foes.forEach(role=>{role.state=1;});
+    if(threat){f.data.roles.set(9,{id:9,name:'boss',lId:20,state:1,power:5000,planPower:[5000],energy:100});f.data.buildings.get('30_3').members.add(9);}
+    await advance(f,wait);
+    return {f,ev:JSON.parse(JSON.stringify(await f.run(f.api.automationEvents()))),moves:f.calls.filter(c=>c[0]==='move').map(c=>c[1].to.x+'_'+c[1].to.y)};
+  }
+  await test('full auto seeks around the double-tapped main ding first, and crosses the map only after waiting',async()=>{
+    const plain=await mainCase({main:false});assert.equal(plain.moves[0],'28_3','没有主攻：照旧按收益选');
+    const main=await mainCase();assert.equal(main.moves[0],'5_5','有主攻：先去主攻附近');
+    const plan=main.ev.events.filter(e=>e.kind==='auto_plan').at(-1).detail;assert.equal(plan.tier,0);assert.equal(plan.seek.main,'3_3');
+    const hold=await mainCase({near:false,wait:5000});
+    assert.deepEqual(hold.moves,[]);assert.match(hold.ev.auto.status,/主攻附近没有可杀的人/);
+    const far=await mainCase({near:false,wait:11000});assert.equal(far.moves[0],'28_3','等了 10 秒仍没有才去远处');
+    // 手动飞去别处不改主攻；取消后恢复按收益选。
+    main.f.me.state=2;main.f.data.moveInfos.set(1,{to:{x:28,y:3},start:main.f.context.Date.now(),arrive:main.f.context.Date.now()+9000});
+    await advance(main.f,400);
+    assert.deepEqual(JSON.parse(JSON.stringify((await main.f.run(main.f.api.automationEvents())).march_target)),{x:3,y:3});
+    assert.equal((await main.f.run(main.f.api.target({clear:true}))).target,null);
+  });
+  await test('full auto retreats toward the main-attack ding instead of the far side',async()=>{
+    const away=await mainCase({threat:true,near:false});
+    assert.equal(away.moves[0],'5_5');assert.equal(away.ev.events.filter(e=>e.kind==='auto_plan').at(-1).detail.why,'避战撤离');
+    const plain=await mainCase({threat:true,near:false,main:false});assert.equal(plain.moves[0],'28_3');
+  });
+  await test('full auto low energy: revives at once when my node has nobody, instead of flying off weak',async()=>{
+    const run=async(auto,setup=()=>{})=>{const f=autoFixture();seekMap(f);f.me.energy=20;f.me.reTimes=0;f.enemy.energy=5;setup(f);
+      (await f.context.System.import('chunks:///_virtual/configs.ts')).SeasonConstantCfg.config.ReviveCountFree=3;
+      await f.run(f.api.automationConfigure(autoArgs({min_energy:30,...auto})));await advance(f,400);return f.calls.map(c=>c[0]);};
+    assert.deepEqual(await run({}),['rebirth'],'别的鼎有人可打也先复活');
+    assert.deepEqual(await run({},f=>{f.me.energy=30;}),['move'],'没低于设定值：照常寻敌');
+    assert.deepEqual(await run({},f=>{f.data.buildings.get('3_3').members.clear();f.data.buildings.get('1_1').members.add(2);}),[],'本节点有人可打：先打');
+    assert.deepEqual(await run({low_energy:'crash'}),['move'],'撞死模式不变');
+    const spent=f=>{f.me.reTimes=99;};
+    assert.deepEqual(await run({},spent),['move'],'免费次数用完：不为此吃复活丹');
+    assert.deepEqual(await run({},f=>{spent(f);f.enemy.state=4;}),['rebirth'],'全图没人可杀才按老规则复活');
+  });
+  await test('full auto seek: skips enemies our own side is already there to beat',async()=>{
+    // 3_3 有一个 400 战力的敌人；guard 是同在 3_3 的我方战力，2_2 另有一个敌人时可作备选。
+    const run=async({guard=0,enemies=1,other=false,marching=false,legion=10,relations,energy=100,free=0,wait=400}={})=>{
+      const f=autoFixture();seekMap(f);f.me.energy=energy;f.me.reTimes=0;f.enemy.energy=5;
+      (await f.context.System.import('chunks:///_virtual/configs.ts')).SeasonConstantCfg.config.ReviveCountFree=free;
+      f.uiCount=1e6;f.data.moveInfos.clear();f.module.getSeasonMapMarchTimeByLength=()=>3;
+      const add=(id,node,power,lId)=>{f.data.roles.set(id,{id,name:'r'+id,lId,state:1,power,planPower:[power],energy:100});f.data.buildings.get(node).members.add(id);};
+      for(let i=1;i<enemies;i++)add(20+i,'3_3',400,20);
+      if(other)add(30,'2_2',400,20);
+      if(guard){add(40,'3_3',guard,legion);
+        if(marching){f.data.buildings.get('3_3').members.delete(40);f.data.roles.get(40).state=2;f.data.moveInfos.set(40,{to:{x:3,y:3},start:90000,arrive:f.context.Date.now()+1000});}}
+      await f.run(f.api.automationConfigure(autoArgs({gold_reserve:0},{speed_up:{enabled:true,max_times:0,interval_seconds:0},...(relations?{relations}:{})})));await advance(f,wait);
+      const look=JSON.parse(JSON.stringify((await f.run(f.api.automationEvents())).events)).find(e=>e.kind==='auto_look').detail;
+      return {calls:f.calls.map(c=>c[0]),status:(await f.run(f.api.automationEvents())).auto.status,to:f.calls.filter(c=>c[0]==='move').map(c=>c[1].to.x+'_'+c[1].to.y),look};
+    };
+    assert.deepEqual((await run()).to,['3_3']);
+    const held=await run({guard:600});
+    assert.deepEqual(held.to,[],'战力比我低但打得过的自己人在场，不去抢');assert.deepEqual(held.look.seek.guarded,['3_3']);
+    assert.match(held.status,/剩下 1 个鼎有自己人能打/);
+    // 与低耐力规则共存：有免费次数照常复活，用完了不为“被自己人占着”吃复活丹。
+    assert.deepEqual((await run({guard:600,energy:45,wait:25000})).calls,[]);
+    assert((await run({guard:600,energy:45,free:3,wait:25000})).calls.includes('rebirth'));
+    // 不重复扣分：自己人比我强但打不完时，收益按剩下的人算，不再减半。
+    const strong=await run({guard:1200,enemies:4}), alone=await run({enemies:3});
+    assert.equal(strong.look.seek.best[0].score,alone.look.seek.best[0].score);assert.equal(strong.look.seek.best[0].taken,1);
+    assert.deepEqual((await run({guard:600,other:true})).to,['2_2'],'去没有自己人的鼎');
+    assert.deepEqual((await run({guard:600,marching:true})).to,[],'自己人先到也一样');
+    assert.deepEqual((await run({guard:100})).to,['3_3'],'自己人打不过：照去');
+    assert.deepEqual((await run({guard:600,enemies:4})).to,['3_3'],'人多，自己人打不完：照去');
+    assert.deepEqual((await run({guard:600,relations:{legions:{},default:'enemy',priority:'weighted',neutral_weight:50,ally_threat:true,ally_cover:false}})).to,['3_3'],'关掉开关：不看自己人');
+  });
+  // 我在敌方鼎 5_5；唯一出口是己方 4_4，再往后是己方 2_2；另有己方 6_6 只在 twoDoors 时相邻。
+  async function exitCase({trapped=false,falling=false,raided=false,boss=false,twoDoors=false,free=3,auto={},reject=false,prey=false,wait=400}={}){
+    const f=autoFixture();f.me.state=1;f.me.energy=100;f.me.position={x:5,y:5};f.me.reTimes=0;f.enemy.state=4;
+    (await f.context.System.import('chunks:///_virtual/configs.ts')).SeasonConstantCfg.config.ReviveCountFree=free;
+    const own=(...ids)=>({ownerId:10,members:new Set(ids),curHP:1000,maxHP:1000});
+    f.data.buildings=new Map([['5_5',{ownerId:20,members:new Set([1])}],['4_4',own()],['2_2',own()],['6_6',own()],['8_8',{ownerId:20,members:new Set()}]]);
+    const add=(id,node,power,state=1)=>{f.data.roles.set(id,{id,name:'r'+id,lId:20,state,power,planPower:[power],energy:100});if(node)f.data.buildings.get(node).members.add(id);};
+    if(prey)add(5,'8_8',400);
+    f.scene.sourceMap.navPath=(x1,y1,x2,y2)=>{
+      const from=x1+'_'+y1,to=x2+'_'+y2,p=(...keys)=>keys.map(k=>({x:Number(k[0]),y:Number(k[2])}));
+      if(from!=='5_5')return to==='4_4' && from==='8_8' || from==='4_4'?p(from,to):[];
+      if(trapped)return [];
+      if(to==='4_4')return p(from,to);
+      if(to==='6_6')return twoDoors?p(from,to):p(from,'4_4',to);
+      return p(from,'4_4',to);
+    };
+    f.scene.sourceMap.searchProbabilityPath=(x1,y1,x2,y2)=>[{x:x1,y:y1},{x:x2,y:y2}];   // 不看归属的路线：服务器会拒
+    f.scene.sourceMap.BuildingTileMap=new Map([...f.data.buildings.keys()].map(k=>[k,{buildingCfg:{buildingName:'金鼎'}}]));
+    f.data.moveInfos.clear();f.uiCount=1e6;f.module.getSeasonMapMarchTimeByLength=()=>3;
+    if(reject)f.module.startMove=p=>{f.calls.push(['move',p]);return Promise.resolve({err:{error:'行军路线不通'}});};
+    await f.run(f.api.automationConfigure(autoArgs({gold_reserve:0,seek:prey,...auto},{speed_up:{enabled:true,max_times:0,interval_seconds:0}})));
+    await advance(f,700);const before=f.calls.length;
+    if(boss)add(9,'5_5',5000);
+    if(raided)add(7,'4_4',300);
+    if(falling)f.data.buildings.get('4_4').curHP=200;
+    if(raided)f.data.buildings.get('4_4').curHP=950;
+    await advance(f,wait);
+    const calls=f.calls.map(c=>c[0]==='move'?c[1].to.x+'_'+c[1].to.y:c[0]), ev=await f.run(f.api.automationEvents());
+    return {before,calls,status:ev.auto.status,risk:JSON.parse(JSON.stringify(ev.events)).filter(e=>e.kind==='exit_risk').map(e=>e.detail),f};
+  }
+  await test('full auto trapped: revives out when a strong enemy comes, and never spams impossible marches',async()=>{
+    const hit=await exitCase({trapped:true,boss:true});
+    assert.deepEqual(hit.calls,['rebirth']);assert.equal(hit.risk[0].risk,'trapped');
+    const broke=await exitCase({trapped:true,boss:true,free:0,wait:20000});
+    assert.deepEqual(broke.calls,[],'没有免费次数：不发走不通的行军，也不吃丹');assert.match(broke.status,/走不了/);
+    assert.deepEqual((await exitCase({trapped:true,prey:true,wait:5000})).calls,[],'刚被困先等一等');
+    assert.deepEqual((await exitCase({trapped:true,prey:true,wait:10500})).calls.slice(0,1),['rebirth'],'困 10 秒没人可打');
+    assert.deepEqual((await exitCase({trapped:true,wait:20000})).calls,[],'寻敌关闭且没有威胁：玩家自己决定');
+  });
+  await test('full auto leaves before its last way home falls',async()=>{
+    assert.deepEqual((await exitCase()).calls,[],'出口稳固：不动');
+    const cut=await exitCase({falling:true});
+    assert.equal(cut.before,0);assert(['2_2','6_6'].includes(cut.calls[0]),'撤到不会失守的己方鼎：'+cut.calls);assert.equal(cut.risk[0].risk,'cut');
+    assert(['2_2','6_6'].includes((await exitCase({raided:true})).calls[0]),'唯一出口正在被打');
+    assert.deepEqual((await exitCase({falling:true,twoDoors:true})).calls,[],'还有另一个稳固出口：不用撤');
+    assert.deepEqual((await exitCase({falling:true,auto:{avoid:false}})).calls,[],'避战关闭：不撤');
+  });
+  await test('full auto seek does not enter a node whose only way home is falling',async()=>{
+    const go=async hurt=>{const f=(await exitCase({prey:true,twoDoors:true,auto:{seek:false}})).f;f.calls.length=0;
+      f.me.position={x:4,y:4};f.data.buildings.get('5_5').members.delete(1);f.data.buildings.get('4_4').members.add(1);
+      if(hurt)f.data.buildings.get('4_4').curHP=200;
+      await f.run(f.api.automationConfigure(autoArgs({gold_reserve:0},{speed_up:{enabled:true,max_times:0,interval_seconds:0}})));await advance(f,400);
+      return f.calls.map(c=>c[0]==='move'?c[1].to.x+'_'+c[1].to.y:c[0]);};
+    assert.deepEqual(await go(false),['8_8']);assert(!(await go(true)).includes('8_8'));
+  });
+  await test('rejected marches back off instead of repeating',async()=>{
+    const r=await exitCase({boss:true,reject:true,wait:20000});
+    assert(r.calls.length>=2 && r.calls.length<=5,'20 秒内最多 5 次，实际 '+r.calls.length);
+    assert.equal(new Set(r.calls).size,r.calls.length,'同一个目的地不重发：'+r.calls);
+  });
+  await test('predictive speed-up waits out the cooldown and slows down when rejected',async()=>{
+    const run=async refuse=>{
+      const f=autoFixture();f.me.state=2;f.uiCount=1e6;f.data.moveInfos.set(1,{to:{x:3,y:3},start:90000,arrive:f.context.Date.now()+4000000});
+      (await f.context.System.import('chunks:///_virtual/configs.ts')).SeasonConstantCfg.config.MarchSpeedUpCD=2;
+      const at=[],service=f.manager.service;
+      f.manager.service=(fn,args)=>{if(fn!==f.rpc.moveSpeedUp)return service(fn,args);at.push(f.context.Date.now());
+        return Promise.resolve(refuse?{err:{code:350038,error:'行军加速CD中，请稍后再试'}}:{err:null,resp:{}});};
+      await f.run(f.api.automationConfigure(autoArgs({gold_reserve:0},{execution:'predictive',speed_up:{enabled:true,max_times:0,interval_seconds:0}})));
+      await advance(f,9000);return at.map((t,i)=>i?t-at[i-1]:0).slice(1);
+    };
+    const ok=await run(false);assert(ok.length>=3);assert(ok.every(g=>g>=2052 && g<=2300),'成功后按冷却发：'+ok);
+    const no=await run(true);assert(no.length>=3 && no.length<=6);assert(no.at(-1)>=1200,'连续被拒越等越久：'+no);
+  });
+  await test('full auto march: stops speeding up while someone I cannot beat is at or heading to the destination',async()=>{
+    // 出发时 3_3 没有威胁；出发后 boss 按 how 出现。remain 是出发后的剩余毫秒。
+    const run=async({how='none',remain=100000,auto={},target=false,power=5000,after,execution}={})=>{
+      const f=autoFixture();seekMap(f);f.uiCount=1e6;f.data.moveInfos.clear();f.module.getSeasonMapMarchTimeByLength=()=>100;
+      const speeds=()=>f.sent.filter(p=>p.fn===f.rpc.moveSpeedUp).length;
+      f.module.startMove=async p=>{f.calls.push(['move',p]);f.me.state=2;f.data.moveInfos.set(1,{to:{...p.to},start:f.context.Date.now(),arrive:f.context.Date.now()+remain});
+        f.data.roles.set(9,{id:9,name:'boss',lId:20,state:how==='there'?1:2,power,planPower:[power],energy:100});
+        if(how==='there')f.data.buildings.get('3_3').members.add(9);
+        if(how==='near')f.data.moveInfos.set(9,{to:{x:3,y:3},start:90000,arrive:f.context.Date.now()+40000});
+        if(how==='slow' || how==='fast')f.data.moveInfos.set(9,{to:{x:3,y:3},start:90000,arrive:f.context.Date.now()+300000});
+        return {err:null};};
+      await f.run(f.api.automationConfigure(autoArgs({gold_reserve:0,...auto},{...(execution?{execution}:{}),speed_up:{enabled:true,max_times:0,interval_seconds:0}})));
+      if(target)await f.run(f.api.target({x:3,y:3}));
+      await advance(f,400);
+      if(how==='fast')f.data.moveInfos.get(9).arrive-=200000;
+      f.signals.marchUpdated.emit();await advance(f,800);
+      const events=async()=>JSON.parse(JSON.stringify((await f.run(f.api.automationEvents())).events)).filter(e=>e.kind==='march_hold').map(e=>e.detail);
+      const out={f,speeds:speeds(),holds:await events()};
+      if(after){await after(f);out.later=speeds();out.laterHolds=await events();}
+      return out;
+    };
+    const holding=async(name,options)=>{const r=await run(options);assert.equal(r.holds.length,1,name);assert.equal(r.holds[0].hold,true,name);assert.equal(r.holds[0].by.name,'boss');return r;};
+    const free=async(name,options)=>{const r=await run(options);assert.equal(r.holds.length,0,name);assert(r.speeds>=1,name+'：照常加速');};
+    await free('目的地没有威胁');
+    const there=await holding('有强敌在场',{how:'there',after:async f=>{f.data.buildings.get('3_3').members.delete(9);await advance(f,1500);}});
+    assert.equal(there.speeds,0,'缓着时不加速');assert(there.later>there.speeds,'他走了就继续加速');assert.equal(there.laterHolds.at(-1).reason,'威胁已离开');
+    await free('预测模式：没有威胁',{execution:'predictive'});
+    const fast=await holding('预测模式：有强敌在场',{how:'there',execution:'predictive',after:async f=>{f.data.buildings.get('3_3').members.delete(9);await advance(f,1500);}});
+    assert.equal(fast.speeds,0);assert(fast.later>0,'预测模式：他走了就继续加速');
+    await holding('正飞过去且快到',{how:'near'});
+    await holding('飞过去的人在加速',{how:'fast'});
+    await free('慢慢飞、没加速、到得很晚',{how:'slow'});
+    await free('打得过的人',{how:'there',power:300});
+    await free('还很远：先照常加速',{how:'there',remain:400000});
+    await free('避战关闭',{how:'there',auto:{avoid:false}});
+    await free('玩家指定的目标',{how:'there',target:true});
+    const long=await run({how:'there',after:f=>advance(f,61000)});
+    assert(long.later>0,'最多缓 60 秒');assert.equal(long.laterHolds.at(-1).reason,'已缓满 60 秒');
+    assert.equal((await long.f.run(long.f.api.automationEvents())).march_target,null,'自己发的长途行军不会被当成手动指定');
+  });
+  await test('full auto seek: a lone target is discounted against a node with several',async()=>{
+    const f=autoFixture();seekMap(f);
+    [3,4].forEach(id=>f.data.roles.set(id,{id,name:'e'+id,lId:20,state:1,power:400,planPower:[400],energy:100}));
+    f.data.buildings.get('2_2').members=new Set([3,4]);   // 2_2 两个人但更远，3_3 一个人更近
+    f.scene.sourceMap.navPath=(x1,y1,x2,y2)=>Array.from({length:x2===3?6:24},(_,i)=>i?{x:x2,y:y2}:{x:x1,y:y1});
+    f.uiCount=1e6;f.data.moveInfos.clear();f.module.getSeasonMapMarchTimeByLength=steps=>steps;
+    await f.run(f.api.automationConfigure(autoArgs({gold_reserve:0},{speed_up:{enabled:true,max_times:0,interval_seconds:0}})));await advance(f,400);
+    const plan=JSON.parse(JSON.stringify((await f.run(f.api.automationEvents())).events)).find(e=>e.kind==='auto_plan').detail;
+    const score=Object.fromEntries(plan.seek.best.map(b=>[b.key,b.score]));
+    assert.equal(plan.key,'2_2');assert(score['3_3']*2>score['2_2'],'不打折的话会去单人鼎：'+JSON.stringify(score));
   });
   await test('full auto: under 50 energy falls back after 20s with nobody killable; above 50 only warns',async()=>{
     const f=autoFixture();seekMap(f);f.enemy.state=4;f.me.energy=45;f.me.reTimes=0;
@@ -2099,6 +2333,58 @@ async function test(name, fn) { await fn(); console.log('PASS',name); }
     assert.equal((await view()).march_target,null,'double tap again clears the target');
     await f.run(f.api.stop());assert.equal(proto.openBuilding.__e0e1Strike,undefined,'unhooked on stop');
   });
+  // 地图触摸层铺满全屏并先收到触摸，按 Cocos 的顺序派发：捕获监听在前，再到地图自己的监听。
+  function strikeButtonFixture(){
+    const f=overlayFixture();strikeMap(f);f.me.state=2;
+    class Vec3{constructor(x=0,y=0,z=0){Object.assign(this,{x,y,z});}}
+    f.cc.Vec3=Vec3;f.cc.Node.EventType.TOUCH_CANCEL='cancel';
+    f.cc.UITransform.prototype.convertToNodeSpaceAR=function(w,out){out.x=w.x-500;out.y=w.y-300;return out;};
+    const name=new f.cc.Node('name');
+    f.scene.sourceMap.BuildingTileMap.set('3_3',{buildingCfg:{buildingName:'水鼎'},getTopUI:()=>({buildingNameLabel:{node:name},node:name})});
+    const caught=[],map=[];
+    f.scene._touchNode={isValid:true,on(type,fn,target,capture){assert.equal(capture,true);caught.push({type,fn,target});},
+      off(type,fn,target,capture){const i=caught.findIndex(c=>c.type===type && c.fn===fn && c.target===target && capture);if(i>=0)caught.splice(i,1);}};
+    f.scene._mapScreenToWorld=(from,to)=>{to.x=from.x*2;to.y=from.y*2;};
+    const touch=(type,x,y,fingers=1)=>{
+      const e={type,getLocation:()=>({x,y}),getAllTouches:()=>Array(fingers).fill({})};
+      for(const c of caught.filter(c=>c.type===type)){c.fn.call(c.target,e);if(e.propagationImmediateStopped)break;}
+      if(!e.propagationImmediateStopped)map.push(type);
+    };
+    const view=async()=>JSON.parse(JSON.stringify(await f.run(f.api.automationEvents())));
+    return {...f,name,caught,map,touch,view,button:()=>f.find('e0e1_strike_button',name)};
+  }
+  await test('strike button on the map: a tap reaches it through the map touch layer and never reaches the map',async()=>{
+    const f=strikeButtonFixture();
+    await f.run(f.api.automationConfigure(autoConfig({win_rate:95},{enabled:false})));
+    f.touch('start',250,150);f.touch('end',250,150);assert.deepEqual(f.map,['start','end'],'no target: the map is untouched');
+    await f.run(f.api.target({x:3,y:3}));assert(f.button());assert.equal(f.caught.length,4);f.map.length=0;
+    f.touch('start',250,150);f.touch('move',251,150);f.touch('end',252,150);
+    assert.deepEqual((await f.view()).strike,{x:3,y:3});assert.deepEqual(f.map,[]);
+    f.touch('start',250,150);f.touch('end',250,150);assert.equal((await f.view()).strike,null,'tapping again cancels');
+    f.touch('start',250,150);f.touch('end',400,150);assert.equal((await f.view()).strike,null,'sliding off cancels the tap');
+    f.map.length=0;
+    f.touch('start',300,150);f.touch('move',300,151);f.touch('end',300,151);
+    assert.deepEqual(f.map,['start','move','end'],'beside the button the map works as usual');
+    f.touch('start',250,150,2);f.touch('end',250,150);assert.equal((await f.view()).strike,null,'two fingers are a pinch');
+    await f.run(f.api.target({clear:true}));assert.equal(f.caught.length,0,'unhooked with the button');
+    await f.run(f.api.target({x:3,y:3}));assert.equal(f.caught.length,4);
+    await f.run(f.api.stop());assert.equal(f.caught.length,0,'unhooked on stop');
+  });
+  await test('strike button in the overlay follows the main target; farming shows neither button',async()=>{
+    const f=strikeButtonFixture(),text=()=>f.find('bloodmoon_strike').children[0].getComponent(f.cc.Label).string;
+    for(const args of [autoConfig({win_rate:95},{enabled:false}),autoArgs()]){
+      await f.run(f.api.automationConfigure(args));await f.run(f.api.target({clear:true}));
+      f.find('bloodmoon_strike').handlers.end({});assert.equal((await f.view()).strike,null,'nothing to strike yet');
+      await f.run(f.api.target({x:3,y:3}));
+      f.find('bloodmoon_strike').handlers.end({});assert.deepEqual((await f.view()).strike,{x:3,y:3});assert.equal(text(),'停攻');
+      f.find('bloodmoon_strike').handlers.end({});assert.equal((await f.view()).strike,null);assert.equal(text(),'强攻');
+    }
+    const log=(await f.view()).events.filter(e=>e.kind==='strike_button');
+    assert(log.length>=6 && log.every(e=>e.detail.from==='悬浮窗'));
+    await f.run(f.api.automationConfigure(autoConfig({win_rate:95},{enabled:false},{profile:'farm'})));
+    await f.run(f.api.target({x:3,y:3}));
+    assert(!f.find('bloodmoon_strike'));assert(!f.button());
+  });
   await test('full auto goes to the marked target as soon as it can march, even past threats, then resumes normal play',async()=>{
     const f=autoFixture();const boss=strikeMap(f);
     f.data.buildings.get('1_1').members=new Set([1,9]);f.data.buildings.get('1_1').ownerId=20;  // threat at my node
@@ -2110,7 +2396,7 @@ async function test(name, fn) { await fn(); console.log('PASS',name); }
     f.me.position={x:3,y:3};f.data.buildings.get('1_1').members=new Set();f.data.buildings.get('3_3').members=new Set([1]);
     await advance(f,1600);
     const ev=JSON.parse(JSON.stringify(await f.run(f.api.automationEvents())));
-    assert.equal(ev.march_target,null,'reaching the target consumes it');
+    assert.deepEqual(JSON.parse(JSON.stringify(ev.march_target)),{x:3,y:3},'到达后仍是主攻');
   });
   await test('semi-auto also marches to a double-tapped target, and stops after reaching it',async()=>{
     const f=autoFixture();strikeMap(f);
@@ -2121,7 +2407,6 @@ async function test(name, fn) { await fn(); console.log('PASS',name); }
     assert.equal(moves.length,1);assert.deepEqual(JSON.parse(JSON.stringify(moves[0][1].to)),{x:3,y:3});
     f.me.position={x:3,y:3};f.data.buildings.get('3_3').members=new Set([1]);
     await advance(f,1600);
-    assert.equal((await f.run(f.api.automationEvents())).march_target,null);
     f.me.position={x:1,y:1};await advance(f,2000);
     assert.equal(f.calls.filter(c=>c[0]==='move').length,1,'no further marches once the target is done');
   });
@@ -2176,35 +2461,39 @@ async function test(name, fn) { await fn(); console.log('PASS',name); }
     await f.run(f.api.candidates());
     assert.equal((await f.run(f.api.automationEvents())).learned.tune.arrival,5);
   });
-  async function runBursts(f,n,firstOk){
+  async function runBursts(f,n,firstOk,kind='arrival'){
     for(let i=0;i<n;i++){
       const base=f.packets.length;
-      f.me.state=2;f.move.arrive=f.context.Date.now()+500;
+      const at=f.context.Date.now()+500;
+      if(kind==='battle'){f.me.state=3;f.module.getTimerByRole=()=>({startTime:at-5000,endTime:at});}
+      else{f.me.state=2;f.move.arrive=at;}
       await advance(f,600);
       const sent=f.packets.slice(base);
       sent.forEach((p,k)=>p.resolve(k===0 && firstOk || k===1 && !firstOk || sent.length===1?{err:null,resp:{}}:{err:{code:7,error:'no'},resp:{}}));
       await f.run(f.api.candidates());
     }
   }
-  await test('adaptive shots: 12 bursts won by the first shot switch arrivals to the early single shot',async()=>{
-    const f=controlledFixture();f.data.buildings.set('2_2',{members:new Set([2])});
-    await f.run(f.api.automationConfigure(autoConfig({calibrate:true,lead_ms:150,interval_ms:200,adaptive_shots:true})));
-    await runBursts(f,12,true);
-    assert.equal((await f.run(f.api.automationEvents())).timing.shot_modes.arrival,'early');
-    const base=f.packets.length;await runBursts(f,1,true);
-    assert.equal(f.packets.length-base,1,'single early shot');
-    const rows=JSON.parse(JSON.stringify((await f.run(f.api.candidates())).attack_requests));
-    assert.equal(rows[rows.length-1].shot,1);
+  await test('adaptive shots: arrivals always keep both shots',async()=>{
+    for(const firstOk of [true,false]){
+      const f=controlledFixture();f.data.buildings.set('2_2',{members:new Set([2])});
+      await f.run(f.api.automationConfigure(autoConfig({calibrate:true,lead_ms:150,interval_ms:200,adaptive_shots:true})));
+      await runBursts(f,13,firstOk);
+      assert.equal((await f.run(f.api.automationEvents())).timing.shot_modes.arrival,undefined);
+      const base=f.packets.length;await runBursts(f,1,firstOk);
+      assert.equal(f.packets.length-base,2);
+    }
   });
-  await test('adaptive shots: bursts won only by the second shot switch to the late single shot',async()=>{
-    const f=controlledFixture();f.data.buildings.set('2_2',{members:new Set([2])});
-    await f.run(f.api.automationConfigure(autoConfig({calibrate:true,lead_ms:150,interval_ms:200,adaptive_shots:true})));
-    await runBursts(f,12,false);
-    assert.equal((await f.run(f.api.automationEvents())).timing.shot_modes.arrival,'late');
-    const base=f.packets.length;await runBursts(f,1,false);
-    assert.equal(f.packets.length-base,1,'single late shot');
-    const row=JSON.parse(JSON.stringify((await f.run(f.api.candidates())).attack_requests)).pop();
-    assert.equal(row.shot,2);assert.equal(row.planned_send,row.event_at-150+20,'late shot = early time + gap');
+  await test('adaptive shots: battle-end bursts still switch to one early or one late shot',async()=>{
+    for(const firstOk of [true,false]){
+      const f=controlledFixture();f.me.position={x:1,y:1};
+      await f.run(f.api.automationConfigure(autoConfig({calibrate:true,lead_ms:150,interval_ms:200,adaptive_shots:true})));
+      await runBursts(f,12,firstOk,'battle');
+      assert.equal((await f.run(f.api.automationEvents())).timing.shot_modes.battle,firstOk?'early':'late');
+      const base=f.packets.length;await runBursts(f,1,firstOk,'battle');
+      assert.equal(f.packets.length-base,1,'single shot');
+      const row=JSON.parse(JSON.stringify((await f.run(f.api.candidates())).attack_requests)).pop();
+      assert.equal(row.shot,firstOk?1:2);
+    }
   });
   await test('adaptive shots are off by default',async()=>{
     const f=controlledFixture();f.data.buildings.set('2_2',{members:new Set([2])});
@@ -2212,6 +2501,209 @@ async function test(name, fn) { await fn(); console.log('PASS',name); }
     await runBursts(f,13,true);
     const base=f.packets.length;await runBursts(f,1,true);
     assert.equal(f.packets.length-base,2);
+  });
+
+  // ── 自己下一场的预估血量与换鬼仆记录 ──
+  async function hpFixture(testing=true){
+    const f=overlayFixture();f.me.state=1;f.me.energy=100;f.me.curHP=0;
+    const load=f.context.System.import, signal=f.exitSignal;
+    const defs=await load('chunks:///_virtual/define-index.ts'), data=await load('chunks:///_virtual/configs.ts');
+    defs.EBattleType={season:20};defs.EBattleTeamOpType={seasonEnergy:2,seasonHp:3};
+    data.SeasonConstantCfg.config.InitialStamina=100;data.SeasonConstantCfg.config.StaminaWeakness=[1,1];
+    data.BattleAttributeKey={HP_V:5};data.PetCfg={getById:id=>({407:{name:'更鬼'},412:{name:'玄冥'}})[id]};
+    class Arena {loadReplayData(){return Promise.resolve(this.reply);}}
+    const arena=new Arena();
+    f.module.replaySeasonBattleReport=async function(report){f.shown=await arena.loadReplayData({id:report.battleId});};
+    const extra={'battle-helper.ts':{battleHelper:{getAttributeValue:team=>[...team.values()][0].full}},
+      'module-manager.ts':{GET_MODULE:id=>id==='arena'?arena:null},'base-module.ts':{ModuleLocalType:{ARENA:'arena'}}};
+    f.context.System.import=async name=>extra[name.replace('chunks:///_virtual/','')] || load(name);
+    f.context.ROLE.pet={fightId:7,bag:new Map([[7,{id:7,cfgId:407}],[8,{id:8,cfgId:412,quality:7}]])};
+    const string=(node,child)=>{const n=f.find(node);const l=n && (child?n.children.find(c=>c.name===child):n);return l?l.getComponent(f.cc.Label).string:null;};
+    f.label=()=>string('当前血量');f.swapText=()=>string('bloodmoon_swap_pet','文字');f.ballText=()=>string('血月展开');
+    f.tone=()=>f.find('当前血量').getComponent(f.cc.Label).color.values.slice(0,3).join();
+    f.sentBefore=f.sent.length;
+    // 假时钟只在有待办定时器时推进，给脚本初始化各留一个空任务。
+    f.context.setTimeout(()=>{},0);await f.run(f.api.automationConfigure({enabled:true}));
+    f.context.setTimeout(()=>{},0);
+    if(testing)await f.run(f.api.hpForecast({on:true}));
+    f.tick=async ms=>{await advance(f,ms || 500);for(const fn of [...f.intervals.values()])fn();};
+    f.fight=async(after,exit)=>{f.me.state=3;await f.tick();Object.assign(f.me,after);f.me.state=after.state || 1;
+      signal.emit({other:2,isRobot:false,isMeAtk:true,isWin:true,...exit});await f.tick();await f.tick(1300);};
+    f.events=async kind=>JSON.parse(JSON.stringify((await f.run(f.api.automationEvents())).events)).filter(e=>e.kind===kind).map(e=>e.detail);
+    f.arena=arena;return f;
+  }
+  await test('next hp: inherited absolute hp over a limit that shrinks 1% per stamina',async()=>{
+    const f=await hpFixture();
+    assert.equal(f.label(),'血量 100%','满耐力且无继承血量按满血');
+    f.me.curHP=1000;await f.tick();assert.equal(f.label(),'血量 100%（1000）');
+    await f.fight({energy:95,curHP:475});
+    assert.equal(f.label(),'血量 50%（475）','475 / (1000×95%)');
+    f.me.energy=80;await f.tick();assert.equal(f.label(),'血量 59.3%（475）','同样的血，耐力越低百分比越高');
+    f.me.curHP=990;await f.tick();assert.equal(f.label(),'血量 100%（990）','超过上限按上限截断');
+    f.me.state=3;await f.tick();assert.equal(f.label(),'血量 战斗中');
+    f.me.state=4;await f.tick();assert.equal(f.label(),null,'半自动阵亡时不显示悬浮窗');f.me.state=1;await f.tick();
+    const [row]=await f.events('hp_battle');
+    assert.equal(row.start_text,'100%');assert.equal(row.next_text,'50%');assert.equal(row.hp_after,475);
+    assert.equal(row.result,'胜');assert.equal(row.energy_before,100);assert.equal(row.full_exact,true);
+    assert.equal(f.sent.length,f.sentBefore,'只读：不发任何请求');
+  });
+  await test('next hp: missing or uncalibrated data is never shown as an exact value',async()=>{
+    const f=await hpFixture();
+    f.me.energy=95;await f.tick();assert.equal(f.label(),'血量 未知（服务器未下发）');
+    f.me.curHP=800;await f.tick();assert.equal(f.label(),'血量 未校准（800）','中途接入时只有下界');
+    f.me.curHP=300;await f.tick();assert.equal(f.label(),'血量 ≤39.4%（300）','下界上限给出的是最大可能值');
+    f.me.planPower=[2000];await f.tick();assert.equal(f.label(),'血量 未校准（300）','换方案后旧样本作废');
+  });
+  function replay(f,pet,time){
+    const fighter=(id,full)=>({full,pet:{cfgId:id}});
+    f.arena.reply={isDefend:false,battleData:{type:20,
+      leftTeam:{roleId:2,team:new Map([[1,fighter(401,5)]]),options:new Map()},
+      rightTeam:{roleId:1,team:new Map([[1,fighter(pet,1000)]]),options:new Map([[2,90],[3,450]])}}};
+    return f.run(f.module.replaySeasonBattleReport({battleId:55,time:time/1000,winRoleId:1,statistic:new Map([[2,300]])}));
+  }
+  await test('pet swap: own replay decides whether the change applied without a revival',async()=>{
+    const f=await hpFixture();f.me.energy=95;f.me.curHP=600;await f.tick();
+    await f.fight({energy:90,curHP:450});
+    f.context.ROLE.pet.fightId=8;await f.tick();
+    const at=f.context.Date.now();await f.fight({energy:85,curHP:300});
+    assert.equal(f.label(),'血量 ≤58.8%（300）');
+    await replay(f,412,at);
+    let row=(await f.events('hp_replay')).pop();
+    assert.equal(row.matched,2);assert.equal(row.verdict,'换鬼仆后未复活即生效');assert.equal(row.pet_name,'玄冥');
+    assert.equal(row.start_hp,450);assert.equal(row.max_hp,900);assert.equal(row.start_percent,50);assert.equal(row.winner_hp,300);
+    await f.tick();assert.equal(f.label(),'血量 35.2%（300）','回放校准后变为准确值：300 / 850');
+    await replay(f,407,at);
+    row=(await f.events('hp_replay')).pop();assert.equal(row.verdict,'换鬼仆后未复活不生效');
+    assert.equal((await f.events('hp_pet_changed')).length,1);
+  });
+  await test('pet swap: a revival in between gives no verdict',async()=>{
+    const f=await hpFixture();f.context.ROLE.pet.fightId=8;await f.tick();
+    f.me.state=4;await f.tick();f.me.state=1;await f.tick();
+    const at=f.context.Date.now();await f.fight({energy:95,curHP:500});await replay(f,412,at);
+    const row=(await f.events('hp_replay')).pop();assert.equal(row.matched,1);assert.equal(row.verdict,'');
+  });
+  await test('back-to-back battles without an idle sample are recorded separately',async()=>{
+    const f=await hpFixture();f.me.curHP=1000;await f.tick();
+    let start=1;f.module.seasonMapFindBattleByRoleId=()=>({startTime:start,tId:2});
+    f.me.state=3;await f.tick();start=2;f.me.energy=95;f.me.curHP=570;await f.tick();
+    f.me.state=1;f.me.energy=90;f.me.curHP=270;await f.tick();await f.tick(1300);
+    const rows=await f.events('hp_battle');assert.equal(rows.length,2);
+    assert.equal(rows[0].settled,false);assert.equal(rows[1].start_text,'60%');assert.equal(rows[1].next_text,'30%');
+  });
+  await test('current hp is always in the overlay; test switch only adds the button, records and hooks',async()=>{
+    const f=await hpFixture(false);
+    assert.equal(f.label(),'血量 100%');assert.equal(f.swapText(),null);
+    assert(!Object.hasOwn(f.arena,'loadReplayData'));
+    f.me.curHP=1000;await f.tick();await f.fight({energy:95,curHP:475});
+    assert.equal(f.label(),'血量 50%（475）');assert.equal(f.tone(),'255,82,82','正好 50% 不满足玄冥条件');
+    f.me.curHP=600;await f.tick();assert.equal(f.tone(),'255,196,0');
+    f.me.curHP=900;await f.tick();assert.equal(f.tone(),'73,237,128');
+    assert.equal((await f.events('hp_battle')).length,0);
+    assert.equal((await f.run(f.api.swapPet())).message,'请先开启换鬼仆测试');
+    f.find('bloodmoon_collapse').handlers.end({});assert.equal(f.ballText(),'血月\n94.7%');
+    f.me.curHP=475;await f.tick();assert.equal(f.ballText(),'血月\n50%');
+    assert.equal(f.sent.length,f.sentBefore);
+  });
+  // ── 复盘日志 ──
+  const recapEvents=async f=>JSON.parse(JSON.stringify((await f.run(f.api.automationEvents())).events));
+  await test('recap log: phase, legions with relations, own state and battle result, all read-only',async()=>{
+    const f=await hpFixture({testing:false});
+    await f.run(f.api.automationConfigure(autoConfig({enabled:false},{},{revision:5,relations:{legions:{20:'ally'}}})));
+    f.enemy.lId=20;f.enemy.state=1;f.me.energy=88;f.me.curHP=700;await f.tick(6000);
+    await f.fight({energy:78,curHP:300},{buildingId:'1_1',isWin:false});
+    const rows=await recapEvents(f), of=kind=>rows.filter(e=>e.kind===kind).map(e=>e.detail);
+    assert.equal(of('battle_phase').at(-1).phase,'battle');
+    assert.equal(of('battle_legions').at(-1).legions.find(l=>l.id===20).relation,'ally');
+    assert.equal(of('configured').at(-1).relations.legions[20],'ally');
+    const [result]=of('battle_result');
+    assert.deepEqual([result.result,result.guard,result.node,result.other.id,result.other.lId,result.other.relation],['负',false,'1_1',2,20,'ally']);
+    const states=of('self_state');
+    assert(states.some(s=>s.to==='战斗'));assert.deepEqual([states.at(-1).to,states.at(-1).energy,states.at(-1).hp],['待命',78,300]);
+    const count=rows.length;await f.tick();await f.tick();
+    assert.equal((await recapEvents(f)).length,count,'没有变化就不重复记');
+    assert.equal(f.sent.length,f.sentBefore);
+  });
+  await test('recap log: every skipped enemy carries the reason, and the reason follows real selection',async()=>{
+    const f=controlledFixture();
+    await f.run(f.api.automationConfigure(autoConfig({mode:'event',win_rate:95},{},{relations:{legions:{20:'ally'}}})));
+    assert.equal(f.packets.length,0);
+    let row=(await recapEvents(f)).filter(e=>e.kind==='attack_skipped').at(-1);
+    assert.deepEqual([row.level,row.detail.rows[0].id,row.detail.rows[0].why],['DEBUG',2,'relation_ally']);
+    f.enemy.planPower=[5000];
+    await f.run(f.api.automationConfigure(autoConfig({mode:'event',win_rate:95},{},{revision:9})));
+    row=(await recapEvents(f)).filter(e=>e.kind==='attack_skipped').at(-1);
+    assert.equal(row.detail.rows[0].why,'win_rate');assert(row.detail.rows[0].win<5);
+    f.enemy.planPower=[500];f.signals.roleUpdated.emit();await advance(f,0);
+    assert.equal(f.packets.length,1);
+    const sent=(await recapEvents(f)).filter(e=>e.kind==='challenge_sent').at(-1).detail;
+    assert.equal(sent.target.relation,'enemy');assert(sent.target.win>=95);assert.equal(sent.self.power,1000);
+  });
+  await test('recap log: full auto records why it marched, what it rejected and every receipt',async()=>{
+    const f=autoFixture();seekMap(f);
+    f.data.roles.set(9,{id:9,name:'boss',lId:30,state:1,power:5000,planPower:[5000],energy:100});
+    f.data.buildings.get('2_2').members=new Set([9]);
+    await f.run(f.api.automationConfigure(autoArgs()));await advance(f,2500);
+    const rows=await recapEvents(f), plans=rows.filter(e=>e.kind==='auto_plan').map(e=>e.detail), marches=rows.filter(e=>e.kind==='auto_march').map(e=>e.detail);
+    assert.equal(plans[0].key,'3_3');assert.equal(plans[0].seek.threat,1);
+    assert.deepEqual([plans[0].seek.threats[0].key,plans[0].seek.threats[0].by.name],['2_2','boss']);
+    assert(marches.length>=2,'相同结果的行军回执每次都记');assert.deepEqual(marches.map(m=>m.n),plans.map(p=>p.n));
+    assert(rows.some(e=>e.kind==='auto_look' && e.detail.plan.key==='3_3'));
+  });
+  await test('recap log: farm records guard replies and the numbers behind each retreat',async()=>{
+    const f=farmer();await f.run(f.api.automationConfigure(farmConfig()));await advance(f,10);
+    f.incoming(3000);await advance(f,50);
+    const rows=await recapEvents(f), guard=rows.find(e=>e.kind==='farm_guard').detail, leave=rows.find(e=>e.kind==='farm_leave').detail;
+    assert.equal(guard.ok,true);assert.deepEqual([leave.reason,leave.battle_ms,leave.reserve_ms],['时间不足',5000,1000]);
+  });
+  await test('recap log: a warning that keeps repeating is logged again every 30s with its count',async()=>{
+    const f=controlledFixture();f.module.canAttack=()=>{throw Error('boom');};
+    await f.run(f.api.automationConfigure(autoConfig({interval_ms:1000})));await advance(f,35000);
+    const rows=(await recapEvents(f)).filter(e=>e.kind==='eligibility_error');
+    assert.equal(rows.length,2);assert(rows[1].detail.repeated>10);
+  });
+  await test('test switch off or stop removes the button and restores both hooks',async()=>{
+    for(const [off,removed] of [[f=>f.api.hpForecast({on:false}),1],[f=>f.api.stop(),2]]){
+      const f=await hpFixture();const listeners=f.listeners.size;
+      assert.equal(f.swapText(),'换玄冥');assert(Object.hasOwn(f.arena,'loadReplayData'));
+      await f.run(off(f));
+      assert.equal(f.swapText(),null);assert(!Object.hasOwn(f.arena,'loadReplayData'));
+      assert.equal(f.listeners.size,listeners-removed);
+      assert.equal((await f.run(f.api.diagnose())).hp_forecast.on,false);
+    }
+  });
+  function petPage(f,{reply=true,preopened=false,onOpen}={}){
+    const cfg=f.uiConfig.PetUI={id:'PetUI'}, pet=f.context.ROLE.pet, clicks=[], page={opens:0,closes:0,clicks};
+    let ui=null;const find=f.ui.findOpen;
+    const build=()=>{ui={petList:[...pet.bag.values()],curSelectId:pet.fightId,view:{list_pet:{set selectedId(i){ui.curSelectId=ui.petList[i].id;}},
+      btn_inParty:{interactable:true,enabledInHierarchy:true,node:{get activeInHierarchy(){return ui.curSelectId!==pet.fightId;},
+        emit(type){if(type==='end'){clicks.push(ui.curSelectId);if(reply)pet.fightId=ui.curSelectId;}}}}},close(){page.closes++;ui=null;}};};
+    f.ui.findOpen=c=>c===cfg?ui:find(c);
+    f.ui.open=c=>{assert.equal(c,cfg);page.opens++;build();if(onOpen)onOpen();};
+    if(preopened)build();
+    return page;
+  }
+  await test('swap button uses the native pet page once, then offers the previous pet back',async()=>{
+    const f=await hpFixture(), page=petPage(f), pet=f.context.ROLE.pet;
+    f.find('bloodmoon_swap_pet').handlers.end({});await f.tick();
+    assert.equal(pet.fightId,8);assert.deepEqual(page.clicks,[8]);assert.equal(page.opens,1);assert.equal(page.closes,1);
+    assert.equal(f.label(),'已换成玄冥');assert.equal(f.swapText(),'换回更鬼');
+    await f.tick(4100);assert.equal(f.label(),'血量 100%');
+    assert.equal((await f.events('hp_pet_changed')).length,1);
+    assert.equal((await f.run(f.api.swapPet())).swapped,true);
+    assert.equal(pet.fightId,7);assert.equal(f.swapText(),'换玄冥');
+    assert.equal(f.sent.length,f.sentBefore,'插件自己不发请求');
+  });
+  await test('swap button never clicks in battle and never retries an unconfirmed click',async()=>{
+    let f=await hpFixture(), page=petPage(f);
+    f.me.state=3;assert.match((await f.run(f.api.swapPet())).message,/战斗/);assert.equal(page.opens,0);
+    f=await hpFixture();page=petPage(f,{onOpen:()=>{f.me.state=3;}});
+    assert.match((await f.run(f.api.swapPet())).message,/已进入战斗/);assert.equal(page.clicks.length,0);assert.equal(page.closes,1);
+    f=await hpFixture();page=petPage(f,{reply:false,preopened:true});
+    const result=await f.run(f.api.swapPet());
+    assert.equal(result.uncertain,true);assert.equal(page.clicks.length,1);
+    assert.equal(page.opens+page.closes,0,'玩家自己开着的鬼仆页不关');
+    f=await hpFixture();f.context.ROLE.pet.bag.delete(8);page=petPage(f);await f.tick();
+    assert.equal(f.swapText(),'没有玄冥');assert.equal((await f.run(f.api.swapPet())).swapped,false);assert.equal(page.opens,0);
   });
   console.log('Original UI eligibility source: '+(process.env.BLOODMOON_GAME_SOURCE || (originalSpeedCheck ? 'verified from output game.js' : 'not available; fallback fixture')));
   console.log('All offline bloodmoon JS fixtures passed');

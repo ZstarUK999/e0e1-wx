@@ -172,6 +172,58 @@ async function seasonInsight(g, op, args) {
   const m=g.seasonModule || (await chunk('module-manager.ts')).GET_MODULE((await chunk('base-module.ts')).ModuleLocalType.SEASON);
   if(op==='live_roster' && !m?.isInSeasonScene?.())return null;
   const configs=await chunk('configs.ts');
+  if(op==='match_legions'){
+    // 读不到时返回 {why} 说明卡在哪一步，日志里能直接看出原因。
+    const none=(why,detail)=>({why,...detail});
+    // 玩家打开血月匹配结果页面后，游戏会把名单留在内存里；这里只读那份，不发请求。只认今天这一场。
+    const myId=Number(g.ROLE?.legion?.legionId)||0;
+    const now=Number((await chunk('date-util.ts'))?.default?.serverTime)||0;
+    if(!m || myId<=0 || now<=0 || typeof m.getCurrentBattleTimeId!=='function' ||
+      typeof m.getSeasonBattleTime!=='function')return none('游戏模块未就绪',{selfId:myId});
+    const bTimeId=Number(m.getCurrentBattleTimeId())||0;
+    const dayStart=bTimeId>0?Number(m.getSeasonBattleTime(m.getCurrentSeasonId?.(),bTimeId))||0:0;
+    if(dayStart<=0 || now<dayStart || now>=dayStart+86400000)return none('今天没有血月',{bTimeId});
+    const battleType=configs.SeasonBattleTimeCfg?.getById(bTimeId)?.battleType;
+    if(defs.SeasonBattleFieldType && battleType===defs.SeasonBattleFieldType.MINHE)return none('今天是冥河，不按阴司设置',{bTimeId});
+    const ownWar=String(m.getSeasonBattleWarId?.(bTimeId)||'').trim();
+    const warOf=row=>String(row?.warId||'').trim();
+    let found=null;
+    // 段位赛页面：全部分组的名单，取本阴司所在的那一组。上一场留下的缓存靠战场编号或读取时间排除。
+    const results=m._seasonMatchInfoCache?.resp?.result||[];
+    const mine=results.filter(row=>(row?.infos||[]).some(info=>Number(info?.id)===myId));
+    let match=null;
+    if(ownWar)match=mine.find(row=>warOf(row)===ownWar);
+    else{
+      const opened=Number(m.getSeasonBattleMatchStartTime?.(bTimeId))||0;
+      if(opened>0 && Number(m._seasonMatchInfoLastFetchAt)>=opened){
+        const secondary=m.shouldFilterSeasonMatchAsSecondary?.(bTimeId);
+        const rows=mine.length>1 && secondary!=null?mine.filter(row=>!!row.secondary===secondary):mine;
+        if(rows.length===1)match=rows[0];
+      }
+    }
+    if(match)found={warId:warOf(match),legions:match.infos};
+    // 突围赛、冠军赛页面：赛程快照里的分组。
+    if(!found){
+      const snapshot=m.competition?.snapshot;
+      const group=snapshot && (m.competition.groups?.(bTimeId)||[])
+        .find(row=>(row?.legions||[]).some(item=>Number(item?.legionId)===myId));
+      if(group && (!ownWar || !warOf(group) || warOf(group)===ownWar))
+        found={warId:warOf(group)||ownWar,legions:group.legions.map(item=>{
+          const info=snapshot.legions?.get?.(item.legionId);
+          return {id:item.legionId,name:info?.name,memberNum:info?.memberNum};
+        })};
+    }
+    if(!found)return none(results.length || m.competition?.snapshot?'名单里没有本场的本阴司分组':'还没打开过匹配结果页面',
+      {bTimeId,selfId:myId,ownWar,groups:results.length,mine:mine.map(warOf),competition:!!m.competition?.snapshot});
+    const rows=[];
+    for(const info of found.legions){
+      const id=Number(info?.id);
+      if(!Number.isSafeInteger(id) || id<=0 || id===myId)continue;
+      rows.push({id,name:String(info.name||''),members:Number(info.memberNum)||0});
+    }
+    if(!rows.length)return none('本场分组里没有对手',{bTimeId,warId:found.warId});
+    return {day:new Date(dayStart+8*3600000).toISOString().slice(0,10),bTimeId,warId:found.warId,selfId:myId,rows};
+  }
   if(op==='live_roster'){
     const map=m.getSeasonMapData?.();
     const warId=String(map?.id || '');

@@ -155,5 +155,37 @@ function fixture(){
   assert.equal(full.count,600);
   assert.ok(full.evicted>0);
   assert.equal(full.bytes,[...f.g.__e0e1Passive.replies.values()].reduce((sum,e)=>sum+e.bytes,0));
+  // 匹配结果：只读游戏页面留下的名单。
+  {
+    const day=Date.UTC(2026,11,25,16);   // 北京时间 2026-12-26 零点
+    const make=()=>{
+      const t=fixture(),original=t.g.System.import;t.now=day+13*3600000;
+      t.g.System.import=async n=>n.endsWith('date-util.ts')?{default:{get serverTime(){return t.now;}}}:original(n);
+      const info=(id,name)=>({id,name,memberNum:50+id%10});
+      t.result=[{warId:'w-other',infos:[info(7,'别组')]},{warId:'w-mine',infos:[info(42,'本阴司'),info(43,'甲'),info(44,'乙')]}];
+      Object.assign(t.module,{war:'w-mine',getCurrentBattleTimeId:()=>101,getCurrentSeasonId:()=>10,getSeasonBattleTime:()=>day,
+        getSeasonBattleMatchStartTime:()=>day+12*3600000,shouldFilterSeasonMatchAsSecondary:()=>false,
+        getSeasonBattleWarId(){return this.war;},_seasonMatchInfoCache:null,_seasonMatchInfoLastFetchAt:0});
+      t.open=at=>{t.module._seasonMatchInfoCache={err:null,resp:{result:t.result}};t.module._seasonMatchInfoLastFetchAt=at;};
+      t.read=async()=>JSON.parse(JSON.stringify(await t.call('match_legions')));
+      return t;
+    };
+    const t=make();
+    assert.equal((await t.read()).why,'还没打开过匹配结果页面');
+    t.open(t.now);
+    assert.deepEqual(await t.read(),{day:'2026-12-26',bTimeId:101,warId:'w-mine',selfId:42,
+      rows:[{id:43,name:'甲',members:53},{id:44,name:'乙',members:54}]});
+    t.module.war='w-new';assert.equal((await t.read()).why,'名单里没有本场的本阴司分组');
+    t.module.war='';assert.equal((await t.read()).warId,'w-mine','战场编号未同步时按读取时间认');
+    t.open(day+3600000);assert.equal((await t.read()).why,'名单里没有本场的本阴司分组');
+    t.module.war='w-mine';t.now=day+86400000;assert.equal((await t.read()).why,'今天没有血月');
+    t.now=day+13*3600000;t.role.legion.legionId=99;assert.equal((await t.read()).why,'名单里没有本场的本阴司分组');
+    const s=make();
+    s.module.competition={snapshot:{legions:new Map([[43,{name:'甲',memberNum:60}]])},
+      groups:id=>id===101?[{warId:'w-x',legions:[{legionId:7}]},{warId:'w-mine',legions:[{legionId:42},{legionId:43},{legionId:0}]}]:[]};
+    assert.deepEqual((await s.read()).rows,[{id:43,name:'甲',members:60}],'突围赛和冠军赛读赛程分组');
+    s.module.getCurrentBattleTimeId=()=>102;assert.equal((await s.read()).why,'今天是冥河，不按阴司设置');
+    assert.equal(t.sent.length+s.sent.length,0,'不发请求');
+  }
   console.log('PASS passive hook, no plugin requests, captured history/ranks/statistics/rosters, paged reports and account switch');
 })().catch(e=>{console.error(e);process.exitCode=1;});

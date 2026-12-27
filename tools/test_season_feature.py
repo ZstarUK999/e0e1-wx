@@ -144,6 +144,37 @@ def test_stealth_marks_follow_master_and_child_switch(app, tmp_path):
     assert ("stop", None) in transport.calls
 
 
+def test_hp_forecast_follows_switches_even_outside_the_battlefield(app, tmp_path):
+    transport = FakeTransport()
+    feature = build(transport, tmp_path)
+    sent = lambda: [c[1] for c in transport.calls if isinstance(c, tuple) and c[0] == "hpForecast"]
+
+    asyncio.run(feature.poll(config()))
+    assert sent() == []  # 默认关闭，不碰游戏
+    asyncio.run(feature.poll(config(hp_forecast={"enabled": True})))
+    feature._battle_live = False
+    asyncio.run(feature.poll(config(hp_forecast={"enabled": True})))
+    assert sent() == [{"on": True}]
+    asyncio.run(feature.poll(config(hp_forecast={"enabled": False})))
+    assert sent() == [{"on": True}, {"on": False}]
+
+
+def test_hp_events_are_listed_in_the_panel(app, tmp_path):
+    feature = build(FakeTransport(), tmp_path)
+    rows = [("hp_battle", {"n": 2, "other": 9, "result": "胜", "pet_name": "玄冥", "start_text": "≤70%",
+                           "next_text": "48.2%", "energy_after": 90}),
+            ("hp_replay", {"matched": 2, "pet_name": "更鬼", "start_percent": 66.1, "energy": 91,
+                           "predicted_text": "≤70%", "verdict": "换鬼仆后未复活不生效"}),
+            ("hp_pet_swap", {"ok": True, "message": "已换成玄冥"}), ("debug_trace", {"step": "x"})]
+    feature._display_automation({"stream_id": "s", "events": [
+        {"seq": i + 1, "kind": kind, "detail": detail} for i, (kind, detail) in enumerate(rows)], "cursor": 4})
+    text = feature.panel.hp_records.toPlainText()
+    assert len(text.splitlines()) == 3
+    assert "第 2 局 对玩家 9 胜：阵眼 玄冥，开局预估 ≤70%，下场 48.2%（耐力 90）" in text
+    assert "实际鬼仆 更鬼" in text and "结论：换鬼仆后未复活不生效" in text
+    assert "换鬼仆按钮：已换成玄冥" in text
+
+
 def test_config_partial_patch_keeps_sibling_values(app, tmp_path):
     store = PluginConfigStore(tmp_path / "plugin.json")
     store.set_bloodmoon({"speed_up": {"enabled": True}})
@@ -155,7 +186,8 @@ def test_config_partial_patch_keeps_sibling_values(app, tmp_path):
 def test_config_rejects_bad_values(app, tmp_path):
     store = PluginConfigStore(tmp_path / "plugin.json")
     for bad in ({"attack": {"power_ratio": 0}}, {"attack": {"max_battles": -1}},
-                {"flag_probe": {"refresh_seconds": 0}}, {"stealth_mark": {"enabled": 1}}):
+                {"flag_probe": {"refresh_seconds": 0}}, {"stealth_mark": {"enabled": 1}},
+                {"hp_forecast": {"enabled": 1}}, {"hp_forecast": {"enabled": True, "x": 1}}):
         with pytest.raises(ValueError):
             store.set_bloodmoon(bad)
 
@@ -507,14 +539,126 @@ def test_win_rate_and_relations_persist_and_reach_the_game(app, tmp_path):
             feature.store.set_bloodmoon(patch)
 
 
+def _match(day, *rows, war='w1', battle=101):
+    return {'day': day, 'bTimeId': battle, 'warId': war, 'selfId': 10,
+            'rows': [{'id': lid, 'name': name, 'members': 50} for lid, name in rows]}
+
+
+def _use_day(monkeypatch, day):
+    from package.plugin_manager import panels, store
+    from package.plugin_manager.features import season
+    for module in (panels, store, season):
+        monkeypatch.setattr(module, 'beijing_today', lambda: day)
+
+
+def test_match_result_fills_relations_which_last_only_that_day(app, tmp_path, monkeypatch):
+    _use_day(monkeypatch, '2026-12-26')
+    transport = FakeTransport()
+    feature = build(transport, tmp_path)
+    panel = feature.panel
+    relations = lambda: feature.store.snapshot()['bloodmoon']['relations']
+    poll = lambda: asyncio.run(feature.poll(feature.store.snapshot()))
+    sent = lambda: [p for call in transport.calls if isinstance(call, tuple) and call[0] == 'automationConfigure'
+                    for p in [call[1]]][-1]['relations']
+    names = lambda: [panel.relations_tree.topLevelItem(i).text(0) for i in range(panel.relations_tree.topLevelItemCount())]
+    # 总开关没开也能提前读取和设置。
+    assert '还没读到' in panel.match_status.text()
+    feature.set_match(_match('2026-12-25', (29, '昨天')))
+    assert names() == []
+    feature.set_match(_match('2026-12-26', (30, '甲'), (40, '乙')))
+    assert names() == ['甲', '乙'] and '2 个阴司' in panel.match_status.text()
+    combo = panel._relation_combos['30']
+    combo.setCurrentIndex(combo.findData('ally'))
+    assert (relations()['legions'], relations()['legions_day']) == ({'30': 'ally'}, '2026-12-26')
+    # 进场后的人数照常更新，本阴司不进表；重复读到同一份匹配结果不会盖掉。
+    panel.set_legions([{'id': 10, 'name': '本阴司', 'members': 9}, {'id': 30, 'name': '甲', 'members': 12}])
+    feature.set_match(_match('2026-12-26', (30, '甲'), (40, '乙')))
+    assert names() == ['甲', '乙'] and combo.item.text(1) == '12'
+    feature.store.set_bloodmoon({'enabled': True})
+    poll()
+    assert sent()['legions'] == {'30': 'ally'} and 'legions_day' not in sent()
+    # 次日：设置、对手表和游戏里的配置一起清空，其余规则保留。
+    feature.store.set_bloodmoon({'relations': {'neutral_weight': 30}})
+    _use_day(monkeypatch, '2026-12-27')
+    stale = feature.store.snapshot()
+    asyncio.run(feature.poll(stale))
+    assert sent()['legions'] == {} and sent()['neutral_weight'] == 30
+    assert (relations()['legions'], relations()['legions_day'], relations()['neutral_weight']) == ({}, '', 30)
+    assert names() == [] and '还没读到' in panel.match_status.text()
+    # 换了一场：旧对手换掉。
+    feature.set_match(_match('2026-12-27', (50, '丙'), war='w2', battle=102))
+    assert names() == ['丙']
+
+
+def test_relations_saved_before_dates_count_from_today_and_bad_dates_are_rejected(app, tmp_path, monkeypatch):
+    _use_day(monkeypatch, '2026-12-26')
+    feature = build(FakeTransport(), tmp_path)
+    feature.store.set_bloodmoon({'relations': {'legions': {'30': 'ally'}}})
+    asyncio.run(feature.poll(feature.store.snapshot()))
+    relations = feature.store.snapshot()['bloodmoon']['relations']
+    assert (relations['legions'], relations['legions_day']) == ({'30': 'ally'}, '2026-12-26')
+    # 关着插件过夜：第二天打开时旧设置不再显示，也不会带进新设置。
+    _use_day(monkeypatch, '2026-12-27')
+    panel = BloodmoonPanel(feature.store)
+    assert panel.relations_tree.topLevelItemCount() == 0
+    panel.set_match(_match('2026-12-27', (40, '乙')))
+    panel._relation_combos['40'].setCurrentIndex(panel._relation_combos['40'].findData('neutral'))
+    relations = feature.store.snapshot()['bloodmoon']['relations']
+    assert (relations['legions'], relations['legions_day']) == ({'40': 'neutral'}, '2026-12-27')
+    with pytest.raises(ValueError, match='有效日期'):
+        feature.store.set_bloodmoon({'relations': {'legions_day': '今天'}})
+
+
+def test_match_and_setting_changes_are_logged_for_review(app, tmp_path, monkeypatch, caplog):
+    _use_day(monkeypatch, '2026-12-26')
+    caplog.set_level('INFO', logger='plugin_manager')
+    feature = build(FakeTransport(), tmp_path)
+    assert '血月当前设置' in caplog.text
+    # 没读到：写明原因，同一原因只记一次。
+    for _ in range(3):
+        feature.set_match({'why': '还没打开过匹配结果页面', 'bTimeId': 101})
+    assert caplog.text.count('还没打开过匹配结果页面') == 1
+    # 读到：名单、编号和当时的关系都在一行里。
+    feature.set_match(_match('2026-12-26', (30, '甲'), (40, '乙')))
+    line = [r.getMessage() for r in caplog.records if '已读取今日血月匹配结果' in r.getMessage()]
+    assert len(line) == 1 and '甲' in line[0] and '"id": 40' in line[0] and '"relation": "enemy"' in line[0]
+    caplog.clear()
+    combo = feature.panel._relation_combos['30']
+    combo.setCurrentIndex(combo.findData('ally'))
+    changes = [r.getMessage() for r in caplog.records if '血月设置变更' in r.getMessage()]
+    assert len(changes) == 1 and '"relations.legions.30": [null, "ally"]' in changes[0]
+
+
+def test_last_events_are_logged_after_the_master_switch_goes_off(app, tmp_path, caplog):
+    caplog.set_level('INFO', logger='plugin_manager')
+    transport = FakeTransport()
+    feature = build(transport, tmp_path)
+    asyncio.run(feature.poll(config()))
+    original, batches = transport.season_call, [
+        {'ok': True, 'events': [{'seq': 1, 'kind': 'battle_result', 'detail': {'result': '胜'}}], 'cursor': 1},
+        {'ok': True, 'events': [{'seq': 2, 'kind': 'automation_stopped', 'detail': {}}], 'cursor': 2},
+        {'ok': True, 'events': [], 'cursor': 2}]
+    async def call(name, payload=None):
+        await original(name, payload)
+        return batches.pop(0) if name == 'automationEvents' else {'ok': True}
+    transport.season_call = call
+    asyncio.run(feature.poll(config(enabled=False)))
+    assert 'battle_result' in caplog.text and 'automation_stopped' in caplog.text
+    assert feature._event_cursor == 2 and not feature._injected
+
+
 def test_full_auto_settings_overlay_and_status(app, tmp_path):
     feature = build(FakeTransport(), tmp_path)
     panel = feature.panel
+    for profile, shown in (('farm', False), ('semi', True)):
+        panel.profile.setCurrentIndex(panel.profile.findData(profile))
+        assert panel.relations_box.isVisibleTo(panel) is shown and not panel.auto_box.isVisibleTo(panel)
     auto = feature.store.snapshot()['bloodmoon']['auto']
     assert auto == {'seek': True, 'avoid': True, 'revive': True, 'pill_limit': 10, 'min_energy': 30, 'low_energy': 'rebirth'}
     panel.profile.setCurrentIndex(panel.profile.findData('auto'))
     assert feature.store.snapshot()['bloodmoon']['profile'] == 'auto'
     assert panel.auto_box.isVisibleTo(panel) and panel.attack_box.isVisibleTo(panel)
+    assert panel.relations_box.isVisibleTo(panel)
     panel.auto_switches['avoid'].setChecked(False)
     panel.auto_min_energy.setValue(25)
     panel.auto_low_energy.setCurrentIndex(panel.auto_low_energy.findData('crash'))

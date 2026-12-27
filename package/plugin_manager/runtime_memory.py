@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import sys
 import time
 import psutil
 
@@ -20,13 +21,20 @@ HEALTH_EXPRESSION=r"""(() => {
 })()"""
 
 
+def _is_wechat_runtime(name, exe):
+    """是否为微信小程序运行时进程（含渲染、GPU 等子进程）。"""
+    if sys.platform=='darwin':
+        # Mac 的子进程各有名字（WeChatAppEx Helper、WeApp 等），按所在 bundle 识别。
+        return '/wechat.app/' in exe.lower() and '/wechatappex.app/' in exe.lower()
+    path=exe.lower().replace('/','\\')
+    return name.lower()=='wechatappex.exe' and 'radiumwmpf' in path and 'wxwork' not in path
+
+
 def process_memory():
     rows=[]
     for proc in psutil.process_iter(['pid','name','exe']):
         try:
-            if (proc.info.get('name') or '').lower()!='wechatappex.exe':continue
-            path=(proc.info.get('exe') or '').lower().replace('/','\\')
-            if 'radiumwmpf' not in path or 'wxwork' in path:continue
+            if not _is_wechat_runtime(proc.info.get('name') or '',proc.info.get('exe') or ''):continue
             info=proc.memory_info()
             rows.append({'pid':proc.pid,'privateBytes':getattr(info,'private',getattr(info,'pagefile',info.rss))})
         except (psutil.Error,OSError):continue

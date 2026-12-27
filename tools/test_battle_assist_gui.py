@@ -30,7 +30,6 @@ def test_shijue_count_interval_settings(tmp_path):
     panel.findChild(QSpinBox,'battle_assist.shijue.count').setValue(3)
     panel.findChild(QDoubleSpinBox,'battle_assist.shijue.interval').setValue(2.5)
     assert PluginConfigStore(store.path).snapshot()['battle_assist']['shijue_settings']=={'count':3,'interval':2.5}
-    assert window.pages['battle_assist'].findChild(QSpinBox,'battle_assist.shijue.count').value()==3
     window.deleteLater();app.processEvents()
 
 
@@ -41,7 +40,6 @@ def test_shijue_wanshi_sync_persists_and_defaults_off(tmp_path):
     app=QApplication.instance() or QApplication([]);store=PluginConfigStore(tmp_path/'sync.json');window=PluginWindow(store)
     window.pages['control_chain'].findChild(QCheckBox,'battle_assist.shijue_wanshi_sync').setChecked(True)
     assert PluginConfigStore(store.path).snapshot()['battle_assist']['shijue_wanshi_sync'] is True
-    assert window.pages['battle_assist'].findChild(QCheckBox,'battle_assist.shijue_wanshi_sync').isChecked()
     window.deleteLater();app.processEvents()
 
 
@@ -114,8 +112,12 @@ def test_gui_navigation_and_persistence(tmp_path):
     assert saved["books"]["110300"] == {"enabled": True, "count": 7, "interval": 3.25}
     assert saved["enabled"] is True and saved["shijue"] is True
     assert "shijue_running" not in saved
-    assert window.pages["battle_assist"].findChild(QSpinBox, "battle_assist.110300.count").value() == 7
-    assert window.pages["battle_assist"].findChild(QDoubleSpinBox, "battle_assist.110300.interval").value() == 3.25
+    # PVE辅助根页面不放控制链；在根页面保存也不能冲掉控制链的设置。
+    page = window.pages["battle_assist"]
+    assert page.findChildren(QSpinBox) == [] and page.findChildren(QDoubleSpinBox) == []
+    assert page.findChild(QCheckBox, "battle_assist.shijue") is None
+    page.findChild(QCheckBox, "battle_assist.auto_speed").setChecked(True)
+    assert store.snapshot()["battle_assist"] == {**saved, "auto_speed": True}
     window.deleteLater()
     app.processEvents()
 
@@ -143,7 +145,6 @@ def test_auto_interval_full_value_and_reset_sync(tmp_path):
     assert interval.text() == '释放间隔4.25秒'
     panel.findChild(QPushButton,'battle_assist.111600.reset_interval').click()
     assert interval.value()==0 and store.snapshot()['battle_assist']['books']['111600']['interval']==0
-    assert window.pages['battle_assist'].findChild(QDoubleSpinBox,'battle_assist.111600.interval').value()==0
     assert interval.text() == f'释放间隔{20/3}秒'
     panel.set_timing_preview([])
     assert interval.text() == f'释放间隔{20/3}秒'
@@ -250,3 +251,32 @@ def test_ghost_gate_finish_debug_only(tmp_path, monkeypatch):
     assert release.findChild(QCheckBox,'battle_assist.ghost_gate_finish') is None
     for panel in (root,chain,release):panel.deleteLater()
     app.processEvents()
+
+
+def test_talisman_keep_defaults_and_validation():
+    old=default_battle_assist();old.pop('talisman')
+    assert validate_battle_assist(old)['talisman']=={'enabled':False,'keep':{key:[4] for key in '1234'}}
+    part=default_battle_assist();part['talisman']={'enabled':True,'keep':{'1':[3,1,3],'2':[]}}
+    assert validate_battle_assist(part)['talisman']=={'enabled':True,'keep':{'1':[1,3],'2':[],'3':[4],'4':[4]}}
+    for bad in ({'enabled':1},{'keep':[]},{'keep':{'5':[1]}},{'keep':{'1':[5]}},{'keep':{'1':[True]}},{'keep':{'1':3}},{'count':1},None):
+        data=default_battle_assist();data['talisman']=bad
+        with pytest.raises(ValueError):validate_battle_assist(data)
+
+
+def test_talisman_page_saves_keep_choices_without_pve_assist_switch(tmp_path):
+    app=QApplication.instance() or QApplication([])
+    store=PluginConfigStore(tmp_path/'talisman.json');window=PluginWindow(store)
+    item=window.items['talisman']
+    assert item.text(0)=='符咒自动管理' and item.parent() is window.items['battle_assist']
+    panel=window.pages['talisman']
+    box=lambda element,quality:panel.findChild(QCheckBox,f'battle_assist.talisman.keep.{element}.{quality}')
+    assert [box(e,q).isChecked() for e in range(1,5) for q in range(1,5)]==[False,False,False,True]*4
+    panel.findChild(QCheckBox,'battle_assist.talisman.enabled').setChecked(True)
+    box(2,3).setChecked(True);box(4,4).setChecked(False)
+    # 其它页面保存不能冲掉保留设置。
+    window.pages['control_chain'].findChild(QSpinBox,'battle_assist.110300.count').setValue(4)
+    window.pages['zhongkui'].findChild(QSpinBox,'zhongkui.monster_count').setValue(7)
+    saved=PluginConfigStore(store.path).snapshot()['battle_assist']
+    assert saved['talisman']=={'enabled':True,'keep':{'1':[4],'2':[3,4],'3':[4],'4':[]}}
+    assert saved['enabled'] is False and saved['books']['110300']['count']==4
+    window.deleteLater();app.processEvents()

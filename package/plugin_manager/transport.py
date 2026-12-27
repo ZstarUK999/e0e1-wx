@@ -13,6 +13,7 @@ from pathlib import Path
 from package.mcp_control.cdp_client import LocalCdpClient
 from package.daily_tasks.scheduler import ExecutionUncertain, RetryableTaskError, TaskDeferredError
 from package.devtools.constants import MINIAPP_LOCATION_PROBE as LOCATION_PROBE, miniapp_appid_from_location
+from package.plugin_manager.battle_assist import battle_assist_active
 from package.js_injection.runtime_toggle import (
     disable_runtime_js_file,
     enable_runtime_js_file,
@@ -360,6 +361,9 @@ return {{resident_id:id,capabilities:['lazy-v1']}};
             return '已确认'
         return ''
 
+    # 对局中每秒轮询一次的进度查询，逐条记录只会淹没日志；失败仍照常报错。
+    POLL_OPS = frozenset({'routine_boss_poll', 'routine_gate_poll', 'routine_pve_poll'})
+
     async def call(self, op, payload=None):
         async with self._lock:
             if self._inflight is not None:
@@ -380,7 +384,8 @@ return {{resident_id:id,capabilities:['lazy-v1']}};
                           + json.dumps(op) + ', ' + json.dumps(payload or {}, ensure_ascii=False, allow_nan=False)
                           + ') : {status:"uncertain", message:"会话身份已改变"})')
             # 开始只在排查卡死时有用，放到 debug；完成那行带上结果，一次操作一行日志。
-            LOG.debug('UI操作开始：%s %s',op,{k:v for k,v in (payload or {}).items() if k not in ('snapshot','fallback')} if op in ('routine_boss_train','routine_gate_train') else payload or {})
+            if op not in self.POLL_OPS:
+                LOG.debug('UI操作开始：%s %s',op,{k:v for k,v in (payload or {}).items() if k not in ('snapshot','fallback')} if op in ('routine_boss_train','routine_gate_train') else payload or {})
             self._inflight = {'id': self.session_id, 'context': self.context_id}
             # 盗掠扫描包含多轮列表刷新，与战斗同属长操作。
             # 三尸合成要等 spine 动画 + 确认框 + 奖励弹窗，30 秒会被误判成超时。
@@ -428,7 +433,7 @@ return {{resident_id:id,capabilities:['lazy-v1']}};
                 if cancelled:
                     raise asyncio.CancelledError
                 # 只读查询不进操作日志：它不产生副作用，按秒刷时只会淹没真正的信息。
-                if op not in ('inspect','capture','quote','player_information','configure','identity',
+                if op not in self.POLL_OPS and op not in ('inspect','capture','quote','player_information','configure','identity',
                               'desire_bag_stats','desire_compose_probe'):
                     LOG.info('UI操作：%s %s → %s',op,self._op_brief(op,payload),self._result_brief(op,receipt.get('value')))
                 return receipt.get('value')
@@ -704,7 +709,7 @@ return {{resident_id:id,capabilities:['lazy-v1']}};
 
     async def optional_controls(self, config):
         if not self.connected or self.context_id is None:return
-        if config['battle_assist'].get('enabled'):await self._prepare_features(['battle_assist'])
+        if battle_assist_active(config['battle_assist']):await self._prepare_features(['battle_assist'])
         expression=('(async()=>{const r=globalThis.__e0e1PluginRuntime;if(!r||r.id!=='
             +json.dumps(self.session_id)+')return false;await r.configure('+json.dumps(config)+');return true;})()')
         await self._evaluate(expression,self.context_id,timeout_ms=5000)
@@ -732,10 +737,10 @@ return {{resident_id:id,capabilities:['lazy-v1']}};
         return await self.season_insight('capture_status')
 
     async def season_insight(self, op, args=None):
-        if op not in ('open_view','history','ranks','reports','replay','replay_status','statistics','legion_roster','guard_count','live_roster','passive','capture_status'):
+        if op not in ('open_view','history','ranks','reports','replay','replay_status','statistics','legion_roster','guard_count','live_roster','match_legions','passive','capture_status'):
             raise ValueError('未知血月数据操作')
         cid = self.context_id
-        timeout = 3000 if op in ('live_roster','passive','capture_status') else 15000
+        timeout = 3000 if op in ('live_roster','match_legions','passive','capture_status') else 15000
         if not hasattr(self, '_insight_source'):
             source = Path(__file__).with_name('season_insight_runtime.js').read_text(encoding='utf-8')
             self._insight_source = source
@@ -745,8 +750,10 @@ return {{resident_id:id,capabilities:['lazy-v1']}};
         if op == 'capture_status':
             call = """(async()=>{
               const status=await reader(globalThis,'passive',{});
-              try{return {status,roster:await reader(globalThis,'live_roster',{})};}
-              catch(e){return {status,error:String(e)};}
+              let match=null,matchError;
+              try{match=await reader(globalThis,'match_legions',{});}catch(e){matchError=String(e);}
+              try{return {status,match,matchError,roster:await reader(globalThis,'live_roster',{})};}
+              catch(e){return {status,match,matchError,error:String(e)};}
             })()"""
         if getattr(self, '_insight_context', None) == cid:
             probe = ('(()=>{const reader=globalThis.__e0e1InsightReader;return typeof reader==="function"'
@@ -768,6 +775,20 @@ return {{resident_id:id,capabilities:['lazy-v1']}};
         source = Path(__file__).with_name('flag_upgrade_runtime.js').read_text(encoding='utf-8')
         return await self._evaluate('(async()=>{' + source +
             '\nreturn await readFlagUpgrade(globalThis);})()', self.context_id, timeout_ms=15000)
+
+    async def graphics_lost(self):
+        """绘图环境是否已丢失；游戏引擎未就绪时返回 None。"""
+        if not self.connected or self.context_id is None:
+            return None
+        from .graphics_recovery import LOST_EXPRESSION
+        return await self._evaluate(LOST_EXPRESSION, self.context_id, timeout_ms=2000)
+
+    async def restart_in_game(self):
+        """请求微信在原窗口里重启小游戏；True 只表示已受理，是否重启成功看会话是否变化。"""
+        if not self.connected or self.context_id is None:
+            return False
+        from .graphics_recovery import RESTART_EXPRESSION
+        return await self._evaluate(RESTART_EXPRESSION, self.context_id, timeout_ms=2000) is True
 
     async def wechat_restart_after_kick(self, event):
         if not self.connected or self.context_id is None:

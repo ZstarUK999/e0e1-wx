@@ -5,7 +5,7 @@ import asyncio
 import json
 import logging
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import replace
 from pathlib import Path
 
@@ -188,6 +188,12 @@ class BossDailyTask:
         logging.getLogger("plugin_manager").info("首领对战：%s", note)
         return replace(result, message=result.message + "；" + note)
 
+    async def _leave(self, kind, args):
+        """准备好但不打了：真龙停在酆都战场里，通用的回大厅关不掉，由运行时退出。"""
+        if kind == "dragon":
+            await self.game.transport.call("routine_boss_stop", args)
+        await self.game.home()
+
     async def _challenge(self, ctx, role, day):
         folder = self.directory / str(role) / day
         call = self.game.transport.call
@@ -210,12 +216,12 @@ class BossDailyTask:
                 continue
             attempt, limit = ready.get("attempt"), ready.get("limit")
             if not isinstance(attempt, int) or attempt < 1:
-                await self.game.home()
+                await self._leave(kind, args)
                 raise ExecutionUncertain(name + "：无法确认今天第几次挑战")
             name = f"{name}第{attempt}/{limit}次" if isinstance(limit, int) else f"{name}第{attempt}次"
             receipt = folder / f"{kind}-{attempt}.txt"
             if ctx.stop_requested():
-                await self.game.home()
+                await self._leave(kind, args)
                 break
             folder.mkdir(parents=True, exist_ok=True)
             receipt.write_text("已进场，结算未确认", encoding="utf8")
@@ -234,6 +240,10 @@ class BossDailyTask:
                     if result.get("state") != "done":
                         raise ExecutionUncertain(result.get("message") or "没有结算回执")
             except Exception as exc:
+                if kind == "dragon":
+                    # 还没点到挑战就出错时，由运行时退出战场；已进场则只停止自动操作。
+                    with suppress(Exception):
+                        await call("routine_boss_stop", args)
                 raise ExecutionUncertain(f"{name}：{exc}") from exc
             message = result.get("message") or "已结算"
             receipt.write_text(message, encoding="utf8")

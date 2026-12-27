@@ -1,6 +1,7 @@
 """Shared lazy factory definitions for CDP and the statically compiled Douyin bridge."""
 from pathlib import Path
 
+from .battle_assist import battle_assist_active
 from .build_info import current as build_info
 
 ROOT=Path(__file__).resolve().parent
@@ -15,7 +16,7 @@ SOURCES={
     'pve_daily': [('daily_tasks','pve_daily.js')],
     'desire': [('plugin_manager','desire_runtime.js')],
     'battle_assist': [('plugin_manager','pve_hand.js'), ('plugin_manager','pve_strategy.js'), ('plugin_manager','pve_ui.js'),
-                      ('plugin_manager','gate_runtime.js'), ('plugin_manager','pve_assist_overlay.js'),('plugin_manager','battle_assist_runtime.js')],
+                      ('plugin_manager','gate_runtime.js'), ('plugin_manager','talisman_runtime.js'), ('plugin_manager','pve_assist_overlay.js'),('plugin_manager','battle_assist_runtime.js')],
     'automation_overlay': [('plugin_manager','automation_overlay.js')],
     'startup': [('plugin_manager','startup_cleanup.js')],
 }
@@ -47,11 +48,13 @@ def factory_source(name):
 
 def operation_features(op,payload=None):
     if op=='configure':
-        return ['battle_assist'] if (payload or {}).get('battle_assist',{}).get('enabled') else []
+        return ['battle_assist'] if battle_assist_active((payload or {}).get('battle_assist')) else []
     if op in ('identity','stop'):return []
     result=['ui']
     if op.startswith('routine_boss_'):result.extend(['routine','boss_daily'])
     elif op.startswith('routine_gate_'):result.extend(['routine','gate_drill'])
+    # 日常进场后由自动堵门出牌：开局前要先注册，PVE辅助总开关关着也一样。
+    elif op=='routine_pve_start':result.extend(['routine','pve_daily','battle_assist'])
     elif op.startswith('routine_pve_'):result.extend(['routine','pve_daily'])
     elif op.startswith('desire_'):result.append('desire')
     elif op.startswith(('routine_','market_','privilege_','legion_','cross_arena_','five_prison_','black_fog_',

@@ -8,6 +8,7 @@ import math
 import os
 import re
 import tempfile
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from PySide6.QtCore import QObject, Signal
@@ -119,7 +120,7 @@ def default_config() -> dict:
     daily = {"version": 1, "enabled": False, "timezone": "Asia/Shanghai", "poll_seconds": 1,
              "summary_interval_seconds": 3600, "tasks": tasks}
     return {"version": 1, "daily": daily, "player": {"enabled": False},
-            "ui": {**POLLING_DEFAULTS, "delay_ms": 500, "game_overlays": True, "wechat_reconnect": False, "reconnect_seconds": 300, "legion_scan_auto_start": False, "activity_average_drop": 0, "activity_include_former_members": False, "gold_reserve": 8000},
+            "ui": {**POLLING_DEFAULTS, "delay_ms": 500, "game_overlays": True, "wechat_reconnect": False, "reconnect_seconds": 300, "keep_awake_on_ac": False, "legion_scan_auto_start": False, "activity_average_drop": 0, "activity_include_former_members": False, "gold_reserve": 8000},
             "treasure": {"enabled": False, "auto_dump": False, "overlay": False, "refresh_seconds": 30},
             "damage": {"enabled": False, "auto_csv": True}, "auction": _auction_config({}),
             # 三尸自动合成：kind 1贪 2嗔 3痴；expected_rate 是报告里理论曲线的默认成功率（百分数）。
@@ -149,10 +150,13 @@ def default_config() -> dict:
                           # 全自动：寻敌、避战、自动复活；复活丹上限按战场计（手动吃的也算）。
                           "auto": {"seek": True, "avoid": True, "revive": True, "pill_limit": 10,
                                    "min_energy": 30, "low_energy": "rebirth"},
-                          "relations": {"legions": {}, "default": "enemy", "priority": "weighted",
+                          # legions 只对 legions_day（北京日期）当天那场有效，对手每场都会变。
+                          "relations": {"legions": {}, "legions_day": "", "default": "enemy", "priority": "weighted",
                                         "neutral_weight": 50, "ally_threat": False, "ally_farm_line_wan": 0,
                                         "ally_farm_rule": "digging", "ally_cover": True},
                           "stealth_mark": {"enabled": False}, "voice_assist": {"enabled": False},
+                          # 默认关闭：悬浮窗显示换鬼仆按钮，并记录每局血量与实际鬼仆（当前血量始终显示）。
+                          "hp_forecast": {"enabled": False},
                           # 整场录制只读游戏收到的数据，独立于血月总开关。
                           "recording": {"enabled": False}}}
 
@@ -332,7 +336,7 @@ def validate_config(raw: dict) -> dict:
     if not isinstance(player, dict) or set(player) != {"enabled"} or type(player["enabled"]) is not bool:
         raise ValueError("player配置只接受enabled布尔开关")
     ui = raw.get("ui", {"delay_ms": 500})
-    if not isinstance(ui, dict) or set(ui) - (set(POLLING_DEFAULTS) | {"delay_ms", "auto_open_game", "game_overlays", "wechat_reconnect", "reconnect_seconds", "wechat_sidebar", "legion_scan_auto_start", "activity_average_drop", "activity_include_former_members", "gold_reserve"}):
+    if not isinstance(ui, dict) or set(ui) - (set(POLLING_DEFAULTS) | {"delay_ms", "auto_open_game", "game_overlays", "wechat_reconnect", "reconnect_seconds", "keep_awake_on_ac", "wechat_sidebar", "legion_scan_auto_start", "activity_average_drop", "activity_include_former_members", "gold_reserve"}):
         # auto_open_game 已废弃（不再自动打开游戏），老配置里遇到就忽略。
         raise ValueError("ui配置只接受delay_ms/game_overlays")
     ui=dict(ui)
@@ -354,6 +358,9 @@ def validate_config(raw: dict) -> dict:
     ui.setdefault('legion_scan_auto_start', False)
     if type(ui['legion_scan_auto_start']) is not bool:
         raise ValueError('区段扫描自动启动须为布尔开关')
+    ui.setdefault('keep_awake_on_ac', False)
+    if type(ui['keep_awake_on_ac']) is not bool:
+        raise ValueError('托管时防熄屏须为布尔开关')
     ui.setdefault('wechat_reconnect', False)
     ui.setdefault('reconnect_seconds', 300)
     ui.pop('wechat_sidebar',None)  # Discard obsolete calibration in older saved settings.
@@ -427,6 +434,18 @@ def _validate_desire(raw) -> dict:
         raise ValueError("desire.expected_rate 必须是0.1至100的百分数")
     merged["expected_rate"] = float(rate)
     return merged
+
+
+def beijing_today() -> str:
+    return datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d")
+
+
+def active_relations(relations: dict) -> dict:
+    """下发给游戏和显示用的阴司关系：过了当天，按阴司设置的友方/中立不再生效；其余规则照旧。"""
+    result = dict(relations or {})
+    day = result.pop("legions_day", "")
+    result["legions"] = dict(result.get("legions") or {}) if day in ("", beijing_today()) else {}
+    return result
 
 
 def _validate_bloodmoon(raw) -> dict:
@@ -539,6 +558,9 @@ def _validate_bloodmoon(raw) -> dict:
     if not isinstance(legions, dict) or any(not isinstance(k, str) or not k.isdecimal() or v not in ("enemy", "neutral", "ally")
                                             for k, v in legions.items()):
         raise ValueError("阴司关系只能是 enemy/neutral/ally，并按阴司 ID 保存")
+    day = relations["legions_day"]
+    if not isinstance(day, str) or (day and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day)):
+        raise ValueError("阴司关系的有效日期必须是 YYYY-MM-DD 或空")
     if relations["default"] not in ("enemy", "neutral") or relations["priority"] not in ("weighted", "strict"):
         raise ValueError("阴司关系的默认关系或优先方式无效")
     if relations["ally_farm_rule"] not in ("digging", "grudge"):
@@ -552,6 +574,9 @@ def _validate_bloodmoon(raw) -> dict:
     mark = merged["stealth_mark"]
     if not isinstance(mark, dict) or set(mark) - {"enabled"} or type(mark["enabled"]) is not bool:
         raise ValueError("bloodmoon.stealth_mark 只接受 enabled 布尔开关")
+    forecast = merged["hp_forecast"]
+    if not isinstance(forecast, dict) or set(forecast) != {"enabled"} or type(forecast["enabled"]) is not bool:
+        raise ValueError("bloodmoon.hp_forecast 只接受 enabled 布尔开关")
     voice = merged['voice_assist']
     if not isinstance(voice, dict) or set(voice) != {'enabled'} or type(voice['enabled']) is not bool:
         raise ValueError('bloodmoon.voice_assist 只接受 enabled 布尔开关')
@@ -657,6 +682,11 @@ class PluginConfigStore(QObject):
     def set_activity_include_former_members(self, enabled: bool) -> None:
         raw = self.snapshot()
         raw['ui']['activity_include_former_members'] = enabled
+        self._commit(raw)
+
+    def set_keep_awake_on_ac(self, enabled: bool) -> None:
+        raw = self.snapshot()
+        raw['ui']['keep_awake_on_ac'] = enabled
         self._commit(raw)
 
     def set_wechat_reconnect(self, enabled: bool, seconds: int) -> None:

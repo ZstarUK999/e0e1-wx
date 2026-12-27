@@ -22,6 +22,11 @@ def repository_output():
     raise FileNotFoundError('未找到代码仓库，跳过微信代码提取')
 
 
+def package_roots(home=None):
+    """本机微信存放小程序包的 packages 目录（公共目录 + 各账号目录）。"""
+    return [default_applet_packages_root(home), *resolve_packages_roots(default_users_root(home))]
+
+
 def signature(files):
     stats = [path.stat() for path in files]
     return tuple((s.st_size, s.st_mtime_ns) for s in stats)
@@ -36,6 +41,7 @@ class WechatDebugExport:
         self.appid = appid
         self.session = self.job = self.last = self.destination = None
         self.next_check = 0
+        self.missing_logged = False
 
     def schedule(self, session):
         if not session or (self.job and not self.job.done()):
@@ -57,7 +63,7 @@ class WechatDebugExport:
             LOG.warning('微信代码提取未完成，下次检测时重试', exc_info=True)
 
     def export_latest(self):
-        roots = [default_applet_packages_root(), *resolve_packages_roots(default_users_root())]
+        roots = package_roots()
         candidates = []
         for root in roots:
             for folder in (root / self.appid).glob('*'):
@@ -68,6 +74,10 @@ class WechatDebugExport:
                     stats = signature(files)
                     candidates.append((int(folder.name), max(t for _, t in stats), files, stats))
         if not candidates:
+            # 每分钟检查一次，只提示一次，免得找错目录时毫无痕迹。
+            if not self.missing_logged:
+                self.missing_logged = True
+                LOG.warning('未找到完整的微信游戏包，暂不提取代码；已查找：%s', '、'.join(map(str, roots)))
             return
         version, _, files, stats = max(candidates)
         if self.last == (files, stats) and complete(self.destination):

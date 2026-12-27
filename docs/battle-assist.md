@@ -33,6 +33,18 @@ GUI 根节点「PVE辅助 → 控制链」。总开关、逐本开关和次数�
 触发控制链后，游戏浮窗按天书逐行显示进度、下一次施法倒计时，以及游戏自身能量检查、卡牌冷却和次数上限的状态。再次手动释放停止、完成或关闭链后显示5秒现实时间倒计时，再隐藏该行；不改变能量不足时顺延攻击周期的调度。未开启十绝阵浮窗时，控制链状态也独立显示。
 
 
+## PVE辅助 → 符咒自动管理
+
+配置在 `battle_assist.talisman`：`enabled` 默认关闭，`keep` 按系别（1火、2水、3土、4风）列出要保留的品质（1白、2蓝、3紫、4橙），默认只保留橙色。它有自己的开关，不依赖「启用PVE辅助」。脚本为 `talisman_runtime.js`。
+
+- 保留的符咒不自动打出。其余的先留着等三合一；满手且即将抽牌时，按 `rankPveHand` 打保留价值最低的一张；不能再合成的直接打出，打出后会连抽的等牌位放得下再打。
+- 合成由游戏完成（三张同名且有上一阶），插件只在卡住时调 `tryMergeCard` 催一次，因此保留的符咒凑齐三张也会合成。
+- 落点用游戏自动用牌的 `SystemCardAutoUse.findValidTargetPosition`，石犼类放在身前。没有怪进入射程、符咒封禁、拖牌、弹窗或暂停时不出牌。
+- 仅本地 PVE。首领（4、9、12、14、17）、首领日常占用的战场和 PVP 不接管；自动堵门（手动开关或日常接管）优先。
+- 游戏自带的自动用牌会打掉要保留的牌，所以本场只从中去掉四系符咒，鬼仆和法器照旧；不改玩家保存的设置，中途关闭时还原。
+
+离线验证：`node tools/test_talisman_runtime.cjs`。
+
 ## PVE辅助 → 钟馗伏魔
 
 桌面新增「钟馗伏魔」子模块。默认显示5个最低存活波次的怪物，可设1至20个；逐个显示名字、血量及血条，列表直接排入同一个主辅助面板。再次点击当前二级菜单可折叠内容。波次通过stageConfig.phase中的位置映射，不将CompMonster.phase配置ID直接加1；未匹配时不猜波数。暂停或原生弹窗打开时隐藏辅助面板和箭头。死亡记录保留2秒现实时间，再由同一最低波次的候选补位，不把更高波次混入列表。超过屏幕容量可翻页。位置由战斗相机投影到UI空间，以蓝箭头和白色外描边及编号对应怪物。
@@ -43,6 +55,8 @@ GUI 根节点「PVE辅助 → 控制链」。总开关、逐本开关和次数�
 
 源码通信核查：ui-subdue-battle.ts的onClickSpeedUp调用setSpeed；ui-battle-base.ts的setSpeed只更新battleTime.timeScale/baseTimeScale及按钮外观；system-player-action-logger.ts未记录倍速开关。hyakki-module.ts的endBattle发送battleId、battleType、stageId、win、dropItems、wave、static、verifyData、battleTime、killMonster、input、inputGzip，没有倍速开关字段。高级钟馗的onPhaseMaxWave仍调用updateProgress发送battleId、battleType、waveId、stageId；没有屏蔽或改写。结论仅为当前本地源码路径未直接上报「倍速开关/数值」，不能据此断言服务器无法通过时间、施法和校验数据验证战斗。此结论未通过抓包证明所有平台/后续版本的所有遥测。
 
+
+提灯倒计时和提灯减疗都要读技能冷却。游戏 v78 起 `SkillCondCD.getCooldown` 由实例方法改为静态方法 `getCooldown(recipe)`，统一用 `readSkillCooldown` 读取，新旧两种写法都支持；悬浮窗的提灯预警显示「倒计时不可用」时，先查这个接口有没有再变。
 
 PVE辅助的“解锁3倍速按钮”仅开放原生倍率按钮，最高档点击后切换3倍速；不会自动切换或持续锁定倍率。可以手动切回1倍或其他倍率。暂停和临时减速保持原有行为。关闭功能恢复按钮与锁定显示，不修改玩家当前倍率。配置沿用auto_speed以兼容已有设置。
 

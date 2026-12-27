@@ -1,0 +1,66 @@
+# 手动打 Windows 正式包：GitHub 仓库页 → Actions → 本工作流 → Run workflow。
+# PyInstaller 不能跨平台，所以借用 GitHub 的 Windows 机器跑 build_release.bat。
+# 注意：仓库公开时，登录 GitHub 的任何人都能下载产物。
+name: 打 Windows 正式包
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 版本号，如 1.5.7；留空用 build_release.bat 里的默认版本
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - name: 检查版本号
+        shell: pwsh
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          if ($env:VERSION -and $env:VERSION -notmatch '\A[0-9]+(\.[0-9]+){1,3}\z') {
+            throw "版本号格式不对：$env:VERSION（应类似 1.5.7）"
+          }
+
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+          architecture: x64
+          cache: pip
+
+      # pycryptodomex 3.9.8 没有新版 Python 的 Windows 预编译包，要现场编译；
+      # 它只是 pycryptodome 的备用项（package/decompiler/core.py），打包时不装。
+      - name: 安装依赖
+        shell: pwsh
+        run: |
+          $requirements = Join-Path $env:RUNNER_TEMP 'requirements.txt'
+          Get-Content requirements.txt | Where-Object { $_ -notmatch '^pycryptodomex==' } | Set-Content $requirements
+          python -m pip install -r $requirements
+
+      - name: 打正式包
+        shell: pwsh
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          if ($env:VERSION) { .\build_release.bat $env:VERSION } else { .\build_release.bat }
+          exit $LASTEXITCODE
+
+      # archive: false 直接上传现成的 zip，避免下载后套两层压缩包
+      - uses: actions/upload-artifact@v7
+        with:
+          path: build/release/dist/e0e1-wx-plugins-*-release.zip
+          archive: false
+          if-no-files-found: error
+          retention-days: 7
