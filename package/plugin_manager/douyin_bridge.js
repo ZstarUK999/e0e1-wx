@@ -15,7 +15,7 @@
   // Main-thread stalls: a 500ms pulse that fires much later means the game thread was blocked
   // (for example by a batch simulation), so commands and receipts could not be handled meanwhile.
   const stall = {count:0, last:0, max:0, maxAt:0};
-  let lastPulse = Date.now();
+  let lastPulse = Date.now(), lastTick = Date.now();
   function readCommand(){
     if(typeof fs.readFile!=='function' || typeof setTimeout!=='function')return read('command');
     return new Promise(resolve=>{
@@ -276,7 +276,7 @@
   // No packet is forged, no dialog is confirmed and no login is started here.
   const NET_STATES = ['idle','connecting','running','reconnecting','error'], NET_RUNNING = 2, NET_ERROR = 4;
   const network = {state:'', frame_gap_ms:0, frames_stopped:false, check_gap_max_ms:0,
-    pushes:0, last_push_at:0, push_error:'', error:'', seq:0, events:[]};
+    pushes:0, last_push_at:0, push_error:'', error:'', clock:'timer', clock_ticks:0, clock_error:'', seq:0, events:[]};
   const netClients = new Map();
   let netCore = null, loadingNet = false, nextNetTry = 0, lastNetCheck = 0;
   // Connection URLs carry the role token, so never let addresses or long opaque strings through.
@@ -286,7 +286,8 @@
       .replace(/[A-Za-z0-9+/_=%-]{32,}/g,'[...]').slice(0,200);
   }
   function netEvent(type, detail) {
-    network.events.push({seq:++network.seq, at:Date.now(), type, background:keepAlive.background,
+    // The PC host does not report a minimized game through onHide; stopped frames mean the same.
+    network.events.push({seq:++network.seq, at:Date.now(), type, background:keepAlive.background || network.frames_stopped,
       frame_gap_ms:network.frame_gap_ms, ...detail});
     if (network.events.length > 8) network.events.shift();
   }
@@ -299,7 +300,7 @@
       const wrapped = function(event) {
         try {
           if (client._ws === socket && (!seen.raw || name === 'onclose'))
-            seen.raw = {cause:name === 'onclose' ? 'socket_close' : 'socket_error',
+            seen.raw = {cause:name === 'onclose' ? 'socket_close' : 'socket_error', lost_at:Date.now(),
               code:event && Number.isFinite(event.code) ? event.code : null, reason:netText(event)};
         } catch (_) {}
         return original.apply(this, arguments);
@@ -400,6 +401,56 @@
       if (!links.has(main)) network.state = '';
       for (const [client, link] of links) observeClient(client, link, now);
     } catch (e) {network.error = netText(e);}
+  }
+  // A window hidden for about a minute gets its page timers limited to one run per minute, which is
+  // slower than the game's 10s timeout. Worker timers are exempt, and so are audio-thread events.
+  // The clock only runs our own pulse and command poll when the page timers are late.
+  let clockStartedAt = 0, stopClock = null, audioTried = false;
+  function clockTick(kind) {
+    if (disposed) return;
+    network.clock = kind;network.clock_ticks++;
+    const now = Date.now();
+    if (now - lastPulse >= 400) runPulse();
+    if (now - lastTick >= 400) runTick();
+  }
+  function startWorkerClock() {
+    clockStartedAt = Date.now();
+    try {
+      const WorkerClass = typeof Worker === 'function' ? Worker : g.Worker, BlobClass = typeof Blob === 'function' ? Blob : g.Blob;
+      const urls = typeof URL === 'function' && URL.createObjectURL ? URL : g.URL;
+      if (typeof WorkerClass !== 'function' || typeof BlobClass !== 'function' || !urls || !urls.createObjectURL) throw Error('Worker 不可用');
+      const address = urls.createObjectURL(new BlobClass(['setInterval(function(){postMessage(0);},500);'], {type:'text/javascript'}));
+      const worker = new WorkerClass(address);
+      let ticking = false;
+      stopClock = ()=>{worker.onmessage = worker.onerror = null;worker.terminate();if (!ticking) urls.revokeObjectURL(address);};
+      worker.onmessage = ()=>{if (!ticking) {ticking = true;urls.revokeObjectURL(address);}clockTick('worker');};
+      worker.onerror = event=>{startAudioClock('Worker 启动失败 ' + netText(event));};
+    } catch (e) {startAudioClock(netText(e));}
+  }
+  function startAudioClock(reason) {
+    if (audioTried || disposed) return;
+    audioTried = true;network.clock_error = netText(reason);
+    if (stopClock) {try {stopClock();} catch (_) {}stopClock = null;}
+    try {
+      const AudioClass = typeof AudioContext === 'function' ? AudioContext : g.AudioContext;
+      const audio = typeof g.tt.createWebAudioContext === 'function' ? g.tt.createWebAudioContext() :
+        typeof g.tt.getAudioContext === 'function' ? g.tt.getAudioContext() : typeof AudioClass === 'function' ? new AudioClass() : null;
+      if (!audio) throw Error('音频时钟不可用');
+      let running = true;
+      stopClock = ()=>{running = false;if (typeof audio.close === 'function') audio.close();};
+      if (audio.state === 'suspended' && typeof audio.resume === 'function') Promise.resolve(audio.resume()).catch(()=>{});
+      const beat = ()=>{
+        if (!running) return;
+        const source = audio.createOscillator(), mute = audio.createGain();
+        mute.gain.value = 0;source.connect(mute);mute.connect(audio.destination);
+        source.onended = ()=>{
+          try {source.disconnect();mute.disconnect();beat();} catch (e) {network.clock_error = netText(e);}
+          clockTick('audio');
+        };
+        source.start();source.stop(audio.currentTime + .5);
+      };
+      beat();
+    } catch (e) {network.clock_error = (network.clock_error + '；' + netText(e)).slice(0,200);}
   }
   function visibilityChanged(background) {
     if (keepAlive.background !== background) {
@@ -626,19 +677,24 @@
     try {if(typeof g.tt.offHide==='function')g.tt.offHide(onHide);if(typeof g.tt.offShow==='function')g.tt.offShow(onShow);
       if(screenWrapper && g.tt.setKeepScreenOn===screenWrapper)g.tt.setKeepScreenOn=screenOriginal;} catch (_) {}
     g.__e0e1PluginRuntime?.features?.friend_simulation?.stop();
-    disposed=true;clearInterval(tick);clearInterval(transferPump);clearInterval(pulse);clearInterval(replay); }};
-  const pulse = setInterval(function () {
+    disposed=true;if(stopClock){try{stopClock();}catch(_){}stopClock=null;}clearInterval(tick);clearInterval(transferPump);clearInterval(pulse);clearInterval(replay); }};
+  function runPulse() {
     const now = Date.now(), gap = now - lastPulse - 500;
     lastPulse = now;
     if (gap >= 1000) {
       stall.count++; stall.last = gap;
       if (gap > stall.max) { stall.max = gap; stall.maxAt = now; }
     }
+    // Constructed but silent (for example blocked by policy without an error event).
+    if (!network.clock_ticks && !audioTried && clockStartedAt && now - clockStartedAt >= 5000) startAudioClock('Worker 没有响应');
     heartbeat();
-  }, 500);
-  const tick = setInterval(function () {
+  }
+  function runTick() {
+    lastTick = Date.now();
     if (!busy) poll().catch(e => {lastError = errorText(e); heartbeat();});
-  }, 100);
+  }
+  const pulse = setInterval(runPulse, 500);
+  const tick = setInterval(runTick, 100);
   // Large reports use a fast acknowledgement pump only while transferring.
   // Idle command polling stays at 100ms; no extra filesystem I/O when idle.
   const transferPump = setInterval(function () {
@@ -717,5 +773,6 @@
       Promise.resolve(replayDamage ? enableDamage() : null).catch(e => {lastError = errorText(e);}).finally(() => {busy = false; heartbeat();});
     }
   }, 250);
+  startWorkerClock();
   heartbeat();
 })(globalThis);

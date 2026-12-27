@@ -102,5 +102,30 @@ const last=type=>net().events.filter(event=>event.type===type).at(-1);
   context.__e0e1DouyinBridge.stop();
   assert.equal(active._ws.onclose,handler.e0e1Original,'socket handlers are restored');
   assert.equal(active.listeners.length,0);assert.equal(timers.size,0);
-  console.log('PASS: hidden Douyin window keeps the game network loop alive, records redacted close reasons, and never reconnects or logs in.');
+
+  // Page timers limited to one run per minute: the worker clock alone keeps heartbeats going.
+  const workers=[],urls=new Set();let tones=0;
+  context.Blob=class{constructor(parts){this.text=parts.join('');}};
+  context.URL={createObjectURL(blob){assert.ok(blob.text.includes('postMessage'));urls.add('blob:1');return 'blob:1';},revokeObjectURL(url){urls.delete(url);}};
+  context.Worker=class{constructor(){this.stopped=false;workers.push(this);}terminate(){this.stopped=true;}};
+  delete context.__e0e1DouyinBridge;delegate.socket=new Client();vm.runInContext(source,context);lease();pulse();await settle();lease();pulse();
+  const worker=workers[0],beats=delegate.socket.heartbeats;
+  for(let i=0;i<120;i++){now+=500;lease();worker.onmessage({data:0});}
+  assert.ok(delegate.socket.heartbeats-beats>=9,'worker clock keeps heartbeats without page timers');
+  assert.equal(net().clock,'worker');assert.equal(net().clock_error,'');assert.ok(net().check_gap_max_ms<1000);assert.equal(urls.size,0);
+  const ticks=net().pushes;pulse();worker.onmessage({data:0});assert.equal(net().pushes,ticks,'both clocks together do not push twice');
+  context.__e0e1DouyinBridge.stop();assert.equal(worker.stopped,true);assert.equal(worker.onmessage,null);assert.equal(timers.size,0);
+
+  // A worker that fails falls back to a silent audio clock.
+  let source2=null,gain=null,closed=false;
+  context.AudioContext=class{constructor(){this.state='running';this.currentTime=0;this.destination={};}
+    createGain(){return gain={gain:{value:1},connect(){},disconnect(){}};}
+    createOscillator(){tones++;return source2={connect(){},disconnect(){},start(){},stop(){}};}close(){closed=true;}};
+  delete context.__e0e1DouyinBridge;delegate.socket=new Client();vm.runInContext(source,context);lease();pulse();await settle();lease();pulse();
+  workers[1].onerror({message:'blocked'});assert.equal(workers[1].stopped,true);assert.equal(gain.gain.value,0,'audio clock is silent');
+  const quiet=delegate.socket.heartbeats;
+  for(let i=0;i<120;i++){now+=500;lease();source2.onended();}
+  assert.ok(delegate.socket.heartbeats-quiet>=9);assert.equal(net().clock,'audio');assert.ok(net().clock_error.includes('blocked'));
+  context.__e0e1DouyinBridge.stop();assert.equal(closed,true);const made=tones;source2.onended();assert.equal(tones,made,'no tone after stop');
+  console.log('PASS: hidden Douyin window keeps the game network loop alive (also with throttled page timers), records redacted close reasons, and never reconnects or logs in.');
 })().catch(error=>{console.error(error);process.exitCode=1;});

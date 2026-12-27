@@ -62,3 +62,17 @@ def test_network_log_ignores_foreign_and_malformed_state(tmp_path,caplog):
     network_state(cache,['x',{'seq':'1'},{'seq':1,'type':'closed','at':'bad','code':'x','frame_gap_ms':None}]);cache.log_network()
     assert '连接已终止' in caplog.text
     atomic_json(cache.mailbox('state'),{'token':cache.token,'build':'build','network':[]});cache.log_network()
+
+
+def test_background_clock_is_logged_once_and_missing_clock_warns(tmp_path,caplog):
+    cache=DouyinCache(tmp_path/'settings',tmp_path/'cache');cache.build='build'
+    caplog.set_level(logging.INFO,logger='plugin_manager')
+    network_state(cache,[],clock='timer',clock_ticks=0,clock_error='');cache.log_network();assert '后台时钟' not in caplog.text
+    network_state(cache,[],clock='worker',clock_ticks=4,clock_error='');cache.log_network();cache.log_network()
+    assert caplog.text.count('抖音后台时钟：独立线程')==1
+    caplog.clear();network_state(cache,[],runtime='r2',clock='timer',clock_ticks=0,clock_error='Worker 不可用');cache.log_network();cache.log_network()
+    lines=[record for record in caplog.records if '后台时钟未启动' in record.getMessage()]
+    assert len(lines)==1 and lines[0].levelno==logging.WARNING
+    now=time.time()*1000
+    network_state(cache,[{'seq':1,'at':now,'lost_at':now-700000,'type':'disconnected','cause':'socket_close','code':1006}],runtime='r2')
+    cache.log_network();assert '实际关闭于700秒前' in caplog.text

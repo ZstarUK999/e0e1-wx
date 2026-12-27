@@ -180,6 +180,7 @@ class DouyinCache:
         self._network_seq = 0
         self._next_network_summary = 0.0
         self._network_error = ''
+        self._network_clock = None
 
     def mailbox(self, name):
         return self.user / f'e0e1-plugin-{name}.json'
@@ -349,7 +350,8 @@ return {resident_id:id,capabilities:['lazy-v1']};
         keep = value.get('keep_alive') if isinstance(value.get('keep_alive'), dict) else {}
         return {'background': keep.get('background'), 'protected': keep.get('active'),
                 **{name: network.get(name) for name in
-                   ('state', 'frames_stopped', 'frame_gap_ms', 'check_gap_max_ms', 'pushes')},
+                   ('state', 'frames_stopped', 'frame_gap_ms', 'check_gap_max_ms', 'pushes', 'clock', 'clock_ticks')},
+                'clock_error': str(network.get('clock_error') or '')[:200],
                 'push_error': str(network.get('push_error') or '')[:200],
                 'error': str(network.get('error') or '')[:200]}
 
@@ -369,6 +371,7 @@ return {resident_id:id,capabilities:['lazy-v1']};
             self._network_seq = 0
             self._next_network_summary = 0.0
             self._network_error = ''
+            self._network_clock = None
         events = network.get('events')
         for event in events if isinstance(events, list) else []:
             if not isinstance(event, dict) or type(event.get('seq')) is not int or event['seq'] <= self._network_seq:
@@ -383,6 +386,15 @@ return {resident_id:id,capabilities:['lazy-v1']};
             self._network_error = error
             if error:
                 LOG.warning('抖音网络保护异常：%s', error)
+        # 页面定时器在后台会被限到每分钟一次，要靠独立时钟；没有时钟就明确提示保护撑不过一分钟。
+        clock = (summary['clock'], summary['clock_error'])
+        if clock != self._network_clock and (summary['clock_ticks'] or summary['clock_error']):
+            self._network_clock = clock
+            if summary['clock_ticks']:
+                LOG.info('抖音后台时钟：%s%s', {'worker': '独立线程', 'audio': '静音音频'}.get(clock[0], clock[0]),
+                         f'（{clock[1]}）' if clock[1] else '')
+            else:
+                LOG.warning('抖音后台时钟未启动，后台约一分钟后可能断线：%s', clock[1])
         now = time.monotonic()
         if (summary['background'] or summary['frames_stopped']) and now >= self._next_network_summary:
             self._next_network_summary = now + 60
@@ -410,6 +422,9 @@ return {resident_id:id,capabilities:['lazy-v1']};
             parts.append(f"代码={'无' if number('code') is None else event['code']}")
             detail = ' '.join(str(event.get('reason') or '').split())[:200]
             parts.append(f"说明={detail or '无'}")
+            lost = number('lost_at')
+            if lost and number('at') and event['at'] - lost >= 1000:
+                parts.append(f"实际关闭于{(event['at'] - lost) / 1000:.0f}秒前")
         at = number('at')
         try:
             parts.append('时间=' + time.strftime('%H:%M:%S', time.localtime(at / 1000)))
