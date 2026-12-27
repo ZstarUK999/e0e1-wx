@@ -26,3 +26,39 @@ def test_connection_diagnostics_tolerates_corrupt_and_missing_state(tmp_path,cap
     cache.log_diagnostics();assert 'JSONDecodeError' in caplog.text
     cache.mailbox('state').write_text('{"at": "NaN"}')
     cache.log_diagnostics()
+
+
+def network_state(cache,events,runtime='r1',**network):
+    atomic_json(cache.mailbox('state'),{'token':cache.token,'build':cache.build,'runtime':runtime,'at':time.time()*1000,
+        'keep_alive':{'active':True,'background':True},'network':{'state':'running','pushes':3,'events':events,**network}})
+
+
+def test_network_events_are_logged_once_with_reason(tmp_path,caplog):
+    cache=DouyinCache(tmp_path/'settings',tmp_path/'cache');cache.build='build'
+    caplog.set_level(logging.INFO,logger='plugin_manager')
+    cache.log_network();assert not caplog.records
+    lost={'seq':2,'at':time.time()*1000,'type':'disconnected','link':'main','background':True,'frame_gap_ms':61000,
+          'cause':'socket_close','code':1006,'reason':'server\nclosed'}
+    network_state(cache,[{'seq':1,'at':time.time()*1000,'type':'background','background':True},lost])
+    cache.log_network();cache.log_network()
+    lines=[record for record in caplog.records if record.getMessage().startswith('抖音网络：连接断开')]
+    assert len(lines)==1 and lines[0].levelno==logging.WARNING
+    text=lines[0].getMessage()
+    for part in ('主连接','后台','画面停止=61.0s','底层连接被关闭','代码=1006','说明=server closed'):assert part in text
+    assert caplog.text.count('抖音后台网络：')==1 and cache.token not in caplog.text
+    caplog.clear();network_state(cache,[{**lost,'seq':5,'cause':'heartbeat_timeout','code':None,'reason':''}])
+    cache.log_network();assert '有 2 条较早的事件' in caplog.text and '超过心跳时限' in caplog.text and '代码=无' in caplog.text
+    # A new game session starts its own numbering.
+    caplog.clear();network_state(cache,[{**lost,'seq':1}],runtime='r2',push_error='boom')
+    cache.log_network();cache.log_network()
+    assert caplog.text.count('连接断开')==1 and caplog.text.count('抖音网络保护异常：boom')==1
+
+
+def test_network_log_ignores_foreign_and_malformed_state(tmp_path,caplog):
+    cache=DouyinCache(tmp_path/'settings',tmp_path/'cache');cache.build='build'
+    caplog.set_level(logging.INFO,logger='plugin_manager')
+    network_state(cache,[{'seq':1,'type':'closed'}]);cache.build='other';cache.log_network();assert not caplog.records
+    cache.build='build'
+    network_state(cache,['x',{'seq':'1'},{'seq':1,'type':'closed','at':'bad','code':'x','frame_gap_ms':None}]);cache.log_network()
+    assert '连接已终止' in caplog.text
+    atomic_json(cache.mailbox('state'),{'token':cache.token,'build':'build','network':[]});cache.log_network()

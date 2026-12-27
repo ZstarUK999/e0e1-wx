@@ -176,6 +176,10 @@ class DouyinCache:
         self._last_status = None
         self._diagnostic_key = None
         self._next_diagnostic = 0.0
+        self._network_runtime = None
+        self._network_seq = 0
+        self._next_network_summary = 0.0
+        self._network_error = ''
 
     def mailbox(self, name):
         return self.user / f'e0e1-plugin-{name}.json'
@@ -333,9 +337,86 @@ return {resident_id:id,capabilities:['lazy-v1']};
         fields['bridge_error']=str(value.get('error') or '')[:500]
         fields['cleanup_error']=str(value.get('cleanup_error') or '')[:300]
         fields['stall']=value.get('stall')
+        # The last written state survives a frozen or closed game: it tells whether it was hidden.
+        fields['network']=self._network_summary(value) if value else None
         fields['storage_reserve']=value.get('storage_reserve')
         fields['storage_cleanup']=value.get('storage_cleanup')
         LOG.info('抖音连接诊断：%s',json.dumps(fields,ensure_ascii=False))
+
+    @staticmethod
+    def _network_summary(value):
+        network = value.get('network') if isinstance(value.get('network'), dict) else {}
+        keep = value.get('keep_alive') if isinstance(value.get('keep_alive'), dict) else {}
+        return {'background': keep.get('background'), 'protected': keep.get('active'),
+                **{name: network.get(name) for name in
+                   ('state', 'frames_stopped', 'frame_gap_ms', 'check_gap_max_ms', 'pushes')},
+                'push_error': str(network.get('push_error') or '')[:200],
+                'error': str(network.get('error') or '')[:200]}
+
+    def log_network(self):
+        """把游戏端的网络事件逐条写入日志；只记录，不触发重连或任何游戏操作。"""
+        try:
+            value = json.loads(self.mailbox('state').read_text(encoding='utf-8-sig'))
+        except (OSError, ValueError, TypeError):
+            return
+        if not isinstance(value, dict) or value.get('token') != self.token or value.get('build') != self.build:
+            return
+        network = value.get('network')
+        if not isinstance(network, dict):
+            return
+        if value.get('runtime') != self._network_runtime:
+            self._network_runtime = value.get('runtime')
+            self._network_seq = 0
+            self._next_network_summary = 0.0
+            self._network_error = ''
+        events = network.get('events')
+        for event in events if isinstance(events, list) else []:
+            if not isinstance(event, dict) or type(event.get('seq')) is not int or event['seq'] <= self._network_seq:
+                continue
+            if self._network_seq and event['seq'] > self._network_seq + 1:
+                LOG.warning('抖音网络：有 %s 条较早的事件未及时读取', event['seq'] - self._network_seq - 1)
+            self._network_seq = event['seq']
+            self._log_network_event(event)
+        summary = self._network_summary(value)
+        error = summary['error'] or summary['push_error']
+        if error != self._network_error:
+            self._network_error = error
+            if error:
+                LOG.warning('抖音网络保护异常：%s', error)
+        now = time.monotonic()
+        if (summary['background'] or summary['frames_stopped']) and now >= self._next_network_summary:
+            self._next_network_summary = now + 60
+            LOG.info('抖音后台网络：%s', json.dumps(summary, ensure_ascii=False))
+
+    @staticmethod
+    def _log_network_event(event):
+        def number(name):
+            item = event.get(name)
+            return item if isinstance(item, (int, float)) and not isinstance(item, bool) and math.isfinite(item) else None
+        names = {'background': '游戏切到后台', 'foreground': '游戏回到前台', 'frames_stopped': '画面回调已停止',
+                 'frames_resumed': '画面回调已恢复', 'connected': '连接已建立', 'disconnected': '连接断开',
+                 'closed': '连接已终止'}
+        causes = {'socket_close': '底层连接被关闭', 'socket_error': '底层连接出错',
+                  'heartbeat_timeout': '超过心跳时限未收到数据', 'unknown': '未捕获到底层关闭事件'}
+        kind = str(event.get('type') or '')
+        parts = ['后台' if event.get('background') else '前台', f"画面停止={(number('frame_gap_ms') or 0) / 1000:.1f}s"]
+        if event.get('link'):
+            parts.insert(0, '血月战场连接' if event['link'] == 'battle' else '主连接')
+        if kind == 'connected' and event.get('restored'):
+            parts.append('游戏自身恢复了原会话')
+        if kind in ('disconnected', 'closed'):
+            if event.get('cause'):
+                parts.append(f"原因={causes.get(event['cause'], str(event['cause'])[:40])}")
+            parts.append(f"代码={'无' if number('code') is None else event['code']}")
+            detail = ' '.join(str(event.get('reason') or '').split())[:200]
+            parts.append(f"说明={detail or '无'}")
+        at = number('at')
+        try:
+            parts.append('时间=' + time.strftime('%H:%M:%S', time.localtime(at / 1000)))
+        except (TypeError, ValueError, OverflowError, OSError):
+            pass
+        LOG.log(logging.WARNING if kind in ('disconnected', 'closed') else logging.INFO,
+                '抖音网络：%s；%s', names.get(kind, kind[:40]), '；'.join(parts))
 
     def restore(self):
         restored = []
@@ -792,6 +873,7 @@ class DouyinService(QObject):
                 self.error = str(exc)
             self._next_prepare = time.monotonic() + 5
         self.cache.log_diagnostics()
+        self.cache.log_network()
         state = self.snapshot()
         self.state_changed.emit(state)
         player_id = str(state.get('player_id') or '')

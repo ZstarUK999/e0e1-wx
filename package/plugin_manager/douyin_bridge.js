@@ -269,8 +269,148 @@
       } catch(e) {keepAlive.error=errorText(e);}
     }
   }
-  const onHide = function(){keepAlive.background=true;keepScreenRequested=false;};
-  const onShow = function(){keepAlive.background=false;resumedInBackground=false;keepScreenRequested=false;};
+  // The game's WebSocket client (heartbeat, timeout and its own session recovery) advances only
+  // from requestAnimationFrame, which stops for a hidden window. While frames are stopped and the
+  // manager lease is fresh, run the same update step from our timer. client.update() is never
+  // called: it would queue an extra animation-frame loop on every call.
+  // No packet is forged, no dialog is confirmed and no login is started here.
+  const NET_STATES = ['idle','connecting','running','reconnecting','error'], NET_RUNNING = 2, NET_ERROR = 4;
+  const network = {state:'', frame_gap_ms:0, frames_stopped:false, check_gap_max_ms:0,
+    pushes:0, last_push_at:0, push_error:'', error:'', seq:0, events:[]};
+  const netClients = new Map();
+  let netCore = null, loadingNet = false, nextNetTry = 0, lastNetCheck = 0;
+  // Connection URLs carry the role token, so never let addresses or long opaque strings through.
+  function netText(value) {
+    const text = value && typeof value === 'object' ? value.message || value.errMsg || value.error || value.reason || '' : value;
+    return String(text == null ? '' : text).replace(/\b(?:wss?|https?):\/\/\S+/gi,'[url]')
+      .replace(/[A-Za-z0-9+/_=%-]{32,}/g,'[...]').slice(0,200);
+  }
+  function netEvent(type, detail) {
+    network.events.push({seq:++network.seq, at:Date.now(), type, background:keepAlive.background,
+      frame_gap_ms:network.frame_gap_ms, ...detail});
+    if (network.events.length > 8) network.events.shift();
+  }
+  function watchSocket(client, seen) {
+    const socket = client._ws;
+    if (!socket) return;
+    for (const name of ['onclose','onerror']) {
+      const original = socket[name];
+      if (typeof original !== 'function' || original.e0e1Original) continue;
+      const wrapped = function(event) {
+        try {
+          if (client._ws === socket && (!seen.raw || name === 'onclose'))
+            seen.raw = {cause:name === 'onclose' ? 'socket_close' : 'socket_error',
+              code:event && Number.isFinite(event.code) ? event.code : null, reason:netText(event)};
+        } catch (_) {}
+        return original.apply(this, arguments);
+      };
+      wrapped.e0e1Original = original;
+      socket[name] = wrapped;
+      seen.hooks = seen.hooks.filter(hook=>hook.socket === socket && hook.name !== name);
+      seen.hooks.push({socket,name,wrapped,original});
+    }
+  }
+  function releaseClient(client, seen) {
+    for (const hook of seen.hooks) {
+      try {if (hook.socket[hook.name] === hook.wrapped) hook.socket[hook.name] = hook.original;} catch (_) {}
+    }
+    if (seen.onClosed) {try {client.off(seen.closedEvent, seen.onClosed, seen);} catch (_) {}}
+    netClients.delete(client);
+  }
+  function releaseNetwork() {
+    for (const [client, seen] of [...netClients]) releaseClient(client, seen);
+    network.frames_stopped = false;lastNetCheck = 0;
+  }
+  function observeClient(client, link, now) {
+    let seen = netClients.get(client);
+    if (!seen) {
+      seen = {state:-1, connId:0, frameAt:client._frameTimer._last, pushedAt:0, raw:null, closed:false, hooks:[], onClosed:null};
+      netClients.set(client, seen);
+    }
+    if (!seen.onClosed && netCore && netCore.EVENT_CLOSED !== undefined && typeof client.on === 'function') {
+      seen.closedEvent = netCore.EVENT_CLOSED;
+      seen.onClosed = function(event) {
+        const reason = event && event.data;
+        seen.closed = true;
+        netEvent('closed', {link, code:reason && Number.isFinite(reason.code) ? reason.code : null, reason:netText(reason)});
+      };
+      client.on(seen.closedEvent, seen.onClosed, seen);
+    }
+    const last = client._frameTimer._last;
+    if (last !== seen.pushedAt && last !== seen.frameAt) {
+      const gap = last - seen.frameAt;
+      seen.frameAt = last;
+      if (link === 'main' && network.frames_stopped) {
+        network.frames_stopped = false;network.frame_gap_ms = gap;
+        netEvent('frames_resumed', {link});
+      }
+    }
+    if (link === 'main') {
+      network.frame_gap_ms = Math.max(0, now - seen.frameAt);
+      if (network.frame_gap_ms >= 2000 && !network.frames_stopped) {
+        network.frames_stopped = true;netEvent('frames_stopped', {link});
+      }
+    }
+    watchSocket(client, seen);
+    // changeStateNextFrame leaves the old state in place, so only curState counts as a transition.
+    const state = client._sm.curState, param = client._connParam || {}, connId = param.connId;
+    if (state !== seen.state || connId !== seen.connId) {
+      if (seen.state === NET_RUNNING && !seen.closed) {
+        const timedOut = client._frameTimer.now > client._connectionTimeout;
+        netEvent('disconnected', {link, ...(seen.raw || {cause:timedOut ? 'heartbeat_timeout' : 'unknown', code:null, reason:''})});
+      }
+      if (state === NET_RUNNING) {
+        seen.raw = null;seen.closed = false;
+        netEvent('connected', {link, restored:param.isRestore === 1});
+      } else if (state === NET_ERROR && !seen.closed) {
+        seen.closed = true;netEvent('closed', {link, code:null, reason:''});
+      }
+      seen.state = state;seen.connId = connId;
+    }
+    if (link === 'main') network.state = NET_STATES[state] || '';
+    if (keepAlive.active && now - last >= 900) {
+      try {
+        client._frameTimer.update();client._sm.update();
+        network.pushes++;network.last_push_at = now;network.push_error = '';
+      } catch (e) {network.push_error = netText(e);}
+      seen.pushedAt = client._frameTimer._last;
+    }
+  }
+  function maintainNetwork() {
+    if (stopped) {if (netClients.size) releaseNetwork();return;}
+    const now = Date.now();
+    if (lastNetCheck) network.check_gap_max_ms = Math.max(network.check_gap_max_ms, now - lastNetCheck);
+    lastNetCheck = now;
+    // The module registry is filled by the game subpackage; do not import before it is running.
+    if (!netCore && !loadingNet && now >= nextNetTry && g.UIManager && g.ROLE && g.System && typeof g.System.import === 'function') {
+      loadingNet = true;nextNetTry = now + 30000;
+      Promise.resolve().then(()=>g.System.import('chunks:///_virtual/o4e-core.mjs')).then(value=>{
+        if (value && value.WebSocketDelegate) {netCore = value;network.error = '';} else network.error = '未找到游戏网络模块';
+      }).catch(e=>{network.error = netText(e);}).finally(()=>{loadingNet = false;});
+    }
+    if (!netCore) return;
+    try {
+      const usable = client=>!!(client && !client._destroyed && client._sm && typeof client._sm.update === 'function' &&
+        client._frameTimer && typeof client._frameTimer.update === 'function');
+      const delegate = netCore.WebSocketDelegate.current, main = delegate && delegate.socket, links = new Map();
+      if (usable(main)) links.set(main, 'main');
+      // The latest client is the separate Blood Moon battle connection when one is open.
+      if (usable(g.ws) && g.ws !== main) links.set(g.ws, 'battle');
+      for (const [client, seen] of [...netClients]) if (!links.has(client)) releaseClient(client, seen);
+      if (!links.has(main)) network.state = '';
+      for (const [client, link] of links) observeClient(client, link, now);
+    } catch (e) {network.error = netText(e);}
+  }
+  function visibilityChanged(background) {
+    if (keepAlive.background !== background) {
+      keepAlive.background = background;network.check_gap_max_ms = 0;
+      netEvent(background ? 'background' : 'foreground', {});
+    }
+    // Persist at once: if the host freezes the page, the last state must show it was hidden.
+    setTimeout(()=>{if (!disposed) heartbeat();}, 0);
+  }
+  const onHide = function(){keepScreenRequested=false;visibilityChanged(true);};
+  const onShow = function(){resumedInBackground=false;keepScreenRequested=false;visibilityChanged(false);};
   try {if(typeof g.tt.onHide==='function')g.tt.onHide(onHide);if(typeof g.tt.onShow==='function')g.tt.onShow(onShow);} catch(e){keepAlive.error=errorText(e);}
   let shutdownHandled = false, cleanupPending = false, cleanupError = '';
   function residentPending() {
@@ -292,6 +432,7 @@
     shutdownHandled=true;stopped=true;resident.stopped=true;releaseReserve();
     resident.features?.friend_simulation?.stop();
     releaseKeepAlive();
+    releaseNetwork();
     if(g.__e0e1BattleAssist)g.__e0e1BattleAssist.destroy();
     if(g.__e0e1AutomationOverlay)g.__e0e1AutomationOverlay.destroy();
     cleanupPending=true;
@@ -317,6 +458,7 @@
       getOverlay.then(api=>{if(api && !stopped && !resident.stopped)return api.update(control.payload);}).catch(e=>{lastError=errorText(e);});
     }
     maintainKeepAlive();
+    maintainNetwork();
     if(storageReserve.checked && !busy && !transfer && !storageReserve.bytes && Date.now()>=reserveRetryAt)
       allocateReserve(false);
     let hall = false;
@@ -333,7 +475,7 @@
         phase: stopped ? (cleanupPending || busy || residentPending() || transfer ? 'stopping' : 'stopped') : 'running',
         resident_stopped: !!(g.__e0e1PluginRuntime && g.__e0e1PluginRuntime.stopped),
         resident_pending: residentPending(), reusable: reusableResident(), cleanup_pending:cleanupPending, cleanup_error:cleanupError,
-        protocol: 'static-v1', stall: {...stall}, storage_reserve: storageReserve, storage_cleanup: storageCleanup, storage_probe: storageProbe, automation: g.__e0e1AutomationOverlay ? g.__e0e1AutomationOverlay.snapshot() : null, player_id: playerId, error: lastError, keep_alive: {...keepAlive}});
+        protocol: 'static-v1', stall: {...stall}, storage_reserve: storageReserve, storage_cleanup: storageCleanup, storage_probe: storageProbe, automation: g.__e0e1AutomationOverlay ? g.__e0e1AutomationOverlay.snapshot() : null, player_id: playerId, error: lastError, keep_alive: {...keepAlive}, network});
     } catch (e) { lastError = errorText(e); }
   }
   function receipt(value) { return typeof value === 'string' ? JSON.parse(value) : value; }
@@ -480,7 +622,7 @@
       try { write('response', {token, runtime, id: command.id, ok: false, error: '回执序列化或写入失败: ' + lastError}); } catch (_) {}
     } finally { busy = false; heartbeat(); }
   }
-  g.__e0e1DouyinBridge = {runtime, build, stop() { stopped = true;releaseReserve();transfer=null;clearResponse();releaseKeepAlive();if(g.__e0e1BattleAssist)g.__e0e1BattleAssist.destroy();if(g.__e0e1AutomationOverlay)g.__e0e1AutomationOverlay.destroy();
+  g.__e0e1DouyinBridge = {runtime, build, stop() { stopped = true;releaseReserve();transfer=null;clearResponse();releaseKeepAlive();releaseNetwork();if(g.__e0e1BattleAssist)g.__e0e1BattleAssist.destroy();if(g.__e0e1AutomationOverlay)g.__e0e1AutomationOverlay.destroy();
     try {if(typeof g.tt.offHide==='function')g.tt.offHide(onHide);if(typeof g.tt.offShow==='function')g.tt.offShow(onShow);
       if(screenWrapper && g.tt.setKeepScreenOn===screenWrapper)g.tt.setKeepScreenOn=screenOriginal;} catch (_) {}
     g.__e0e1PluginRuntime?.features?.friend_simulation?.stop();
