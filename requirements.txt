@@ -7,7 +7,6 @@ mcp>=1.27.0
 protobuf>=6.31.1,<7
 psutil==5.9.6
 pycryptodome==3.19.0
-pycryptodomex==3.9.8
 pyside6==6.10.0
 pyside6_addons==6.10.0
 pyside6_essentials==6.10.0
