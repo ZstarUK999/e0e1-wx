@@ -11,12 +11,16 @@ from collections import defaultdict
 CATEGORIES={'attack':'普攻','card':'符咒','book':'天书','pet':'鬼仆','desire':'三尸','epic':'法器',
             'flag':'战旗','leifa':'雷法尊者','fashion':'傀儡装','store':'鬼店','base':'法相','monster':'怪物','other':'其它'}
 TYPE_CATEGORY={1:'attack',2:'monster',3:'card',4:'book',5:'pet',6:'desire',7:'fashion',8:'store',9:'pet',
-               10:'pet',11:'pet',12:'base',13:'book',14:'base',15:'epic',16:'epic',17:'book',18:'flag'}
+               10:'pet',11:'pet',12:'base',13:'book',14:'base',15:'epic',16:'epic',17:'book',18:'flag',19:'pet'}
 PATH_NAMES={1:'主觉醒',2:'主阶',3:'分阶',4:'副觉醒'}
 ORIGINS=[('MagicArtifactBaseCfg',['skill'],'法器'),('MagicArtifactStoneCfg',['skill'],'法器宝石'),
          ('MagicArtifactTemperSkillCfg',['skill'],'法器淬炼'),('EquipmentSuitSkillCfg',['skillId'],'脸谱套装'),
          ('FashionCfg',['skill','attackSkill'],'傀儡装'),('BaseSkinCfg',['skill'],'基地法相'),
          ('DesireCfg',['skill'],'三尸'),('SeasonWarRestraintCfg',['pveSkill','pvpSkill'],'战旗')]
+
+# 玄冥的寒羽和霜寒由 XUANMING_* 函数授予，参数含变量和三元式，无法从表达式反查，直接指定授予技能。
+XUANMING_BUFFS={342000:(342000,342001,342009,342002,342021,342022,342023,342050,342051,342052,342053,342054,342055,342058,342059),
+                3410300:(342007,342011)}
 
 
 class RecordingStream:
@@ -114,6 +118,9 @@ class Catalog:
                         for identity in re.findall(r'\b(?:PROB_BUFF|PROB_OWNER_BUFF|ATTR_PROB_BUFF)\(\s*[^,()]+,\s*(\d+)\s*(?=[,)])',str(expression)):edge(parent,'BuffCfg',identity)
                         for first,second in re.findall(r'\bBUFF_CONDITION\(\s*[^,()]+,\s*(\d+)\s*,\s*(\d+)\s*\)',str(expression)):
                             edge(parent,'BuffCfg',first);edge(parent,'BuffCfg',second)
+        for skill,buffs in XUANMING_BUFFS.items():
+            if self.row('SkillCfg',skill):
+                for identity in buffs:edge(f'SkillCfg:{skill}','BuffCfg',identity)
 
     def row(self,table,identity):return self.tables.get(table,{}).get(str(identity),{})
 
@@ -199,7 +206,7 @@ def _boss_buffs(raw,catalog,meta):
             if change.get('kind')!='buff' or change.get('id')!=buff.get('id'):continue
             for key,value in change['values']:
                 info=meta.get(str(key),{});percent=info.get('percent')
-                reductions={103,105,118,119,120,124,126,128,130,132,134,200104,200106,200108,200110,200112,709,1003,234,236,238}
+                reductions={103,105,118,119,120,124,126,128,130,132,134,200104,200106,200108,200110,200112,709,1003,234,236,238,136,139,141,142,241,242}
                 reductions.update(itertools.chain(range(205,209),range(213,217),range(221,225),range(229,233)))
                 usage=('BOSS受击时在扣血阶段处理，不重复乘入增伤' if key in (410,1006) else
                     '当前客户端类型区读取但未实际抵扣，按实测倍率展示' if key==128 else
@@ -227,8 +234,9 @@ def attr_zone(key):
     if key in (708,709):return '类型增伤区 / 普攻'
     if key in (117,118,138,139):return 'PVP增伤区（对局指标优先）'
     if key in (123,124,129,137):return '最终增伤区'
-    if key in (135,136):return '普通增伤区 / 被控目标（触发时）'
-    if key in (101,102,103,106,107,130,132,601,602) or 217<=key<=224:return '暴击区（触发时）'
+    if key in (135,136,140,141):return '普通增伤区 / 被控目标（触发时）'
+    if key==142:return '伤害吸收区（最后相乘）'
+    if key in (101,102,103,106,107,130,132,601,602) or 217<=key<=224 or 239<=key<=242:return '暴击区（触发时）'
     if key in (705,706):return '技能系数区'
     if key in (200103,200104):return '赛季最终增伤区'
     if 200105<=key<=200112:return '致命一击区（触发时）'
@@ -246,6 +254,8 @@ def factor_parts(hit,inputs,factors,context,catalog,battle_type):
         if len(keys)>=2:add(zone,'self',keys[0]);add(zone,'target',keys[1])
     add('damage','self',104);add('damage','target',105)
     if battle_type==1:add('damage','self',125);add('damage','target',126)
+    if context.get('targetCtrl'):add('damage','self',135);add('damage','target',136)
+    if context.get('targetFrozen'):add('damage','self',140);add('damage','target',141)
     pair('getElementAttrType','element');pair('getElementAttrTypeSpecialSkill','element')
     if hit.get('monster'):
         add('targetType','self',109);add('targetType','self',127);add('targetType','self',110 if hit.get('fly') else 111)
@@ -286,7 +296,10 @@ def factor_parts(hit,inputs,factors,context,catalog,battle_type):
         else:
             add('skillCrit','self',107);add('skillCrit','target',130)
             if offset:add('skillCrit','self',216+offset);add('skillCrit','target',220+offset)
+            # PVP 的受击目标饕餮按首领计算（MonsterCfg.type=2）。
+            if is_pvp:add('skillCrit','self',240);add('skillCrit','target',242)
     if 'season' in factors:add('season','self',200103);add('season','target',200104)
+    if 'absorb' in factors:add('absorb','target',142)
     for zone,rows in parts.items():
         actual=factors.get(zone)
         if actual is None:continue
@@ -294,6 +307,15 @@ def factor_parts(hit,inputs,factors,context,catalog,battle_type):
         rest=expected-sum(r['value'] for r in rows)
         if abs(rest)>1e-8:rows.append(dict(label='对局减伤指标/倍率下限修正' if zone in ('pvp','final') and ('opponentPvpRed' in context or 'opponentFinalRed' in context) else '条件效果、倍率下限或未拆分部分',value=rest))
     return dict(parts)
+
+
+def final_floor(hit,context,battle_type):
+    """最终增伤下限：双分数 PVP 为 1，其余 0.25。
+
+    新采集带原生下限；没有该字段的旧记录，只有已改读对局最终减伤指标的版本才按新规则。
+    """
+    if hit.get('finalFloor') is not None:return hit['finalFloor']
+    return 1 if battle_type in PVP_BATTLE_TYPES and 'opponentFinalRed' in context else .25
 
 
 def analyze_hit(hit,side,catalog,meta,source_rows,source_index,skill_meta):
@@ -305,7 +327,7 @@ def analyze_hit(hit,side,catalog,meta,source_rows,source_index,skill_meta):
     if (context.get('targetHpMax') or 0)>0 and context.get('targetHpCurrent') is not None:context['targetHpRatio']=context['targetHpCurrent']/context['targetHpMax']
     factors={target:mul.get(source) for target,source in [('coefficient','baseCoeff'),('damage','dmgAddRate'),('element','elementAddRate'),
         ('targetType','dmgTypeRate'),('hp','hpDmgAddRate'),('skillType','skillTypeAddRate'),('attackBonus','attackDmgRate')]}
-    factors.update(attack=hit.get('attack'),pvp=max(.5,1+(mul.get('pvpDmgRate') or 0)),final=max(.25,1+(mul.get('finalDmgRate') or 0)),
+    factors.update(attack=hit.get('attack'),pvp=max(.5,1+(mul.get('pvpDmgRate') or 0)),final=max(final_floor(hit,context,side['battleType']),1+(mul.get('finalDmgRate') or 0)),
         crit=max(1,1+(hit.get('critPwr') or 0)) if hit.get('isCrit') else 1,
         skillCrit=max(1,1+(hit.get('skillCritPwr') or 0)) if hit.get('isSkillCrit') else 1)
     factors['type']=1+sum(factors[k] or 0 for k in ('targetType','hp','skillType','attackBonus'))
@@ -320,6 +342,10 @@ def analyze_hit(hit,side,catalog,meta,source_rows,source_index,skill_meta):
         factors['spCritAoe']=aoe
         if battle_type==20 and context.get('stamina'):
             factors.update(staminaSkill=context['stamina']['skillDamage'],staminaFinal=context['stamina']['finalDamage'])
+    independent=all(factors.get(k)==0 for k in ('attack','coefficient','damage','element','targetType','hp','skillType','attackBonus'))
+    absorb=(inputs.get('target') or {}).get('142')
+    # 伤害吸收只作用于常规公式；真实伤害、斩杀和直接指定伤害的技能不经过它。
+    if absorb is not None and not (independent or hit.get('trueDamage') or hit.get('seckill')):factors['absorb']=max(0,1-max(0,absorb))
     raw=hit.get('provenance') or {};provenance={key:sources(raw.get(key) or {},catalog,meta) for key in ('self','target')}
     provenance['targetBuffs']=_boss_buffs(raw.get('target') or {},catalog,meta)
     # Canonical source deduplication happens entirely outside the game process.
@@ -329,7 +355,7 @@ def analyze_hit(hit,side,catalog,meta,source_rows,source_index,skill_meta):
         category=info['cat'],group='attack' if catalog.row('SkillCfg',sid).get('type')==1 else 'book' if info['cat']=='book' else 'skill',
         sourceId=hit.get('sourceId'),sourceName=hit.get('sourceName'),targetId=hit.get('targetId'),targetName=hit.get('targetName'),
         boss=True,element=info['elem'],sourceRef=source_index[signature],trueDamage=hit.get('trueDamage',False),seckill=hit.get('seckill',False),
-        formulaMode='independent' if all(factors.get(k)==0 for k in ('attack','coefficient','damage','element','targetType','hp','skillType','attackBonus')) else 'standard',
+        formulaMode='independent' if independent else 'standard',
         factors=factors,inputs=inputs,context=context,settlement=settlement,hits=1,damage=damage)
     row['parts']=factor_parts(hit,inputs,factors,context,catalog,battle_type)
     return row
@@ -421,6 +447,18 @@ def analyze_recording(data):
             own+=delta;other+=other_delta
             derived.append(dict(t=sample['t'],sec=sample['sec'],selfDmg=a,otherDmg=b,share=share,weight=weight,
                                 deltaSelf=delta,deltaOther=other_delta,selfScore=own,otherScore=other))
+        final=pvp.get('final');limit=cfg.get('PVPLimitTime') or 0;win_line=2*(cfg.get('PVPInitScore') or 0)
+        ending=None
+        if final:
+            # 最后不足一秒的伤害游戏没有计分，只补进伤害曲线。
+            a=final['selfBoss']-prev_own;b=final['otherBoss']-prev_other
+            if a>0 or b>0:
+                derived.append(dict(t=final['t']+1e-6,sec=round(final['t'],2),selfDmg=max(0,a),otherDmg=max(0,b),share=max(0,a)/(max(0,a)+max(0,b)),weight=0,
+                                    deltaSelf=0,deltaOther=0,selfScore=own,otherScore=other,partial=True))
+            died=[key for key in ('self','other') if final.get(key+'Hp') is not None and final[key+'Hp']<=0]
+            ending=('death' if died else 'score' if win_line and max(final['selfScore'],final['otherScore'])>=win_line else
+                    'time' if limit and final['t']>=limit-.5 else 'interrupted')
+        elif 'final' in pvp:ending='missing'
         attrs=[]
         for sample in pvp.get('attrSeconds',[]):
             row=copy.deepcopy(sample)
@@ -430,7 +468,7 @@ def analyze_recording(data):
                 row[key]=values;row[key+'Sources']=sources(row.get(key+'Sources') or {},catalog,meta)
             attrs.append(row)
         bt=pvp.get('battleType');name=next((s.get('battleTypeName') for s in (out['self'],out['other']) if s and s.get('battleType')==bt),None)
-        out['pvp']=dict(pvp,battleTypeName=name,skipSafe=bt==26,winLine=2*(cfg.get('PVPInitScore') or 0),samples=samples,
+        out['pvp']=dict(pvp,battleTypeName=name,skipSafe=bt==26,winLine=win_line,ending=ending,samples=samples,
             attrMeta=data.get('attrMeta',[]),attrSeconds=attrs,derived=derived,derivedSelfScore=own,derivedOtherScore=other,
-            finalSelfScore=samples[-1]['selfScore'],finalOtherScore=samples[-1]['otherScore'])
+            finalSelfScore=(final or samples[-1])['selfScore'],finalOtherScore=(final or samples[-1])['otherScore'])
     return out

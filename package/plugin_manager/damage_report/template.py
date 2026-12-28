@@ -278,6 +278,12 @@ HTML_TEMPLATE = r"""<!doctype html>
       <div class="plot" id="plot-share"><svg id="svg-share" role="img" aria-label="伤害天平"></svg><div class="tooltip" id="tip-share" hidden></div></div>
     </section>
 
+    <section class="card" id="lightning-card" hidden>
+      <h2>天雷扣血</h2>
+      <p class="note" id="lightning-note"></p>
+      <div class="table-scroll" id="lightning-table"></div>
+    </section>
+
     <details class="card" id="flag-card" hidden>
       <summary>战旗伤害 · 点击查看独立统计</summary>
       <p class="note">战旗伤害单独展示，不计入主图、伤害汇总和来源排名。原始记录及游戏分数保留。</p>
@@ -706,6 +712,10 @@ HTML_TEMPLATE = r"""<!doctype html>
       note += " 本场点了跳过：好友切磋是本地快进，模拟照常跑完，数据完整；" +
               "其它 PVP 的跳过走服务端结算、本地不补算，曲线只到跳过那一刻为止。";
     }
+    var endings={death:'一方阵亡，战斗提前结束。',interrupted:'战斗没有打完（中途跳过或退出），以下数据只到中断那一刻。',
+      missing:'没有采集到战斗结束，以下数据可能只到采集停止那一刻。'};
+    if(endings[pvp.ending])note+=' '+endings[pvp.ending];
+    if(pvp.battleType===20)note+=' 血月回放的胜负以服务器记录为准，可能和本地比分不一致。';
     document.getElementById("pvp-note").textContent = note;
 
     var seconds = derived.map(function (d) { return d.sec; });
@@ -848,15 +858,17 @@ HTML_TEMPLATE = r"""<!doctype html>
     start('通用与最终增伤');
     [[104,'普通增伤'],[105,'普通减伤'],[117,'PVP增伤'],[118,'PVP减伤'],['finalPvp','对抵后PVP增伤'],
      [123,'最终增伤'],[129,'PVP最终增伤'],[124,'最终减伤'],[125,'主线增伤'],[126,'主线减伤'],
-     [1002,'护盾转增伤比例'],[1003,'被控减伤']].forEach(function(r){attr(r[0],r[1],true);});
+     [135,'对被控目标增伤'],[136,'被控时减伤'],[140,'对冰冻目标增伤'],[141,'冰冻时减伤'],
+     [1002,'护盾转增伤比例'],[1003,'被控减伤'],[142,'伤害吸收']].forEach(function(r){attr(r[0],r[1],true);});
     row('最终增伤合计',[123,129],true);
     row('通用乘区对抵参考',[104,105,117,118,123,129,124],false,function(attrs,side){
       var opponent=side==='self' ? other : self,context=snapshot[side+'Context'] || {};
       var dmg=bonusValue(attrs,104),red=bonusValue(opponent,105),pvpAdd=bonusValue(attrs,117);
       var pvpRed=context.opponentPvpRed!==undefined ? context.opponentPvpRed : bonusValue(opponent,118);
-      var final=bonusSum(attrs,[123,129]),finalRed=bonusValue(opponent,124);
+      var final=bonusSum(attrs,[123,129]);
+      var finalRed=context.opponentFinalRed!==undefined ? context.opponentFinalRed : bonusValue(opponent,124),finalFloor=context.opponentFinalRed!==undefined ? 1 : .25;
       return [dmg,red,pvpAdd,pvpRed,final,finalRed].some(function(v){return v===null;}) ? null :
-        Math.max(.25,1+dmg-red)*Math.max(.5,1+pvpAdd-pvpRed)*Math.max(.25,1+final-finalRed);
+        Math.max(.25,1+dmg-red)*Math.max(.5,1+pvpAdd-pvpRed)*Math.max(finalFloor,1+final-finalRed);
     },'multiplier');
     start('天书、首领与技能类型增伤（同一类型乘区内相加，按命中条件生效）');
     [[115,'天书增伤'],[119,'天书减伤'],[109,'首领增伤'],[108,'精英增伤'],[127,'首领/精英通用增伤'],[128,'首领/精英通用减伤'],
@@ -865,7 +877,8 @@ HTML_TEMPLATE = r"""<!doctype html>
      [233,'紫天书增伤'],[234,'紫天书减伤'],[235,'橙天书增伤'],[236,'橙天书减伤'],[237,'红天书增伤'],[238,'红天书减伤']].forEach(function(r){attr(r[0],r[1],true);});
     start('法术暴击与普通暴击（触发条件和暴击伤害分开比较）');
     [[106,'法术暴击率'],[107,'法术暴击伤害'],[132,'法术暴击抵抗'],[130,'法术暴击伤害抵抗'],
-     [101,'普通暴击率'],[102,'普通暴击伤害'],[103,'普通暴击抵抗'],[601,'鬼仆暴击率'],[602,'鬼仆暴击伤害']].forEach(function(r){attr(r[0],r[1],true);});
+     [101,'普通暴击率'],[102,'普通暴击伤害'],[103,'普通暴击抵抗'],[240,'对首领法术暴伤'],[242,'对首领法术暴伤减免'],[239,'对精英法术暴伤'],[241,'对精英法术暴伤减免'],
+     [601,'鬼仆暴击率'],[602,'鬼仆暴击伤害']].forEach(function(r){attr(r[0],r[1],true);});
     ['火','水','风','土'].forEach(function(name,i){
       start(name+'系属性伤害');
       attr(201+i,name+'系伤害加成',true);attr(205+i,name+'系减伤',true);
@@ -948,10 +961,11 @@ HTML_TEMPLATE = r"""<!doctype html>
     ['targetType','↳ 目标类型增伤',[108,109,110,111,127],[128]],['hp','↳ 高低血量条件',[113,114],[]],
     ['skillType','↳ 天书/符咒/其他技能类型',[115,116,131,133,225,226,227,228,233,235,237],[119,120,134,229,230,231,232,234,236,238]],
     ['attackBonus','↳ 普攻增伤',[708],[709]],['pvp','PVP乘区（最低 ×0.5）',[117],[118]],
-    ['final','最终增伤区（最低 ×0.25）',[123,129],[124]],
-    ['crit','普通暴击区',[101,102],[103]],['skillCrit','法术/鬼仆暴击区',[106,107,601,602,217,218,219,220],[130,132,221,222,223,224]],
+    ['final','最终增伤区（PVP 最低 ×1，其他 ×0.25）',[123,129],[124]],
+    ['crit','普通暴击区',[101,102],[103]],['skillCrit','法术/鬼仆暴击区',[106,107,240,601,602,217,218,219,220],[130,132,242,221,222,223,224]],
     ['season','赛季最终增伤区',[200103],[200104]],['staminaSkill','血月耐力：技能系数',[],[]],['staminaFinal','血月耐力：最终伤害',[],[]],
-    ['spCrit','致命一击区',[200105,200107,200109,200111],[200106,200108,200110,200112]]
+    ['spCrit','致命一击区',[200105,200107,200109,200111],[200106,200108,200110,200112]],
+    ['absorb','伤害吸收区（最后相乘）',[],[142]]
   ];
   function bossBuffLines(buff){
     var catalog=DATA.buffCatalog || {},reference=(catalog.buffs || {})[String(buff.id)] || {};
@@ -1246,6 +1260,7 @@ HTML_TEMPLATE = r"""<!doctype html>
     {key:'pvp',label:'PVP增伤区'}, {key:'final',label:'最终增伤区'},
     {key:'staminaSkill',label:'耐力技能系数区'}, {key:'staminaFinal',label:'耐力最终伤害区'},
     {key:'season',label:'赛季最终增伤区'}, {key:'spCrit',label:'致命一击区'},
+    {key:'absorb',label:'伤害吸收区'},
     {key:'settlement',label:'BOSS扣血结算（观测比）'}
   ];
   function formulaCategory(row,side){
@@ -1277,8 +1292,8 @@ HTML_TEMPLATE = r"""<!doctype html>
     var factors=row.factors || {};
     if(key!=='combined')return factors[key];
     var required=['attack','damage','element','type','pvp','final'];
-    if(required.some(function(name){return !Number.isFinite(factors[name]);}) || ['crit','skillCrit','season','spCrit','staminaSkill','staminaFinal'].some(function(name){return factors[name]!==undefined && !Number.isFinite(factors[name]);}))return null;
-    return required.concat(['crit','skillCrit','season','spCrit','staminaSkill','staminaFinal']).reduce(function(product,name){return product*(factors[name]===undefined ? 1 : factors[name]);},1);
+    if(required.some(function(name){return !Number.isFinite(factors[name]);}) || ['crit','skillCrit','season','spCrit','staminaSkill','staminaFinal','absorb'].some(function(name){return factors[name]!==undefined && !Number.isFinite(factors[name]);}))return null;
+    return required.concat(['crit','skillCrit','season','spCrit','staminaSkill','staminaFinal','absorb']).reduce(function(product,name){return product*(factors[name]===undefined ? 1 : factors[name]);},1);
   }
   function formulaStat(rows,key){
     var count=0,total=0,min=Infinity,max=-Infinity;
@@ -1350,7 +1365,7 @@ HTML_TEMPLATE = r"""<!doctype html>
     rows.forEach(function(row){
       currentRow=row;var provenance=(side.factorSources || [])[row.sourceRef] || {},hits=Number(row.hits)||1;
       if(zone.key==='combined'){
-        ['attack','damage','element','type','crit','skillCrit','pvp','final','staminaSkill','staminaFinal','season','spCrit'].forEach(function(key){
+        ['attack','damage','element','type','crit','skillCrit','pvp','final','staminaSkill','staminaFinal','season','spCrit','absorb'].forEach(function(key){
           var meta=FORMULA_ZONES.find(function(z){return z.key===key;}),value=formulaFactorValue(row,key);
           if(value!==undefined && value!==null){add(key,(meta ? meta.label : key)+'（相乘）',value,false,['含攻击值；只乘大乘区一次，不含基础技能系数、扣血观测比及取整。先逐条相乘再取均值，并非各区均值相乘。每秒快照按未暴击/未触发随机效果的基础状态计算。'],hits);totals[key].multiplier=key!=='attack';}
         });return;
@@ -1658,6 +1673,33 @@ HTML_TEMPLATE = r"""<!doctype html>
     historyTitle();
     document.getElementById('factor-all-seconds').onchange=function(){if(foot.open)renderFactorHistory({sec:formulaState.sec===null ? 0 : formulaState.sec});};
     refresh();
+  }
+
+  // 天雷不走伤害统计，也不计分，单独列出，避免与技能伤害混在一起。
+  function renderLightning() {
+    var left=DATA.lightning || [],right=(DATA.other && DATA.other.lightning) || [];
+    if(!left.length && !right.length)return;
+    document.getElementById('lightning-card').hidden=false;
+    var rates=(DATA.pvp && DATA.pvp.cfg && DATA.pvp.cfg.PVPLighteningSkill) || [];
+    document.getElementById('lightning-note').textContent='天雷到点后双方主角各扣一次，数值为双方开局血量之和的固定比例。它不属于任何技能，不计入上方伤害和分数，但可以直接致死。';
+    var start=DATA.pvp && DATA.pvp.startHp;
+    if(start && start.self!==null && start.other!==null)document.getElementById('lightning-note').textContent+=' 开局血量：我方 '+fmt(start.self)+'，敌方 '+fmt(start.other)+(DATA.pvp.battleType===20 ? '（血月会继承上一局剩余血量）' : '')+'。';
+    var table=el('table'),head=el('tr');
+    ['时间','扣血比例','应扣','我方实际扣血','我方剩余血量','敌方实际扣血','敌方剩余血量'].forEach(function(label){head.appendChild(el('th',null,label));});table.appendChild(head);
+    function hp(row){
+      if(!row)return '未触发';
+      if(row.hpAfter===null || row.hpAfter===undefined)return '未采集';
+      return fmt(row.hpAfter)+(row.hpMax>0 ? '（'+pctText(row.hpAfter/row.hpMax)+'%）' : '');
+    }
+    function lost(row){return !row ? '未触发' : row.actual===null || row.actual===undefined ? '未采集' : row.actual===0 && row.damage>0 ? '0（被免疫）' : fmt(row.actual);}
+    var indexes=[];left.concat(right).forEach(function(row){if(indexes.indexOf(row.index)<0)indexes.push(row.index);});
+    indexes.sort(function(a,b){return a-b;}).forEach(function(index){
+      function find(rows){return rows.find(function(row){return row.index===index;});}
+      var a=find(left),b=find(right),first=a || b,tr=el('tr');
+      [first.second+'s',rates[index]===undefined ? '—' : pctText(rates[index])+'%',fmt(first.damage),lost(a),hp(a),lost(b),hp(b)].forEach(function(text){tr.appendChild(el('td',null,text));});
+      table.appendChild(tr);
+    });
+    document.getElementById('lightning-table').appendChild(table);
   }
 
   function renderFlags() {
@@ -2022,6 +2064,7 @@ HTML_TEMPLATE = r"""<!doctype html>
     }
 
     renderFlags();
+    renderLightning();
     renderPvp();
     renderAttrs();
     renderPlayers();

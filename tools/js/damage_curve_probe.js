@@ -41,14 +41,14 @@ var E0E1_SFT = {
   DESIRESKILL: 6, FASHIONSKILL: 7, STORESKILL: 8, PETFUZHOUSKILL: 9,
   PETSKILL_PASSIVE: 10, PETSKILL_AUTO: 11, BASE_SKILL: 12, RARESKILL_SUMMON: 13,
   BASE_SKIN_SKILL: 14, EQUIPMENT_SKILL: 15, EQUIPMENT_STONE_SKILL: 16,
-  RARESKILL_CAST: 17, RESTRAINT_SKILL: 18
+  RARESKILL_CAST: 17, RESTRAINT_SKILL: 18, PETSKILL_SYMBIOSIS: 19
 };
 
 var E0E1_CATEGORIES = [
   { key: "attack", label: "普攻", types: [E0E1_SFT.ATTACKSKILL] },
   { key: "card", label: "符咒", types: [E0E1_SFT.SKILL] },
   { key: "book", label: "天书", types: [E0E1_SFT.RARESKILL, E0E1_SFT.RARESKILL_SUMMON, E0E1_SFT.RARESKILL_CAST] },
-  { key: "pet", label: "鬼仆", types: [E0E1_SFT.PETSKILL, E0E1_SFT.PETFUZHOUSKILL, E0E1_SFT.PETSKILL_PASSIVE, E0E1_SFT.PETSKILL_AUTO] },
+  { key: "pet", label: "鬼仆", types: [E0E1_SFT.PETSKILL, E0E1_SFT.PETFUZHOUSKILL, E0E1_SFT.PETSKILL_PASSIVE, E0E1_SFT.PETSKILL_AUTO, E0E1_SFT.PETSKILL_SYMBIOSIS] },
   { key: "desire", label: "三尸", types: [E0E1_SFT.DESIRESKILL] },
   { key: "epic", label: "法器", types: [E0E1_SFT.EQUIPMENT_SKILL, E0E1_SFT.EQUIPMENT_STONE_SKILL] },
   { key: "flag", label: "战旗", types: [E0E1_SFT.RESTRAINT_SKILL] },
@@ -94,7 +94,7 @@ var E0E1_PATCHES = [];
 var E0E1_BM_PATCHED = false; // BattleManager.createBattle 是否已挂钩
 var E0E1_LAST_ERROR = null;  // 最近一次异常，damageCurveDebug() 会报
 var E0E1_PVP = { cfg: null, samples: [], attrSeconds: [], lastSecond: -1, battleType: null, skipped: false,
-                 instanceKey: null };
+                 instanceKey: null, official: {}, final: null, startHp: null };
 var E0E1_TIMER = null;
 var E0E1_CFG = null;
 var E0E1_DEFINE = null;
@@ -104,7 +104,7 @@ var E0E1_TYPE_COMPONENTS = null;
 var E0E1_LIFE = null;
 var E0E1_FORMULA_MODULES = null;
 var E0E1_DAMAGE_STACK = [];
-var E0E1_PROBE_VERSION = '20261026.recording.1';
+var E0E1_PROBE_VERSION = '20261228.recording.2';
 // Production enables recording-only mode at installation. The legacy helpers
 // remain available to offline parity fixtures, never to the installed hot path.
 var E0E1_RECORD_ONLY=false,E0E1_RECORD_CATALOG=null,E0E1_RECORD_STREAM=0;
@@ -471,6 +471,62 @@ function e0e1BossDamageOf(world) {
   }
 }
 
+// 控制器每秒结算（updateScore）时的分数和伤害才是计分用的值。时钟信号的先后不固定：
+// 我方视角先采样后计分，会晚一秒；血月防守方回放左右互换，对方 World 先走一帧。以结算值为准。
+function e0e1ApplyOfficialScore() {
+  var last=E0E1_PVP.samples[E0E1_PVP.samples.length-1],official=last && E0E1_PVP.official[last.sec];
+  if(official)['selfScore','otherScore','selfBoss','otherBoss'].forEach(function(key){last[key]=official[key];});
+}
+function e0e1ControllerWorlds(controller) {
+  var self=controller && controller.selfBattleWorld,other=controller && controller.otherBattleWorld;
+  if(!self || !other || !E0E1_SIDES.self || !E0E1_SIDES.other)return null;
+  return E0E1_SIDES.self.world===self && E0E1_SIDES.other.world===other ? {self:self,other:other} : null;
+}
+function e0e1ScorePoint(worlds) {
+  var mine=e0e1ScoreOf(worlds.self),theirs=e0e1ScoreOf(worlds.other);
+  if(mine===null || theirs===null)return null;
+  return {selfScore:mine,otherScore:theirs,selfBoss:e0e1BossDamageOf(worlds.self),otherBoss:e0e1BossDamageOf(worlds.other)};
+}
+// 结束前补采：最后不足一秒的伤害、最终分和双方剩余血量。首次结束为准。
+function e0e1CaptureFinal(controller) {
+  if(E0E1_PVP.final)return;
+  var worlds=e0e1ControllerWorlds(controller),point=worlds && e0e1ScorePoint(worlds);
+  if(!point)return;
+  function hp(world){var hero=world.getFightHero && world.getFightHero();return e0e1AttrNumber(hero && hero.compLife && hero.compLife.current);}
+  point.t=Math.max(Number(worlds.self.battleTime && worlds.self.battleTime.battleTime)||0,Number(worlds.other.battleTime && worlds.other.battleTime.battleTime)||0);
+  point.selfHp=hp(worlds.self);point.otherHp=hp(worlds.other);
+  E0E1_PVP.final=point;
+}
+function e0e1PatchController(proto) {
+  function own(key){return proto && Object.prototype.hasOwnProperty.call(proto,key) && typeof proto[key]==='function' && !proto[key].__e0e1Score;}
+  if(own('updateScore')){
+    var scoreOriginal=proto.updateScore;
+    var scoreWrapper=function(){
+      var worlds=null,before=null;
+      try{worlds=e0e1ControllerWorlds(this);before=worlds && e0e1ScorePoint(worlds);}catch(error){E0E1_LAST_ERROR='计分采集：'+String(error);}
+      var result=scoreOriginal.apply(this,arguments);
+      try{
+        if(before){
+          before.selfScore=e0e1ScoreOf(worlds.self);before.otherScore=e0e1ScoreOf(worlds.other);
+          E0E1_PVP.official[Math.floor(Number(this.curFightTime)||0)]=before;e0e1ApplyOfficialScore();
+        }
+      }catch(error){E0E1_LAST_ERROR='计分采集：'+String(error);}
+      return result;
+    };
+    scoreWrapper.__e0e1Score=true;proto.updateScore=scoreWrapper;
+    E0E1_PATCHES.push({owner:proto,key:'updateScore',original:scoreOriginal,wrapper:scoreWrapper});
+  }
+  if(own('endFight')){
+    var endOriginal=proto.endFight;
+    var endWrapper=function(){
+      try{e0e1CaptureFinal(this);}catch(error){E0E1_LAST_ERROR='结束采集：'+String(error);}
+      return endOriginal.apply(this,arguments);
+    };
+    endWrapper.__e0e1Score=true;proto.endFight=endWrapper;
+    E0E1_PATCHES.push({owner:proto,key:'endFight',original:endOriginal,wrapper:endWrapper});
+  }
+}
+
 // 每整秒记一次双方分数与对敌方英雄累计伤害
 function e0e1SamplePvp(forceFinal) {
   [E0E1_SIDES.self,E0E1_SIDES.other].forEach(function(state){if(state)e0e1CaptureInitialAttributes(state,'clock');});
@@ -492,7 +548,8 @@ function e0e1SamplePvp(forceFinal) {
   if(!E0E1_RECORD_ONLY)[E0E1_SIDES.self,E0E1_SIDES.other].forEach(function(state){if(state)e0e1SampleFormulaState(state);});
   if (sec === E0E1_PVP.lastSecond) {
     // 时钟信号早于本帧伤害结算；同步跳过返回后补齐最后一帧，不制造重复秒。
-    if(forceFinal && E0E1_PVP.samples.length){
+    // 已有结算值的秒不再改写，结束后的零头由 final 单独保存。
+    if(forceFinal && E0E1_PVP.samples.length && !E0E1_PVP.official[sec]){
       var finalSample=E0E1_PVP.samples[E0E1_PVP.samples.length-1];
       var finalSelf=e0e1ScoreOf(world),finalOther=E0E1_SIDES.other && E0E1_SIDES.other.world;
       finalSample.t=t;
@@ -523,6 +580,13 @@ function e0e1SamplePvp(forceFinal) {
     selfBoss: e0e1BossDamageOf(world),
     otherBoss: other && other.world ? e0e1BossDamageOf(other.world) : 0
   });
+  e0e1ApplyOfficialScore();
+  if(!E0E1_PVP.startHp){
+    // 继承血量处理之后的开局血量，天雷按双方之和计算。
+    var startMetrics=(e0e1MineInfoOf(world) || {}).pvpMetrics;
+    if(startMetrics && startMetrics.selfStartHp!==undefined && startMetrics.otherStartHp!==undefined)
+      E0E1_PVP.startHp={self:e0e1AttrNumber(startMetrics.selfStartHp),other:e0e1AttrNumber(startMetrics.otherStartHp)};
+  }
   // 双方属性按秒快照（英雄可能还没创建，读不到就是空对象）
   E0E1_PVP.attrSeconds.push({
     sec: sec,
@@ -606,7 +670,8 @@ var E0E1_EXTRA_ATTRS = [
  [112,'灼烧增伤'],[113,'挑战增伤（目标生命>80%）'],[114,'审判增伤（目标生命<20%）'],
  [119,'天书减伤'],[120,'符咒减伤'],[125,'主线增伤'],[126,'主线减伤'],[127,'首领/精英通用增伤'],
  [128,'首领/精英通用减伤'],[129,'PVP最终增伤'],
- [135,'对被控目标增伤'],[136,'被控目标减伤'],[137,'法器PVP最终增伤'],[138,'法器PVP增伤'],[139,'法器PVP减伤'],[130,'法术爆伤抵抗'],[132,'法术暴击抵抗'],[134,'法器减伤'],
+ [135,'对被控目标增伤'],[136,'被控目标减伤'],[137,'法器PVP最终增伤'],[138,'法器PVP增伤'],[139,'法器PVP减伤'],[140,'对冰冻目标增伤'],[141,'冰冻时减伤'],[142,'伤害吸收'],
+ [239,'对精英法术暴伤'],[240,'对首领法术暴伤'],[241,'对精英法术暴伤减免'],[242,'对首领法术暴伤减免'],[130,'法术爆伤抵抗'],[132,'法术暴击抵抗'],[134,'法器减伤'],
  [233,'紫天书增伤'],[234,'紫天书减伤'],[235,'橙天书增伤'],[236,'橙天书减伤'],[237,'红天书增伤'],[238,'红天书减伤'],
  [601,'鬼仆暴击率'],[602,'鬼仆爆伤'],[705,'灼烧符咒系数加成'],[706,'爆发符咒系数加成'],
  [1002,'护盾转增伤比例'],[1003,'被控减伤'],[1004,'齐射弹射转伤'],
@@ -960,7 +1025,7 @@ function e0e1NewState(world, side, fromUi) {
     initialAttributes: null,
     diagnostics: {version:E0E1_PROBE_VERSION,counts:{},samples:[]},
     factorSnapshots: [], lastFactorSampleSecond: -1, factorRows: [], factorIndex: {}, factorSources: [], factorSourceIndex: {}, factorsTruncated: false,
-    events: [],
+    events: [], lightning: [], lightningPending: null,
     truncated: false,
     eventCount: 0,
     lastTime: 0,
@@ -1188,6 +1253,55 @@ function e0e1PatchFactorCapture() {
   E0E1_PATCHES.push({owner:owner,key:'subLife',original:original,wrapper:wrapper});
 }
 
+// 天雷（system-pvp-lightening.ts）：每个 World 各自扣本方主角，走 subLifeMechanism，
+// 不发 $skillDamageCollect、不进 DamageContext，也不计入 BossDamage 和比分，只能单独记录。
+// 信号在扣血前派发，damage 是理论值；实际扣血取紧接着那次 subLifeValue 的返回值。
+function e0e1RecordLightning(state,index,second,damage,target){
+  if(!state || !state.world)return;
+  var life=target && target.compLife,context=e0e1ReadAttrContext(state.world);
+  var row={index:Number(index),second:e0e1AttrNumber(second),t:Number(state.world.battleTime && state.world.battleTime.battleTime)||0,
+    damage:e0e1AttrNumber(damage),actual:null,hpBefore:e0e1AttrNumber(life && life.current),hpMax:e0e1AttrNumber(life && life.max),hpAfter:null};
+  if(context.stamina)row.energy=context.stamina.energy;
+  state.lightning.push(row);state.lastTime=Math.max(state.lastTime,row.t);
+  state.lightningPending=row.damage>0 ? {row:row,target:target} : null;
+}
+function e0e1PatchLightning(){
+  var owner=E0E1_CHARACTER && E0E1_CHARACTER.characterHelper;
+  if(!owner || typeof owner.subLifeValue!=='function' || owner.subLifeValue.__e0e1Lightning)return;
+  var original=owner.subLifeValue;
+  var wrapper=function(entity,damage){
+    var pending=null,self=E0E1_SIDES.self,other=E0E1_SIDES.other,state=null;
+    if(self && self.lightningPending && self.lightningPending.target===entity)state=self;
+    else if(other && other.lightningPending && other.lightningPending.target===entity)state=other;
+    if(state && Number(damage)===state.lightningPending.row.damage){pending=state.lightningPending.row;state.lightningPending=null;}
+    var result=original.apply(this,arguments);
+    if(pending){
+      try{pending.actual=e0e1AttrNumber(result);pending.hpAfter=e0e1AttrNumber(entity.compLife && entity.compLife.current);}
+      catch(error){E0E1_LAST_ERROR='天雷采集：'+String(error);}
+    }
+    return result;
+  };
+  wrapper.__e0e1Lightning=true;owner.subLifeValue=wrapper;
+  E0E1_PATCHES.push({owner:owner,key:'subLifeValue',original:original,wrapper:wrapper});
+}
+function e0e1ListenLightning(state){
+  var signal=state.world.battleSignal.pvpLighteningStrike;
+  if(!signal)return null;
+  var handler=function(index,second,damage,target){
+    try{e0e1RecordLightning(state,index,second,damage,target);}catch(error){E0E1_LAST_ERROR='天雷采集：'+String(error);}
+  };
+  if(typeof signal.on==='function')signal.on(handler,null);
+  else if(typeof signal.add==='function')signal.add(handler,null);
+  else return null;
+  return handler;
+}
+function e0e1RemoveLightningListener(hook){
+  var signal=hook.lightningHandler && hook.world && hook.world.battleSignal && hook.world.battleSignal.pvpLighteningStrike;
+  if(!signal)return;
+  if(typeof signal.off==='function')signal.off(hook.lightningHandler,null);
+  else if(typeof signal.remove==='function')signal.remove(hook.lightningHandler,null);
+}
+
 function e0e1AttrZone(key) {
   key=Number(key);
   if([410,1006].indexOf(key)>=0) return 'BOSS扣血结算机制（非增伤乘区）';
@@ -1199,7 +1313,9 @@ function e0e1AttrZone(key) {
   if([115,116,119,120,131,133,134].indexOf(key)>=0 || key>=225 && key<=238) return '类型增伤区 / 天书、符咒及技能';
   if([708,709].indexOf(key)>=0) return '类型增伤区 / 普攻';
   if([117,118,138,139].indexOf(key)>=0) return 'PVP增伤区（对局指标优先）';
-  if([135,136].indexOf(key)>=0) return '普通增伤区 / 被控目标（触发时）';
+  if([135,136,140,141].indexOf(key)>=0) return '普通增伤区 / 被控目标（触发时）';
+  if(key===142) return '伤害吸收区（最后相乘）';
+  if(key>=239 && key<=242) return '暴击区（触发时）';
   if([123,124,129,137].indexOf(key)>=0) return '最终增伤区';
   if([101,102,103,106,107,130,132,601,602].indexOf(key)>=0 || key>=217 && key<=224) return '暴击区（触发时）';
   if([705,706].indexOf(key)>=0) return '技能系数区';
@@ -1209,7 +1325,7 @@ function e0e1AttrZone(key) {
 }
 function e0e1ReadBossBuffs(target) {
   if(!target || !target.compBoss) return [];
-  var reductions=[103,105,118,119,120,124,126,128,130,132,134,200104,200106,200108,200110,200112,709,1003];
+  var reductions=[103,105,118,119,120,124,126,128,130,132,134,200104,200106,200108,200110,200112,709,1003,136,139,141,142,241,242];
   for(var k=205;k<=208;k++) reductions.push(k);
   for(var j=213;j<=216;j++) reductions.push(j);
   for(var l=221;l<=224;l++) reductions.push(l);
@@ -1233,6 +1349,17 @@ function e0e1ReadBossBuffs(target) {
 }
 
 // 将本次实际采用的属性拆成相加项；不确定的部分以残差保留，绝不把不适用的面板项强加进去。
+// 最终增伤下限：双分数 PVP 为 1（对方最终减伤只能抵掉增伤），其余为 0.25。优先用本次命中的原生值。
+function e0e1FinalFloor(ctx,battleType){
+  var native=ctx ? e0e1AttrNumber(ctx.finalDmgRateLowest) : null;
+  return native!==null ? native : E0E1_PVP_TYPE[battleType] ? 1 : .25;
+}
+// 伤害吸收(142)在耐力、赛季增伤和致命一击之后相乘；直接指定伤害的技能不经过该公式。
+function e0e1AbsorbFactor(inputs){
+  var value=inputs && inputs.target ? inputs.target[142] : undefined;
+  return value===undefined || value===null ? undefined : Math.max(0,1-Math.max(0,value));
+}
+
 function e0e1FactorParts(ctx,inputs,factors,context) {
   var parts={},share=ctx.skillContext && ctx.skillContext.shareData,cfg=e0e1CfgRow('SkillCfg',ctx.skillId);
   if(['attack','coefficient','damage','element','targetType','hp','skillType','attackBonus'].every(function(key){return factors[key]===0;}))return parts;
@@ -1293,6 +1420,7 @@ function e0e1FactorParts(ctx,inputs,factors,context) {
     }
   }
   if(factors.season!==undefined){add('season','self',200103);add('season','target',200104);}
+  if(factors.absorb!==undefined)add('absorb','target',142);
   Object.keys(parts).forEach(function(zone){
     var isAdditive=['targetType','hp','skillType','attackBonus'].indexOf(zone)>=0;
     var expected=isAdditive ? factors[zone] : factors[zone]-1;
@@ -1393,7 +1521,7 @@ function e0e1SampleFormulaState(state){
         var mul=ctx.multiplier,num=e0e1AttrNumber;
         var factors={attack:num(ctx.atk),coefficient:null,damage:num(mul.dmgAddRate),element:num(mul.elementAddRate),
           targetType:num(mul.dmgTypeRate),hp:num(mul.hpDmgAddRate),skillType:num(mul.skillTypeAddRate),attackBonus:num(mul.attackDmgRate),
-          pvp:Math.max(.5,1+(num(mul.pvpDmgRate)||0)),final:Math.max(.25,1+(num(mul.finalDmgRate)||0)),crit:1,skillCrit:1};
+          pvp:Math.max(.5,1+(num(mul.pvpDmgRate)||0)),final:Math.max(e0e1FinalFloor(null,state.battleType),1+(num(mul.finalDmgRate)||0)),crit:1,skillCrit:1};
         factors.type=1+factors.targetType+factors.hp+factors.skillType+factors.attackBonus;
         var snapshot=e0e1FactorInputs(ctx,sampleCache),context=snapshot.context;
         if(state.battleType===20 || state.battleType===27){
@@ -1426,7 +1554,7 @@ function e0e1RecordFactors(state,source,skillId,damage,target,info,t) {
   function num(value){return e0e1AttrNumber(value);}
   var factors={attack:num(ctx.atk),coefficient:num(mul.baseCoeff),damage:num(mul.dmgAddRate),element:num(mul.elementAddRate),
     targetType:num(mul.dmgTypeRate),hp:num(mul.hpDmgAddRate),skillType:num(mul.skillTypeAddRate),attackBonus:num(mul.attackDmgRate),
-    pvp:Math.max(.5,1+(num(mul.pvpDmgRate)||0)),final:Math.max(.25,1+(num(mul.finalDmgRate)||0)),
+    pvp:Math.max(.5,1+(num(mul.pvpDmgRate)||0)),final:Math.max(e0e1FinalFloor(ctx,state.battleType),1+(num(mul.finalDmgRate)||0)),
     crit:ctx.isCrit ? Math.max(1,1+(num(ctx.critPwr)||0)) : 1,
     skillCrit:ctx.isSkillCrit ? Math.max(1,1+(num(ctx.skillCritPwr)||0)) : 1};
   factors.type=1+(factors.targetType||0)+(factors.hp||0)+(factors.skillType||0)+(factors.attackBonus||0);
@@ -1449,6 +1577,8 @@ function e0e1RecordFactors(state,source,skillId,damage,target,info,t) {
       factors.staminaSkill=context.stamina.skillDamage;factors.staminaFinal=context.stamina.finalDamage;
     }
   }
+  var absorb=e0e1AbsorbFactor(inputs);
+  if(absorb!==undefined && !ctx.reallyDamage && !ctx.isSeckill && !['attack','coefficient','damage','element','targetType','hp','skillType','attackBonus'].every(function(key){return factors[key]===0;}))factors.absorb=absorb;
   var parts=e0e1FactorParts(ctx,inputs,factors,context);
   var provenance=snapshot.provenance,sourceKey=JSON.stringify(provenance);
   var sourceRef=state.factorSourceIndex[sourceKey];
@@ -1517,6 +1647,7 @@ function e0e1TryAttachWorld(world) {
     tickSig.add(tickHandler, null);
   }
   E0E1_HOOKS.push({ world: world, handler: handler, tickHandler: tickHandler,runningHandler:runningHandler,
+                    lightningHandler: e0e1ListenLightning(state),
                     state: state, side: side });
   if (state.replay || side === "self" || e0e1PairKey(state)) e0e1ResetPvpIfNewBattle(state);
   E0E1_SIDES[side] = state;
@@ -1548,6 +1679,7 @@ function e0e1ResetPvpIfNewBattle(state) {
   E0E1_PVP.cfg = null;
   E0E1_PVP.battleType = state.battleType;
   E0E1_PVP.skipped = false;
+  E0E1_PVP.official = {};E0E1_PVP.final = null;E0E1_PVP.startHp = null;
   E0E1_PVP.instanceKey = key;
   return true;
 }
@@ -1565,6 +1697,7 @@ function e0e1WatchWorld(world) {
 // 不等 500ms 轮询，也不怕它随后被 detach。
 function e0e1PatchBattleManager() {
   e0e1PatchFactorCapture();
+  e0e1PatchLightning();
   if (E0E1_BM_PATCHED || !E0E1_BM) return false;
   var BM = E0E1_BM.BattleManager;
   var ins = BM && BM.ins;
@@ -1588,6 +1721,8 @@ function e0e1PatchBattleManager() {
   }
   var Controller = E0E1_DUAL && E0E1_DUAL.ArenaDualScorePvpBattleManager;
   var proto = Controller && Controller.prototype;
+  e0e1PatchController(localProto);
+  e0e1PatchController(proto);
   if (proto && typeof proto.start === 'function' && !proto.start.__e0e1ReplayTagged) {
     var startOriginal = proto.start;
     proto.start = function(options) {
@@ -1677,9 +1812,10 @@ function e0e1AttachAll() {
         if (tsig && typeof tsig.remove === "function") tsig.remove(dead.tickHandler, null);
       }
       e0e1RemoveInitialListener(dead);
+      e0e1RemoveLightningListener(dead);
     } catch (error) {}
     // 保留报告的纯数据，释放已退出 World 对场景、实体和纹理的强引用。
-    if(dead.state)dead.state.world=null;
+    if(dead.state){dead.state.world=null;dead.state.lightningPending=null;}
     E0E1_HOOKS.splice(k, 1);
   }
 }
@@ -1694,12 +1830,13 @@ function e0e1DetachAll() {
         if (tsig && typeof tsig.remove === "function") tsig.remove(E0E1_HOOKS[i].tickHandler, null);
       }
       e0e1RemoveInitialListener(E0E1_HOOKS[i]);
+      e0e1RemoveLightningListener(E0E1_HOOKS[i]);
     } catch (error) {}
   }
   E0E1_HOOKS = [];
   E0E1_WATCHED = [];
   E0E1_SIDES = { self: null, other: null };
-  E0E1_PVP = { cfg: null, samples: [], attrSeconds: [], lastSecond: -1, battleType: null, skipped: false, instanceKey: null };
+  E0E1_PVP = { cfg: null, samples: [], attrSeconds: [], lastSecond: -1, battleType: null, skipped: false, instanceKey: null, official: {}, final: null, startHp: null };
 }
 
 function e0e1RemoveInitialListener(hook) {
@@ -2358,6 +2495,9 @@ function e0e1RecordInputs(ctx){
   var entity=hero && hero.compAttributes && hero.compAttributes.attributes===ctx.sourceAttr ? hero : ctx.source;
   var matches=entity && entity.compAttributes && entity.compAttributes.attributes===ctx.sourceAttr;
   var life=ctx.target && ctx.target.compLife,context=e0e1ReadAttrContext(ctx.battleWorld);
+  // 控制类增减伤(135/136/140/141)按目标状态触发，条件与 damage-context.ts 相同，只记布尔值。
+  var tags=ctx.target && ctx.target.compBuffTags;
+  if(tags){context.targetCtrl=!!tags.isCtrlDmgTarget;context.targetFrozen=!!tags.isFrozen;}
   context.targetHpCurrent=e0e1AttrNumber(life && life.current);context.targetHpMax=e0e1AttrNumber(life && life.max);
   return {inputs:{self:attrs(ctx.sourceAttr),target:attrs(ctx.targetAttr)},context:context,
     settlement:e0e1ReadSettlement(ctx),provenance:{self:matches ? e0e1RecordAttrSources(ctx.battleWorld,entity) : {},
@@ -2377,7 +2517,7 @@ function e0e1RecordHit(state,source,skillId,damage,target,t){
     targetId:target.uuid,targetName:target.name,boss:true,monster:!!target.compMonster,
     fly:!!(fly && target.getComponent && target.getComponent(fly)),pairs:pairs,
     attack:e0e1AttrNumber(ctx.atk),multiplier:mul,isCrit:!!ctx.isCrit,isSkillCrit:!!ctx.isSkillCrit,
-    critPwr:e0e1AttrNumber(ctx.critPwr),skillCritPwr:e0e1AttrNumber(ctx.skillCritPwr),
+    critPwr:e0e1AttrNumber(ctx.critPwr),finalFloor:e0e1AttrNumber(ctx.finalDmgRateLowest),skillCritPwr:e0e1AttrNumber(ctx.skillCritPwr),
     isSpCrit:!!ctx.isSpCrit,hitCount:ctx.skillContext && ctx.skillContext.effectParams && ctx.skillContext.effectParams.hitCount,
     spCritAoeLimit:E0E1_BATTLE_CONST && E0E1_BATTLE_CONST.BattleConst && E0E1_BATTLE_CONST.BattleConst.SPCRIT_AOE_HIT_COUNT,
     trueDamage:!!ctx.reallyDamage,seckill:!!ctx.isSeckill,inputs:snapshot.inputs,context:snapshot.context,
@@ -2412,7 +2552,7 @@ function e0e1RecordingPacket(cursor){
       battleTypeName:state.simulationId ? '模拟 · '+(E0E1_BATTLE_TYPE_NAMES[state.battleType] || 'PVP') :
         E0E1_BATTLE_TYPE_NAMES[state.battleType] || null,seed:state.seed,duration:state.lastTime,
       bucketSeconds:state.bucket,eventCount:state.eventCount,truncated:state.truncated,factorsTruncated:state.factorsTruncated,
-      initialAttributes:state.initialAttributes,players:state.players,activeBranches:state.activeBranches,
+      initialAttributes:state.initialAttributes,lightning:state.lightning.slice(),players:state.players,activeBranches:state.activeBranches,
       diagnostics:{version:E0E1_PROBE_VERSION,counts:state.diagnostics.counts,samples:state.diagnostics.samples,modules:e0e1ProbeModules()},
       eventStart:eventStart,hitStart:hitStart,events:state.events.slice(eventStart),hits:state.factorRows.slice(hitStart)};
   });
@@ -2420,8 +2560,8 @@ function e0e1RecordingPacket(cursor){
   // The last native score sample can be corrected by forceFinal after detach.
   var start=pvpSame ? Math.max(0,Math.min(Number(cursor.samples)||0,E0E1_PVP.samples.length)-1) : 0;
   var attrs=pvpSame ? Math.max(0,Math.min(Number(cursor.attrs)||0,E0E1_PVP.attrSeconds.length)) : 0;
-  var cfg=E0E1_PVP.cfg || {},copy={};['PVPInitScore','PVPInitVariable','PVPBaseBonus','PVPLimitTime','PVPWinRate'].forEach(function(key){copy[key]=cfg[key];});
-  out.pvp={instanceKey:E0E1_PVP.instanceKey,battleType:E0E1_PVP.battleType,cfg:copy,skipped:!!E0E1_PVP.skipped,
+  var cfg=E0E1_PVP.cfg || {},copy={};['PVPLighteningTime','PVPLighteningSkill','PVPInitScore','PVPInitVariable','PVPBaseBonus','PVPLimitTime','PVPWinRate'].forEach(function(key){copy[key]=cfg[key];});
+  out.pvp={instanceKey:E0E1_PVP.instanceKey,battleType:E0E1_PVP.battleType,cfg:copy,skipped:!!E0E1_PVP.skipped,final:E0E1_PVP.final,startHp:E0E1_PVP.startHp,
     sampleStart:start,attrStart:attrs,samples:E0E1_PVP.samples.slice(start),attrSeconds:E0E1_PVP.attrSeconds.slice(attrs)};
   return out;
 }

@@ -2,6 +2,17 @@
 
 核对基线：抖音缓存包 `tt310e47b3ae06acc002/0.1.71`，以及对应的客户端技能效果实现。只读取客户端数据，未触发游戏操作。
 
+## 2026-12-28：微信 78 版规则更新（代码核对，待实战验证）
+
+- **天雷**（`system-pvp-lightening.ts`）：10/25/40/55 秒，双方主角各扣双方开局血量之和的 8/10/12/14%。每个 World 只打自己的主角，不发 `$skillDamageCollect`，不计入 `BossDamage` 和比分，但能致死。监听 `pvpLighteningStrike`（扣血前派发，只有理论值），实际扣血取随后那次 `characterHelper.subLifeValue` 的返回值，存在各侧的 `lightning`，报告单列「天雷扣血」，不混入技能伤害。适用于 8/16/19/20/26/28。
+- **最终增伤下限**：双分数 PVP 为 1，其余 0.25。命中记录带原生的 `finalFloor`。旧记录没有该字段时，只有带 `opponentFinalRed`（新版才读对局指标）的 PVP 命中按 1 算，更早的仍按 0.25。
+- **伤害吸收 142**：在耐力、赛季增伤、致命一击之后乘 `max(0,1-N)`，作为独立乘区。真实伤害、斩杀和直接指定伤害的技能不经过它。
+- **控制类增减伤**：135/136 看目标 `compBuffTags.isCtrlDmgTarget`，140/141 看 `isFrozen`，命中时记布尔值。对首领法术暴伤 240/242 归法术暴击区；239/241 只采集。
+- **鬼仆共生**（类型 19）：统计归鬼仆，但公式里不吃鬼仆增伤 131，走天书增伤 115。
+- **玄冥**的寒羽、霜寒由 `XUANMING_*` 函数授予，参数含变量，来源直接指定（`analysis.py` 的 `XUANMING_BUFFS`）。
+- **逐秒分数**取控制器 `updateScore` 结算后的值。此前按时钟信号采样，可能晚一秒；血月防守方回放左右互换时会差一帧。`endFight` 前补采最终分、不足一秒的伤害和剩余血量，并据此标注「没有打完」。
+- 血月回放中途跳过不会快进，数据只到跳过那一刻；胜负以服务器为准，可能和本地比分不同。
+
 ## 2026-12-12：抖音 0.1.82 兼容核对（静态推断，待实测）
 
 - 挂钩点未变：`BattleManager.createBattle` / `detachBattleWorlds`、`DualScorePvpBattleManager.skipBattleLocalFastForward`、`ArenaDualScorePvpBattleManager.start`、`characterHelper.subLife`、`$skillDamageCollect`、`timeBattleTickSignal`。血月（20）仍是服务端结算 PVP，走 `ArenaDualScorePvpBattleManager.mountBattles → createBattle`，`mineInfo` 仍是 `selfScoreInfo/otherScoreInfo`；战报回放 `replaySeasonBattleReport(report, roleId, hideWatch)` 签名不变。
