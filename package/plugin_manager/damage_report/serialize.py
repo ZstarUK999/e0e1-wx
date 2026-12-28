@@ -9,7 +9,7 @@ from .analysis import analyze_recording
 _KEEP_FIELDS = (
     "side replay instanceId battleType seed bucketSeconds duration buckets eventCount truncated "
     "totalDamage bossDamage categories curves skills books branches activeBranches players"
-    " perSecondTop perSecondBossTop factorRows factorSnapshots factorSources factorsTruncated initialAttributes diagnostics recordingOnly analysisNotes"
+    " perSecondTop perSecondBossTop factorRows factorSnapshots factorSources factorsTruncated initialAttributes lightning diagnostics recordingOnly analysisNotes"
 ).split()
 
 

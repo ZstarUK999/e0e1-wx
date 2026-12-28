@@ -43,7 +43,7 @@ const ctx={console:{log(){}},Map,Date,Promise,setTimeout,clearTimeout,setInterva
  atk:163,multiplier:{baseCoeff:2,dmgAddRate:1.2,elementAddRate:1,targetType:0,dmgTypeRate:0,hpDmgAddRate:0,skillTypeAddRate:.3,attackDmgRate:.2,pvpDmgRate:-2,finalDmgRate:-2},
  skillContext:{effectParams:{hitCount:1}}};
  assert.equal(helper.subLife(damage),'native-result');assert.equal(state.factorRows.length,1);
- assert.equal(state.factorRows[0].factors.type,1.5);assert.equal(state.factorRows[0].factors.pvp,.5);assert.equal(state.factorRows[0].factors.final,.25);
+ assert.equal(state.factorRows[0].factors.type,1.5);assert.equal(state.factorRows[0].factors.pvp,.5);assert.equal(state.factorRows[0].factors.final,1); // 血月等双分数 PVP 最终增伤下限为 1
  assert.equal(state.factorRows[0].group,'attack');assert.equal(state.factorRows[0].context.opponentPvpRed,.25);
  assert.equal(state.factorRows[0].factors.staminaSkill,.9);assert.equal(state.factorRows[0].factors.staminaFinal,.8);
  world.battleTime.battleTime=3.2;damage.multiplier.dmgAddRate=1.4;helper.subLife(damage);
