@@ -1,8 +1,11 @@
 // Uses the game's actual synchronous fast-forward function; no game/network actions.
 const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict'),path=require('node:path');
 const root=path.resolve(__dirname,'..');
-const game=fs.readFileSync(path.join(root,'output/wx6d5e82c174635a48/65/subpackages/game/game.js'),'utf8');
-const match=game.match(/n\.skipBattleLocalFastForward = (function\(\) \{[\s\S]*?)\}, n\.configureSkipLogicClock/);assert(match,'native friend fast-forward function');
+// 优先用微信 78 版源码，没有时退回 65 版。两版压缩后的变量名不同：常量、BattleManager、日志。
+const version=[['78',['I','A','f']],['65',['w','T','p']]].find(([id])=>fs.existsSync(path.join(root,'output/wx6d5e82c174635a48',id,'subpackages/game/game.js')));
+assert(version,'缺少微信 78 或 65 版反编译源码（output/ 不入库）');
+const game=fs.readFileSync(path.join(root,'output/wx6d5e82c174635a48',version[0],'subpackages/game/game.js'),'utf8');
+const match=game.match(/n\.skipBattleLocalFastForward\s*=\s*(function\(\)\s*\{[\s\S]*?)\},\s*n\.configureSkipLogicClock/);assert(match,'native friend fast-forward function');
 const source=fs.readFileSync(path.join(root,'tools/js/damage_curve_probe.js'),'utf8');
 class Signal{constructor(){this.handlers=[];}add(fn){this.handlers.push(fn);}remove(fn){this.handlers=this.handlers.filter(v=>v!==fn);}dispatch(...args){this.handlers.slice().forEach(fn=>fn(...args));}}
 (async()=>{
@@ -12,7 +15,7 @@ class Signal{constructor(){this.handlers=[];}add(fn){this.handlers.push(fn);}rem
  const cfg={SkillCfg:table([{id:10,name:'主角普攻',type:1,skillFunctionType:1},{id:20,name:'测试天书',type:3,skillFunctionType:4,bookId:100}]),SkillBookCfg:table([{id:100,name:'测试天书',type:0}])};
  const helper={subLife(ctx){const w=ctx.battleWorld;w.damage+=ctx.damage;w.options.mineInfo.score+=ctx.damage;w.battleSignal.$skillDamageCollect.dispatch(ctx.source,ctx.skillId,ctx.damage,ctx.target,false);return ctx.damage;}};
  const manager={timestamp:0,battles:[],getBattles(){return this.battles;},detachBattleWorlds(worlds){this.battles=this.battles.filter(w=>!worlds.includes(w));}};
- const native=new Function('w','T','p','return ('+match[1]+'});')({TICK_INTERVAL:.125},{ins:manager},{debug(){}});
+ const native=new Function(...version[1],'return ('+match[1]+'});')({TICK_INTERVAL:.125},{ins:manager},{debug(){}});
  class Controller{constructor(){this.fightIng=true;this._pvpCfg={PVPLimitTime:3};}configureSkipLogicClock(w){w.battleTime.isSkipping=true;}disableBattleViewSystems(){}skipBattleLocalFastForward(){return native.call(this);}}
  const original=Controller.prototype.skipBattleLocalFastForward;
  const api=await vm.runInNewContext('(async()=>{'+source+`;return {setup(raw){E0E1_RECORD_ONLY=raw;E0E1_CFG=cfg;E0E1_CHARACTER={characterHelper:helper};E0E1_BM={BattleManager:{ins:manager}};E0E1_LOCAL_DUAL={DualScorePvpBattleManager:Controller};},patch:e0e1PatchBattleManager,collect:damageCurveJson,stop:damageCurveStop,attach:e0e1AttachAll};})()`,{cfg,helper,manager,Controller,Map,Date,Promise,setTimeout,clearTimeout,setInterval(){intervals++;return 1;},clearInterval(){},console:{log(){}},__e0e1RegisterRuntimeToggle(){}});

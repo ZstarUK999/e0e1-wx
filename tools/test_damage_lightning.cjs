@@ -54,11 +54,13 @@ async function battle({type,swapped=false,skip=false,startHp=[1000,800],immune=f
    if(a+s>0){const g=1.03**Math.floor(this.curFightTime)*100;this.selfScoreInfo.score+=g*(a/(a+s)-.5);this.otherScoreInfo.score+=g*(s/(a+s)-.5);}
    this.settled.push([Math.floor(this.curFightTime),this.selfScoreInfo.score,this.otherScoreInfo.score,r,o]);}
   endFight(){this.fightIng=false;this.endBoss=[this.selfBattleWorld.boss,this.otherBattleWorld.boss];}
+  skipBattle(){if(this.refuse)return;this.fightIng=false;} // 血月回放：只停下并显示服务器结果
   skipBattleLocalFastForward(){manager.detachBattleWorlds([this.selfBattleWorld,this.otherBattleWorld]);this.run([this.otherBattleWorld,this.selfBattleWorld]);}
   run(worlds,stop){while(this.fightIng){worlds.forEach(w=>w.update());
-   if(worlds.some(w=>w.hero.compLife.current<=0) || stop && worlds[0].battleTime.battleTime>=stop)this.endFight();}}
+   if(worlds.some(w=>w.hero.compLife.current<=0) ){this.endFight();break;}
+   if(stop && worlds[0].battleTime.battleTime>=stop){this.refuse=true;this.skipBattle();this.refused=this.fightIng;this.refuse=false;this.skipBattle();}}}
  }
- const natives={updateScore:Controller.prototype.updateScore,endFight:Controller.prototype.endFight};
+ const natives={skipBattle:Controller.prototype.skipBattle,updateScore:Controller.prototype.updateScore,endFight:Controller.prototype.endFight};
  const api=await vm.runInNewContext('(async()=>{'+source+`;return {setup(){E0E1_RECORD_ONLY=true;E0E1_CFG=cfg;E0E1_CHARACTER={characterHelper:helper};E0E1_BM={BattleManager:{ins:manager}};
    E0E1_DEFINE={EBattleTeamOpType:{seasonEnergy:9}};if(type===26)E0E1_LOCAL_DUAL={DualScorePvpBattleManager:Controller};else E0E1_DUAL={ArenaDualScorePvpBattleManager:Controller};},
    patch:e0e1PatchBattleManager,collect:damageCurveJson,status:()=>E0E1_LAST_ERROR,stop:damageCurveStop};})()`,
@@ -70,7 +72,7 @@ async function battle({type,swapped=false,skip=false,startHp=[1000,800],immune=f
  const data=JSON.parse(JSON.stringify(api.collect()));assert.equal(api.status(),null);
  api.stop();
  assert.equal(helper.subLifeValue,originals.subLifeValue);assert.equal(helper.subLife,originals.subLife);
- assert.equal(Controller.prototype.updateScore,natives.updateScore);assert.equal(Controller.prototype.endFight,natives.endFight);
+ assert.equal(Controller.prototype.updateScore,natives.updateScore);assert.equal(Controller.prototype.endFight,natives.endFight);assert.equal(Controller.prototype.skipBattle,natives.skipBattle);
  signals.forEach(signal=>assert.equal(signal.pvpLighteningStrike.list.length,0));
  return {data,controller};
 }
@@ -93,7 +95,8 @@ function checkScores({data,controller}){
  // 跳过快进在同一次同步调用里也能采全两边。
  assert.equal(friend.data.self.lightning.length,4);assert.equal(friend.data.other.lightning.length,4);assert.equal(friend.data.self.lightning[0].damage,160);
  const blocked=await battle({type:20,immune:true});assert.deepEqual(blocked.data.other.lightning.map(row=>row.actual),[0,0,0,0]);
- const cut=await battle({type:20,skip:20.5});assert.equal(cut.data.self.lightning.length,1);
+ const cut=await battle({type:20,skip:20.5});assert.equal(cut.data.self.lightning.length,1);assert.equal(cut.controller.refused,true);
+ assert.equal(cut.data.pvp.final.t,20.5);assert.equal(cut.data.pvp.final.selfBoss,cut.controller.selfBattleWorld.boss);
  const hit=season.data.self.hits[0];assert.equal(hit.finalFloor,1);assert.equal(hit.inputs.target[142],.67);assert.equal(hit.context.targetFrozen,true);
  if(process.argv.includes('--json'))process.stdout.write(JSON.stringify({friend:friend.data,season:season.data,cut:cut.data}));
  else console.log('PASS 天雷双方各四次、致死/免疫/快进；逐秒分数与游戏结算点一致（含左右互换的回放）；结束补采；钩子全部还原');

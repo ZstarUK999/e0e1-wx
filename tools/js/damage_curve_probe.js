@@ -497,7 +497,7 @@ function e0e1CaptureFinal(controller) {
   point.selfHp=hp(worlds.self);point.otherHp=hp(worlds.other);
   E0E1_PVP.final=point;
 }
-function e0e1PatchController(proto) {
+function e0e1PatchController(proto,skipStops) {
   function own(key){return proto && Object.prototype.hasOwnProperty.call(proto,key) && typeof proto[key]==='function' && !proto[key].__e0e1Score;}
   if(own('updateScore')){
     var scoreOriginal=proto.updateScore;
@@ -524,6 +524,19 @@ function e0e1PatchController(proto) {
     };
     endWrapper.__e0e1Score=true;proto.endFight=endWrapper;
     E0E1_PATCHES.push({owner:proto,key:'endFight',original:endOriginal,wrapper:endWrapper});
+  }
+  // 斗法／血月回放的跳过直接显示服务器结果，不经过 endFight，也不快进；好友切磋会快进，不能在跳过前定终分。
+  if(skipStops && own('skipBattle')){
+    var skipOriginal=proto.skipBattle;
+    var skipWrapper=function(){
+      var had=!!E0E1_PVP.final;
+      try{if(!had)e0e1CaptureFinal(this);}catch(error){E0E1_LAST_ERROR='跳过采集：'+String(error);}
+      var result=skipOriginal.apply(this,arguments);
+      if(!had && this.fightIng)E0E1_PVP.final=null; // 没有真正跳过，战斗继续
+      return result;
+    };
+    skipWrapper.__e0e1Score=true;proto.skipBattle=skipWrapper;
+    E0E1_PATCHES.push({owner:proto,key:'skipBattle',original:skipOriginal,wrapper:skipWrapper});
   }
 }
 
@@ -1722,7 +1735,7 @@ function e0e1PatchBattleManager() {
   var Controller = E0E1_DUAL && E0E1_DUAL.ArenaDualScorePvpBattleManager;
   var proto = Controller && Controller.prototype;
   e0e1PatchController(localProto);
-  e0e1PatchController(proto);
+  e0e1PatchController(proto,true);
   if (proto && typeof proto.start === 'function' && !proto.start.__e0e1ReplayTagged) {
     var startOriginal = proto.start;
     proto.start = function(options) {
