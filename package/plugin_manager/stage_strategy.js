@@ -1,0 +1,136 @@
+// 主线推关（type 1）的单步决策：只看单帧快照，不读取或操作游戏，时长均为战斗秒。尚未接入运行时。
+// 天书放下后按固定间隔反复出手，所以控制链是“算清目标哪一刻会断控，再放一本让首次命中落在那一刻”。
+// 数值来自微信 78 版配置的满级（8 级）数据，未实战核对。快照给了 book.control 时以快照为准。
+// hits：能打到的目标；width：命中宽度；lead：施放到首次命中的估计延迟。
+const STAGE_CONTROL = {
+  110600:{kind:'ice',time:6,every:18,width:250,lead:1,hits:'all'},     // 青女
+  111400:{kind:'ice',time:6,every:20,width:250,lead:1,hits:'ground'},  // 霜轮阵
+  110200:{kind:'stun',time:4,every:16,width:300,lead:1,hits:'ground'}, // 断佛手
+  110800:{kind:'stun',time:4,every:20,width:2000,lead:1,hits:'ground'},// 石敢当
+  111200:{kind:'stun',time:4,every:12,width:2000,lead:1,hits:'air'},   // 风煞阵
+};
+const STAGE_PUSH = [110400,110900]; // 风沙琵琶、业火幡：击退，用来打断提灯人
+const DECOY = 111300;               // 遣将阵
+const DECOY_CYCLE = 24, DECOY_LIFE = 8;
+// 近身怪撞上遣将阵的真身会自毁，不用打。其余精英和首领只能控住再打。
+const STAGE_EATABLE = new Set(['牛头狱使','狸猫妖','玄伞魑','狱火马','刀锋蛛','冰甲蛛','血蕊树妖','赤晶石魈',
+  '幽影蛇娘','幽影驹','画皮鬼','黄大仙','穿山甲']);
+// 控制的先后。没列出的吃不掉的怪按 2 算，能吃的怪按 1 算。
+const STAGE_THREAT = {'钉骨荒傀':5,'提灯人':4,'赶尸人':4,'稻草人':3,'牛头将军':3,'飞尸':3};
+const stageName = n => String(n || '').replace(/^鬼将·/,'');
+const stageEatable = m => !m.boss && (m.eatable ?? (!m.elite || STAGE_EATABLE.has(stageName(m.name))));
+
+// 真身的错相：同一循环里分成 3 段各 8 秒，3 个阵占满 3 段就始终有真身。
+// 返回再等几秒施放，能落进占用最少的一段；0 表示现在就合适。
+function decoyWait(casts, now) {
+  const phase = t => ((t % DECOY_CYCLE) + DECOY_CYCLE) % DECOY_CYCLE;
+  if (!casts.length) return 0;
+  const slots = [0,0,0];
+  for (const t of casts) slots[Math.floor((phase(t - casts[0]) + DECOY_LIFE/2) / DECOY_LIFE) % 3]++;
+  const least = Math.min(...slots);
+  let best = Infinity;
+  for (let i = 0; i < 3; i++) {
+    if (slots[i] !== least) continue;
+    const gap = phase(casts[0] + i*DECOY_LIFE - now);
+    // 刚过这一段的起点不到 2 秒也算赶上，不再等下一圈。
+    best = Math.min(best, gap > DECOY_CYCLE - 2 ? 0 : gap);
+  }
+  return best;
+}
+
+function planStageStep(s) {
+  const wait = reason => ({action:'wait', reason});
+  if (s.mode !== 'stage' || s.type !== 1) return wait('范围外');
+  if (s.remaining <= 0 || !s.localPve || !s.running || s.blocked || s.pending) return wait('等待可操作');
+  const valid = v => Array.isArray(v) && v.length === 4 && v.every(n => Number.isFinite(n) && n >= 0);
+  if (!valid(s.energy) || !s.books?.every(b => valid(b.cost))) return wait('费用未知');
+  const near = s.actionSeconds, now = s.now;
+  if (!(near > 0) || !Number.isFinite(now)) return wait('计时或牌位未知');
+
+  const usable = (b,keep) => !!b?.ready && !!b.point && b.cost.every((n,i) => !n || n + (keep?.[i] || 0) <= s.energy[i]);
+  const cast = (b,reason,target) => ({action:'book', id:b.id, reason,
+    point:target ? {x:target.x, y:b.point.y} : b.point, ...(target && {target:target.uid})});
+  const decoy = s.books.find(b => b.id === DECOY);
+  const casts = s.decoyCasts || [];
+  const monsters = s.monsters || [];
+  // 整关的精英名单决定打法；没有名单时看场上的怪。
+  const elites = s.elites?.length ? s.elites.map(name => ({name,elite:true})) : monsters.filter(m => m.elite && !m.boss);
+  const eatAll = elites.length > 0 && elites.every(stageEatable);
+  // 全能吃：先 3 个错开，出怪高峰前补到 6 个。混合关只要 3 个错开。没有能吃的精英时放 1 个挡小鬼。
+  const goal = !decoy ? 0 : eatAll ? 6 : elites.some(stageEatable) ? 3 : 1;
+  const missing = casts.length < goal;
+  const phaseIn = missing ? decoyWait(casts,now) : Infinity;
+
+  // 真身挡得住时，能吃的怪放它过来撞；真身不在或快没了，才需要控。
+  const covered = (s.decoyLeft || 0) > near || (s.decoyIn ?? Infinity) <= near;
+  const threats = monsters.filter(m => (m.elite || m.boss) && Number.isFinite(m.x) && m.inRange !== false &&
+    !(covered && stageEatable(m)));
+  const spec = b => b.control || STAGE_CONTROL[b.id];
+  const reaches = (c,m) => c.hits === 'all' || (c.hits === 'air') === !!m.air;
+  // 实际控制时长；免疫和霸体返回 0。时长抗性按游戏公式缩短，不低于 0.1 秒。
+  const holds = (c,m) => {
+    if (!reaches(c,m) || (m.armorLeft || 0) > c.lead || (c.kind === 'ice' ? m.immuneIce : m.immuneStun)) return 0;
+    return Math.max(0.1, c.time * (1 - ((c.kind === 'ice' ? m.resistIce : m.resistStun) || 0)));
+  };
+  const left = m => Math.max(m.iceLeft || 0, m.stunLeft || 0);
+  // 已放下的天书下一次出手：能接在断控之前就不用再放一本。
+  const relayed = (m,by) => (s.placed || []).some(p => {
+    const c = p.control || STAGE_CONTROL[p.id];
+    return c && p.nextIn <= by && Math.abs(p.x - m.x) <= c.width/2 && holds(c,m) >= 1;
+  });
+  const threat = m => m.boss ? 3 : stageEatable(m) ? 1 : STAGE_THREAT[stageName(m.name)] || 2;
+  const eating = covered ? monsters.filter(m => m.elite && stageEatable(m)) : [];
+  const controls = s.books.filter(spec);
+
+  // 提灯人放技能时用击退打断，否则它会回血。
+  const caster = threats.find(m => m.casting && stageName(m.name) === '提灯人' && left(m) <= 0);
+  const push = caster && s.books.find(b => STAGE_PUSH.includes(b.id) && usable(b));
+  if (push) return cast(push,'击退打断提灯人');
+
+  let best = null, saving = null;
+  for (const m of threats) {
+    for (const b of controls) {
+      const c = spec(b), gap = left(m) - c.lead - near;
+      // 太早放会和现有控制重叠，浪费时长。允许 0.5 秒重叠换稳定接上。
+      if (gap > 0.5 || relayed(m,left(m) + 0.5)) continue;
+      const time = holds(c,m);
+      if (time < 1) continue;
+      // 同一次出手能顺带控住的其他目标也计入收益。
+      let score = threats.reduce((n,o) => n + (o === m ? threat(m)*2*time :
+        Math.abs(o.x - m.x) <= c.width/2 && left(o) <= c.lead + near + 0.5 ? threat(o)*holds(c,o) : 0),0);
+      // 牛头将军越控抗性越高，冰冻和眩晕换着用。
+      if (stageName(m.name) === '牛头将军' && m.lastControl === c.kind) score *= 0.5;
+      // 冻住的近身怪走不到真身跟前；眩晕不影响撞击。
+      if (c.kind === 'ice' && eating.some(o => Math.abs(o.x - m.x) <= c.width/2)) score *= 0.5;
+      score /= Math.sqrt(b.cost.reduce((n,v) => n + v,0) || 1);
+      if (usable(b)) { if (!best || score > best.score) best = {b,m,score}; }
+      else if ((b.cd || 0) <= 3 && (!saving || score > saving.score)) saving = {b,score};
+    }
+  }
+  // 第一个阵最先放：开局到第一只真身出现要 12 秒左右，晚一秒就多漏一秒。
+  if (missing && !casts.length && usable(decoy)) return cast(decoy,'第一个遣将阵');
+  if (best) return cast(best.b,left(best.m) > 0 ? '续控' : '起控',best.m);
+  const due = missing && phaseIn <= near;
+  if (due && usable(decoy)) return cast(decoy,casts.length < 3 ? '遣将阵错相' : '遣将阵加厚');
+
+  // 给马上要用的书留符能：缺的控制书，和 10 秒内要放的遣将阵。其余符能交给伤害书。
+  const keep = [0,0,0,0];
+  const hold = b => b.cost.forEach((n,i) => { keep[i] += n; });
+  if (saving) hold(saving.b);
+  else if (threats.length) {
+    // 场上有要控的怪时，始终留得起一本最便宜的可用控制书续控。
+    const total = b => b.cost.reduce((n,v) => n + v,0);
+    const next = controls.filter(b => (b.cd || 0) <= 5 && threats.some(m => holds(spec(b),m) >= 1))
+      .sort((a,b) => total(a) - total(b))[0];
+    if (next) hold(next);
+  }
+  if (missing && Math.max(decoy.cd || 0,phaseIn) <= 10) hold(decoy);
+  // 控制书和遣将阵只由上面的规则施放。击退会把怪推离真身，也不进轮放。
+  const fill = s.books.filter(b => b.id !== DECOY && !spec(b) && !STAGE_PUSH.includes(b.id));
+  // 留牌、合成、鬼仆沿用堵门规则：按扣掉预留后的符能算，缺的系自然会多留牌。
+  const gateStep = typeof planGateStep === 'function' ? planGateStep : require('./pve_strategy.js').planGateStep;
+  const step = gateStep({...s,books:fill,monsters:monsters.length,
+    energy:s.energy.map((n,i) => Math.max(0,n - keep[i]))},wait);
+  return step.reason === '堵门轮放' ? {...step,reason:'伤害轮放'} : step;
+}
+if (typeof module !== 'undefined') module.exports = Object.assign(planStageStep,{decoyWait,stageEatable,STAGE_CONTROL,STAGE_EATABLE});

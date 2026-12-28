@@ -1,0 +1,93 @@
+// 只验证推关单步决策，无游戏连接或操作。
+const assert = require('node:assert/strict');
+const plan = require('../package/plugin_manager/stage_strategy.js');
+const {decoyWait} = plan;
+const point = {x:905,y:120};
+const book = (id,cost,x={}) => ({id,element:1,quality:4,cost,point,used:0,ready:true,...x});
+const decoy = book(111300,[10,0,0,30]), qing = book(110600,[0,40,0,0]), shuang = book(111400,[0,30,10,0]);
+const hand = book(110200,[0,0,0,20]), feng = book(111200,[0,10,30,0]), pipa = book(110400,[0,0,20,10]);
+const damage = book(111100,[10,10,10,10]);
+const base = {type:1,mode:'stage',localPve:true,running:true,now:100,remaining:900,capacity:10,occupied:4,drawIn:5,
+  actionSeconds:0.4,energy:[60,60,60,60],books:[decoy,qing,shuang,hand,feng,pipa,damage],cards:[],monsters:[],
+  elites:['提灯人','狱火马'],decoyCasts:[76,84,92]};
+const step = patch => plan({...base,...patch});
+const mob = (name,x={}) => ({uid:name,name,elite:true,x:600,...x});
+const lamp = mob('提灯人'), horse = mob('狱火马');
+
+// 范围与让出控制。
+for (const type of [4,6,10,11,27]) assert.equal(step({type}).reason,'范围外');
+assert.equal(step({mode:'gate'}).reason,'范围外');
+assert.equal(step({pending:true}).action,'wait');
+assert.equal(step({books:[{...qing,cost:[NaN,0,0,0]}]}).reason,'费用未知');
+
+// 错相：三个阵相隔 8 秒占满一圈；同相位时要等；冷却 30 秒时第二个只多等 2 秒。
+assert.equal(decoyWait([],5),0);
+assert.equal(decoyWait([0],8),0);
+assert.equal(decoyWait([0],30),2);
+assert.equal(decoyWait([0,32],62),2);
+assert.equal(decoyWait([0,32,64],96),0);
+
+// 叠阵数量：全能吃到 6，混合到 3，没有能吃的 1。
+const all = {elites:['狱火马','鬼将·穿山甲']};
+assert.equal(step({decoyCasts:[],elites:['提灯人']}).id,111300);
+assert.equal(step({...all,decoyCasts:[4,12,20]}).reason,'遣将阵加厚');
+assert.notEqual(step({...all,decoyCasts:[4,12,20,28,36,44]}).id,111300);
+assert.notEqual(step({decoyCasts:[4,12,20]}).id,111300);
+assert.notEqual(step({elites:['提灯人'],decoyCasts:[4]}).id,111300);
+
+// 起控落在目标身上；真身在场时能吃的怪不控，真身不在才控。
+const start = step({monsters:[lamp]});
+assert.equal(start.reason,'起控');assert.equal(start.target,'提灯人');assert.equal(start.point.x,600);
+assert.notEqual(step({monsters:[horse],decoyLeft:5}).reason,'起控');
+assert.equal(step({monsters:[horse]}).reason,'起控');
+// 首领不能吃，真身在场也要控。
+assert.equal(step({monsters:[mob('守坟将军',{boss:true})],decoyLeft:5}).reason,'起控');
+
+// 续控：剩余时间长不放，快断了才放；已放下的书接得上就不再放。
+assert.notEqual(step({monsters:[{...lamp,iceLeft:4}]}).reason,'续控');
+assert.equal(step({monsters:[{...lamp,iceLeft:1.5}]}).reason,'续控');
+const relay = {id:110600,x:600,nextIn:1};
+assert.notEqual(step({monsters:[{...lamp,iceLeft:1.5}],placed:[relay]}).reason,'续控');
+assert.equal(step({monsters:[{...lamp,iceLeft:1.5}],placed:[{...relay,nextIn:9}]}).reason,'续控');
+assert.equal(step({monsters:[{...lamp,iceLeft:1.5}],placed:[{...relay,x:100}]}).reason,'续控');
+
+// 免疫、霸体、空中。
+const control = m => { const r = step({monsters:[m]}); return ['起控','续控'].includes(r.reason) ? r.id : null; };
+assert.equal(control({...lamp,armorLeft:5}),null);
+assert.equal(control({...lamp,immuneIce:true}),110200);
+assert.ok([110600,111400].includes(control({...lamp,immuneStun:true})));
+assert.ok([110600,111200].includes(control(mob('飞尸',{air:true}))));
+assert.equal(control(mob('飞尸',{air:true,immuneIce:true})),111200);
+assert.equal(control({...lamp,resistIce:0.99,resistStun:0.99}),null);
+
+// 牛头将军换控制类型；真身在场且旁边有能吃的怪时优先眩晕，不冻近身怪。
+const two = {books:[shuang,{...hand,cost:[0,0,0,40],control:{kind:'stun',time:6,every:16,width:300,lead:1,hits:'ground'}}]};
+const bull = mob('牛头将军');
+assert.equal(step({...two,monsters:[{...bull,lastControl:'ice'}]}).id,110200);
+assert.equal(step({...two,monsters:[{...bull,lastControl:'stun'}]}).id,111400);
+assert.equal(step({...two,monsters:[lamp,{...horse,x:620}],decoyLeft:5}).id,110200);
+
+// 提灯人放技能时击退打断；威胁高的先控。
+assert.equal(step({monsters:[{...lamp,casting:true}]}).id,110400);
+assert.equal(step({monsters:[{...bull,x:900},mob('钉骨荒傀',{air:true,x:300})]}).target,'钉骨荒傀');
+
+// 符能：断控前给控制书留费，不被伤害书花掉；场上没怪时正常放伤害书。
+const held = {books:[{...qing,ready:false,cd:2},damage],energy:[60,45,60,60],monsters:[{...lamp,iceLeft:1}]};
+assert.notEqual(step(held).action,'book');
+assert.equal(step({...held,monsters:[]}).reason,'伤害轮放');
+// 遣将阵 10 秒内要放时留土。
+assert.notEqual(step({...all,books:[{...decoy,ready:false,cd:5},damage],energy:[60,60,60,35],decoyCasts:[76]}).action,'book');
+
+// 小模拟：青女和霜轮阵按间隔重复出手，看策略补放是否在缩短断控，且不会重复浪费。
+let now=0, frozen=0, free=0, casts=0; const placed=[], cd={};
+for (; now<120; now+=0.5) {
+  for (const p of placed) if (p.next<=now) { frozen=Math.max(frozen,now+6); p.next+=p.every; }
+  const books=[qing,shuang].map(b=>({...b,cd:Math.max(0,(cd[b.id]||0)-now),ready:(cd[b.id]||0)<=now}));
+  const r=plan({...base,now,books,elites:['提灯人'],energy:[99,99,99,99],
+    monsters:[{...lamp,iceLeft:Math.max(0,frozen-now)}],placed:placed.map(p=>({id:p.id,x:600,nextIn:p.next-now}))});
+  if (r.action==='book') { casts++; cd[r.id]=now+30; placed.push({id:r.id,next:now+1,every:plan.STAGE_CONTROL[r.id].every}); }
+  if (now>=60 && frozen<=now) free+=0.5;
+}
+assert.ok(free<=6,'放满后 60 秒内断控不超过 6 秒，实际 '+free);
+assert.ok(casts<=8,'两本书 120 秒最多放 8 次，实际 '+casts);
+console.log('通过：范围、错相、叠阵数量、起控续控、免疫霸体、换控、打断、留费；模拟后 60 秒断控 '+free+' 秒，施放 '+casts+' 次');
