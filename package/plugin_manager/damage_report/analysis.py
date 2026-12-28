@@ -436,7 +436,10 @@ def analyze_recording(data):
     catalog=Catalog(data.get('catalog') or {});meta={str(r['key']):r for r in data.get('attrMeta',[])}
     out=dict(mode=data.get('mode','single'),self=analyze_side(data.get('self'),catalog,meta),
              other=analyze_side(data.get('other'),catalog,meta),pvp=None,rawRecording=data)
-    pvp=data.get('pvp') or {};samples=pvp.get('samples') or []
+    pvp=data.get('pvp') or {};samples=pvp.get('samples') or [];last=pvp.get('final')
+    # recording.2 及更早：左右互换的回放会漏掉最后一次结算，分数变了说明那一秒已计分，用终值补上。
+    if samples and last and int(last['t'])>samples[-1]['sec'] and abs(last['selfScore']-samples[-1]['selfScore'])>1e-6:
+        samples=samples+[dict({key:last[key] for key in ('selfScore','otherScore','selfBoss','otherBoss')},t=int(last['t']),sec=int(last['t']))]
     if samples:
         cfg=pvp.get('cfg') or {};own=other=cfg.get('PVPInitScore') or 0;prev_own=prev_other=0;derived=[]
         for sample in samples:

@@ -15,7 +15,7 @@ def recordings():
     return json.loads(subprocess.check_output(['node', 'tools/test_damage_lightning.cjs', '--json'], cwd=root))
 
 
-@pytest.mark.parametrize('name', ['friend', 'season'])
+@pytest.mark.parametrize('name', ['friend', 'season', 'timeup', 'line'])
 def test_scores_and_damage_match_the_game(recordings, name):
     data = analyze_recording(recordings[name])
     pvp, final = data['pvp'], recordings[name]['pvp']['final']
@@ -27,7 +27,16 @@ def test_scores_and_damage_match_the_game(recordings, name):
         assert sum(row[key] for row in pvp['derived']) == final[side + 'Boss']
         # 到时结束发生在时钟信号里，同一帧随后的那一击只进伤害事件。
         assert 0 <= data[side]['bossDamage'] - final[side + 'Boss'] <= 30
-        assert len(data[side]['lightning']) == 4
+        assert name == 'line' or len(data[side]['lightning']) == 4
+
+
+@pytest.mark.parametrize('name', ['timeup', 'line'])
+def test_old_swapped_recording_gets_its_last_second_back(recordings, name):
+    data = json.loads(json.dumps(recordings[name]))
+    data['pvp']['samples'].pop()
+    pvp, final = analyze_recording(data)['pvp'], data['pvp']['final']
+    assert pvp['derived'][-1]['sec'] == int(final['t']) and not pvp['derived'][-1].get('partial')
+    assert pvp['derivedSelfScore'] == pytest.approx(final['selfScore'])
 
 
 def test_factors_use_new_floor_absorb_and_symbiosis(recordings):

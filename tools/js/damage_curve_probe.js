@@ -104,7 +104,7 @@ var E0E1_TYPE_COMPONENTS = null;
 var E0E1_LIFE = null;
 var E0E1_FORMULA_MODULES = null;
 var E0E1_DAMAGE_STACK = [];
-var E0E1_PROBE_VERSION = '20261228.recording.2';
+var E0E1_PROBE_VERSION = '20261228.recording.3';
 // Production enables recording-only mode at installation. The legacy helpers
 // remain available to offline parity fixtures, never to the installed hot path.
 var E0E1_RECORD_ONLY=false,E0E1_RECORD_CATALOG=null,E0E1_RECORD_STREAM=0;
@@ -496,6 +496,17 @@ function e0e1CaptureFinal(controller) {
   point.t=Math.max(Number(worlds.self.battleTime && worlds.self.battleTime.battleTime)||0,Number(worlds.other.battleTime && worlds.other.battleTime.battleTime)||0);
   point.selfHp=hp(worlds.self);point.otherHp=hp(worlds.other);
   E0E1_PVP.final=point;
+  e0e1FillLastOfficial(controller,worlds);
+}
+// 左右互换的回放由对方 World 的时钟计分。它结算完最后一秒就结束，我方时钟停在前一帧，
+// 按我方时钟采样会漏掉这一秒，用结算值补上。
+function e0e1FillLastOfficial(controller,worlds) {
+  var sec=Math.floor(Number(controller.curFightTime)||0),official=E0E1_PVP.official[sec],samples=E0E1_PVP.samples;
+  if(!official || !samples.length || samples[samples.length-1].sec>=sec)return;
+  samples.push(Object.assign({t:sec,sec:sec},official));E0E1_PVP.lastSecond=sec;
+  E0E1_PVP.attrSeconds.push({sec:sec,self:e0e1ReadHeroAttrs(worlds.self),other:e0e1ReadHeroAttrs(worlds.other),
+    selfSources:e0e1ReadAttrSources(worlds.self),otherSources:e0e1ReadAttrSources(worlds.other),
+    selfContext:e0e1ReadAttrContext(worlds.self),otherContext:e0e1ReadAttrContext(worlds.other)});
 }
 function e0e1PatchController(proto,skipStops) {
   function own(key){return proto && Object.prototype.hasOwnProperty.call(proto,key) && typeof proto[key]==='function' && !proto[key].__e0e1Score;}
