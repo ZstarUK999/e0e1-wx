@@ -234,6 +234,16 @@ assert.equal(beside(900),111700);assert.equal(beside(520),111700,'没带控制�
   assert.equal(hit([ten,cold],[{...lamp,x:960,iceLeft:9}]),905);
   assert.equal(hit([ten,cold,gale(111223)],[{...straw,iceLeft:9}]),905);
 }
+// 十绝阵多留符能：带眩晕风煞阵时，冷却剩 10 秒内留 2 本、30 秒内留 1 本，富余输出不能动；没带风煞阵不多留。
+{
+  const fire = {...book(110500,[20,0,20,0]),used:1}, lag = cd => ({...book(111100,[10,10,10,10]),used:5,ready:false,cd});
+  const bank = (cd,energy,extra=[{...gale(111223),used:2}]) => step({books:[fire,lag(cd),...extra],elites:['提灯人'],decoyCasts:[],galeCasts:[60,90],energy}).id;
+  assert.notEqual(bank(5,[35,60,35,60]),110500);assert.equal(bank(5,[40,60,40,60]),110500);
+  assert.equal(bank(20,[35,60,35,60]),110500);assert.notEqual(bank(20,[25,60,25,60]),110500);
+  assert.equal(bank(5,[35,60,35,60],[]),110500);
+}
+// 没有眩晕的风煞阵：第一本控制书和风煞阵之后先铺黄天令，不等富余。
+assert.equal(step({books:[{...feng,skill:111206},vortex,qing],elites:['提灯人'],decoyCasts:[],galeCasts:[60,64,68],vortexCasts:[],monsters:[{...lamp,iceLeft:9}],placed:[{id:110600,x:905,nextIn:5}]}).reason,'黄天令吸向真身');
 // 没满级的控制书按真实时长算：8 级青女冻 6 秒，3 本就够一整圈；5 级只冻 3 秒，还要补。
 {
   const at = skill => step({books:[{...qing,skill}],monsters:[{...lamp,iceLeft:0.5}],placed:Array(3).fill({id:110600,x:905,nextIn:9})}).action;

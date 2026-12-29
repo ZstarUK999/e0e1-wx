@@ -3,7 +3,7 @@
 // 数值来自微信 78 版配置的满级（8 级）数据，未实战核对。快照给了 book.control 时以快照为准。
 // hits：能打到的目标；width：命中宽度；lead：施放到首次命中的估计延迟。
 // 改规则时更新：写进每局记录，复盘时按版本对比胜率。
-const STAGE_RULES = '20261229.11';
+const STAGE_RULES = '20261229.12';
 const EARTH = 2; // 符能和费用的顺序：火、水、土、风
 const STAGE_CONTROL = {
   110600:{kind:'ice',time:6,every:18,width:250,lead:0.8,hits:'all'},     // 青女
@@ -178,6 +178,10 @@ function planStageStep(s) {
   const galeGoal = !gale ? 0 : galeSkill >= GALE_CHASE ? 2 : galeSkill < GALE_BLADE ? 3 :
     gales.length > 2 || gales.length === 2 && passed && now - gales[1] >= GALE_CYCLE ? 3 : 2;
   const blowing = gales.length < galeGoal;
+  const pulling = !!vortex && !!gale && !spinning && spins.length < VORTEX_COUNT && !stunning; // 没有眩晕的风煞阵，靠黄天令吸住怪
+  // 十绝阵多留符能：冷却剩 30 秒内留 1 本，10 秒内留 2 本，只约束后排的书。没带眩晕风煞阵时要靠黄天令挡怪，留多了反而漏怪，不留。
+  const tenBook = s.books.find(b => b.id === TEN);
+  const bankN = !tenBook || !stunning ? 0 : (tenBook.cd || 0) <= 10 ? 2 : (tenBook.cd || 0) <= 30 ? 1 : 0;
 
   // 提灯人放技能时用击退打断，否则它会回血。
   const caster = threats.find(m => m.casting && stageName(m.name) === '提灯人' && left(m) <= 0);
@@ -203,7 +207,7 @@ function planStageStep(s) {
   if (stray && spins.length < VORTEX_COUNT + 2 && usable(vortex)) return cast(vortex,'补黄天令',stray);
 
   // 前 3 个遣将阵（牛头、药炉关还有 4 个黄天令）是堵门的底子，都吃土。没铺好之前，断佛手、石敢当这类耗土的书不能动用下一个的符能。
-  const base = spinning ? vortex : missing && casts.length < Math.min(goal,3) ? decoy : null;
+  const base = spinning ? vortex : missing && casts.length < Math.min(goal,3) ? decoy : pulling ? vortex : null;
   // 控制链立起来之后，再补控制书也不能挤掉第一轮十绝和增伤；怪漏了或还能在门口出手时例外。
   const laidControls = (s.placed || []).filter(p => p.id !== GALE).length;
   const urgent = m => m.x < (gale ? 700 : 500) || threat(m) >= 5;
@@ -261,6 +265,7 @@ function planStageStep(s) {
   if (missing && !casts.length && usable(decoy,first)) return cast(decoy,'第一个遣将阵');
   if (blowing && galeTurn && usable(gale,first) && phaseWait(gales,now,galeCycle,galeCycle/galeGoal) <= near) return cast(gale,'风煞堵门');
   if (best) return cast(best.b,left(best.m) > 0 ? '续控' : '起控',best.m);
+  if (pulling && thick && usable(vortex,sum(early?.cost, wind)) && phaseWait(spins,now,VORTEX_CYCLE,VORTEX_TIME) <= near) return cast(vortex,'黄天令吸向真身');
   // 十绝和增伤：不动用控制链底子的符能；排在前面、马上能放的，后面的也不能抢它的。
   // 正缺控制时先把符能让给控制书；控制书已经够多时反过来。
   const rescue = saving && laidControls < CHAIN_READY && saving.b.cost;
@@ -272,22 +277,26 @@ function planStageStep(s) {
       return cast(b,b.id === TEN ? '十绝阵' : (b.used ? '增伤错相' : '增伤天书'));
     if (soon(b)) ahead = sum(ahead,b.cost);
   }
-  const due = missing && phaseIn <= near;
+  const due = missing && phaseIn <= near && !(thick && pulling);
   if (due && usable(decoy,sum(first,(early || thick) && queue.find(soon)?.cost))) return cast(decoy,casts.length < 3 ? '遣将阵错相' : '遣将阵加厚');
 
   // 给马上要用的书留符能：缺的控制书，和 10 秒内要放的遣将阵。其余符能交给伤害书。
   const keep = [0,0,0,0], held = [], heldCosts = [];
   const hold = b => { held.push(b.id); heldCosts.push(b.cost); b.cost.forEach((n,i) => { keep[i] += n; }); };
-  if (spinning) hold(vortex);
+  if (spinning || pulling && thick) hold(vortex);
   if (blowing && galeTurn) hold(gale);
   queue.filter(soon).slice(0,2).forEach(hold);
   if (rescue) hold(saving.b);
-  if (missing && Math.max(decoy.cd || 0,phaseIn) <= 10) hold(decoy);
+  if (missing && !(thick && pulling) && Math.max(decoy.cd || 0,phaseIn) <= 10) hold(decoy);
   // 三本都到位后，十绝阵冷却好就继续放，不等下面给续控留的符能。
-  const ten = s.books.find(b => b.id === TEN);
+  const ten = tenBook;
   if (ten && !queue.includes(ten)) {
     if (usable(ten,keep)) return cast(ten,'十绝阵复放');
     if ((ten.cd || 0) <= 10) hold(ten);
+  }
+  if (ten) {
+    const n = Math.max(0,bankN - held.filter(id => id === TEN).length);
+    ten.cost.forEach((c,i) => { keep[i] += c*n; });
   }
   if (saving && !rescue) hold(saving.b);
   else if (!saving && threats.length) {
@@ -319,9 +328,11 @@ function planStageStep(s) {
   if (!spinning && !blowing) {
     const idle = [0,0,0,0];
     for (const cost of heldCosts) {
+      if (cost === ten?.cost && bankN) continue; // 十绝阵留的不打折
       const short = Math.max(0,...cost.map((n,i) => n - s.energy[i])) * 0.7;
       cost.forEach((n,i) => { idle[i] += Math.max(0,n - short); });
     }
+    if (bankN) ten.cost.forEach((n,i) => { idle[i] += n*bankN; });
     const count = b => b === vortex ? Math.max(spins.length,b.used || 0) : b.used || 0;
     // 黄天令只有吸得到怪时才有伤害；前 4 个各差 10 秒，之后不再等。
     const works = b => b !== vortex || (spins.length >= VORTEX_COUNT || phaseWait(spins,now,VORTEX_CYCLE,VORTEX_TIME) <= near) &&
