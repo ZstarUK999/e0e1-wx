@@ -7,7 +7,7 @@ const quiet={warn(...a){assert.fail(a.join(' '))},error(...a){assert.fail(a.map(
 const sandbox={Date:{now:()=>time},console:quiet,setInterval:()=>1,clearInterval(){}};
 const {make,assist}=vm.runInNewContext(code+';({make:createGateRuntime,assist:createBattleAssistRuntime})',sandbox);
 
-const COST={111300:[10,0,0,30],110600:[0,40,0,0],111800:[20,20,0,0],111700:[10,0,10,20],111100:[10,10,10,10]};
+const COST={111300:[10,0,30,0],110600:[0,40,0,0],111800:[20,20,0,0],111700:[10,0,20,10],111100:[10,10,10,10]};
 const TAG={FROZEN:1,STUN:2,SUPER_ARMOR:7,IMMUNE_STUN:12,IMMUNE_FROZEN:15,SP_STUN:17,SUPER_ARMOR_PLUS:23,STRONG_STUN:24};
 function monster(id,x,{frozen=0,tags=[]}={}){
   const cfg={2003:{name:'精英·提灯人',type:1,high:[0,0]},2006:{name:'鬼将·狱火马',type:1,high:[0,0]},2004:{name:'飞尸',type:1,high:[140,180]},3001:{name:'守坟将军',type:2,high:[0,0]}}[id];
@@ -62,7 +62,7 @@ function setup(books,{type=1,enemies=[],canUse=()=>true}={}){
 {
   const t=setup([111300,111700]);
   t.modules.cfg.StageRoundCfg=({getById:()=>({group:1,enemyId:[2023]})});
-  t.logic.cardScore.set(4,45);
+  t.logic.cardScore.set(3,45);
   for(const at of [0,30,60,90]){
     t.world.battleTime.battleTime=at;t.logic.specialCardList[1].cd=0;t.tick();
     t.logic.specialCardList[1].cd=29;t.tick();
@@ -105,8 +105,16 @@ function setup(books,{type=1,enemies=[],canUse=()=>true}={}){
   const t=setup([110600],{enemies:[monster(2003,640,{frozen:1})]});
   t.ctx.pickupSummons=[summon(9,110600,640,{active:{cd:18,cdTimer:17}})];
   t.tick();assert.deepEqual(t.casts,[]);
-  t.ctx.pickupSummons=[summon(9,110600,640,{active:{cd:18,cdTimer:2}})];
+  t.ctx.pickupSummons=[summon(9,110600,640,{active:{cd:18,cdTimer:9}})];
   t.tick();assert.equal(t.casts.length,1);
+}
+// 第二个万尸瀑按场上第一个的倒计时对准。
+{
+  const t=setup([111500]);
+  t.tick();assert.equal(t.casts.length,1);
+  for(const [timer,n] of [[2,1],[9,1],[9.5,2],[9.5,2]]){
+    t.ctx.pickupSummons=[summon(9,111500,880,{active:{cd:20,cdTimer:timer}})];t.tick();assert.equal(t.casts.length,n,'计时 '+timer);
+  }
 }
 // 刚放出、还没命中时不对同一只怪再补一本；命中落空（被抵抗）后才补。没控成功的 Buff 不算剩余时间。
 {

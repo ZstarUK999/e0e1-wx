@@ -37,7 +37,7 @@ function createStageLog(g){
   // 每本书现在能不能放、卡在哪。断控和漏怪时附上，用来判断是没书、没符能还是规则没选它。
   function books(L){
     return (L.snap?.books||[]).map(b=>{
-      const lack=b.cost.map((n,i)=>n>L.snap.energy[i]?'火水风土'[i]+Math.ceil(n-L.snap.energy[i]):'').join('');
+      const lack=b.cost.map((n,i)=>n>L.snap.energy[i]?'火水土风'[i]+Math.ceil(n-L.snap.energy[i]):'').join('');
       return [b.id,(b.cd??0)>0?'冷却'+Math.ceil(b.cd):lack?'缺'+lack:b.ready?'可放':'不可放'];
     });
   }
@@ -102,7 +102,7 @@ function createStageLog(g){
         push(L,'state',{wave:wave(L.world),hp:round(L.hp*100),hand:[s.occupied,s.capacity],energy:s.energy.map(n=>round(n,0)),monsters:monsters.length,
           front:front(monsters.filter(m=>!m.elite)).slice(0,2),
           elites:monsters.filter(m=>m.elite).map(m=>[L.units.get(m.uid)?.n,round(m.x,0),round(m.iceLeft),round(m.stunLeft),round(life.get(m.uid)?.current/life.get(m.uid)?.max*100,0)]),
-          body:round(s.decoyLeft),decoys:s.decoyCasts.length,vortexes:s.vortexes.map(x=>round(x,0)),gales:s.galeCasts.length,scrolls:s.scrolls.length,
+          body:round(s.decoyLeft),decoys:s.decoyCasts.length,vortexes:s.vortexes.map(x=>round(x,0)),gales:s.galeCasts.length,scrolls:s.scrolls.length,pools:s.pools?.map(x=>round(x)),
           placed:s.placed.map(p=>[p.id,round(p.x,0),round(p.nextIn)]),books:books(L),step:L.step});
       }
     });

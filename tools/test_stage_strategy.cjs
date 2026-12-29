@@ -4,8 +4,8 @@ const plan = require('../package/plugin_manager/stage_strategy.js');
 const {decoyWait} = plan;
 const point = {x:905,y:120};
 const book = (id,cost,x={}) => ({id,element:1,quality:4,cost,point,used:0,ready:true,...x});
-const decoy = book(111300,[10,0,0,30]), qing = book(110600,[0,40,0,0]), shuang = book(111400,[0,30,10,0]);
-const hand = book(110200,[0,0,0,20]), feng = book(111200,[0,10,30,0]), pipa = book(110400,[0,0,20,10]);
+const decoy = book(111300,[10,0,30,0]), qing = book(110600,[0,40,0,0]), shuang = book(111400,[0,30,0,10]);
+const hand = book(110200,[0,0,20,0]), feng = book(111200,[0,10,0,30]), pipa = book(110400,[0,0,10,20]);
 const damage = book(110300,[10,10,10,10]);
 const base = {type:1,mode:'stage',localPve:true,running:true,now:100,remaining:900,capacity:10,occupied:4,drawIn:5,
   actionSeconds:0.4,energy:[60,60,60,60],books:[decoy,qing,shuang,hand,pipa,damage],cards:[],monsters:[],
@@ -61,15 +61,15 @@ assert.equal(control(mob('飞尸',{air:true,immuneIce:true})),null,'断佛手打
 assert.equal(control({...lamp,resistIce:0.99,resistStun:0.99}),null);
 
 // 有牛头将军或药炉的关：先铺 4 个黄天令，各差 10 秒，铺满前不让其他书动它的符能；不用冰冻眩晕控它们。
-const vortex = book(111700,[10,0,10,20]);
+const vortex = book(111700,[10,0,20,10]);
 const hard = {elites:['精英·提灯人','鬼将·牛头将军'],decoyCasts:[],vortexCasts:[],books:[decoy,qing,vortex,damage]};
 assert.equal(step(hard).id,111700);
 assert.equal(step({...hard,elites:['精英·吞生药炉']}).id,111700);
 assert.notEqual(step({...hard,elites:['精英·提灯人']}).id,111700);
 const cool = {...hard,vortexCasts:[90],books:[decoy,qing,{...vortex,ready:false,cd:20},damage]};
 assert.equal(step(cool).id,111300,'黄天令冷却时，土够两本的才放遣将阵');
-assert.equal(step({...cool,energy:[60,60,60,45]}).action,'wait','土不够两本时留给黄天令');
-assert.equal(step({...cool,energy:[60,60,60,45],monsters:[lamp]}).id,110600,'水系控制照常');
+assert.equal(step({...cool,energy:[60,60,45,60]}).action,'wait','土不够两本时留给黄天令');
+assert.equal(step({...cool,energy:[60,60,45,60],monsters:[lamp]}).id,110600,'水系控制照常');
 for (const at of [30,60,90]) assert.equal(step({...hard,now:at,vortexCasts:[0,30,60].filter(t => t < at)}).id,111700,'冷却 30 秒时到点就放');
 assert.equal(plan.phaseWait([0,30],50,40,10),0);assert.equal(plan.phaseWait([0,30],42,40,10),8);
 assert.notEqual(step({...hard,vortexCasts:[0,30,60,90]}).reason,'先铺黄天令');
@@ -78,7 +78,7 @@ for (const name of ['鬼将·牛头将军','精英·吞生药炉'])
 assert.equal(step({books:[vortex],vortexCasts:[0,30,60,90],vortexes:[500],monsters:[mob('鬼将·牛头将军',{x:300})]}).reason,'补黄天令');
 
 // 没带黄天令时，牛头将军换控制类型；真身在场且旁边有能吃的怪时优先眩晕，不冻近身怪。
-const two = {books:[shuang,{...hand,cost:[0,0,0,40],control:{kind:'stun',time:6,every:16,width:300,lead:1,hits:'ground'}}]};
+const two = {books:[shuang,{...hand,cost:[0,0,40,0],control:{kind:'stun',time:6,every:16,width:300,lead:1,hits:'ground'}}]};
 const bull = mob('牛头将军');
 assert.equal(step({...two,monsters:[{...bull,lastControl:'ice'}]}).id,110200);
 assert.equal(step({...two,monsters:[{...bull,lastControl:'stun'}]}).id,111400);
@@ -101,7 +101,7 @@ assert.equal(step({...chill,scrolls:[{x:300,nextIn:28}]}).id,111800);
 assert.equal(step({...chill,scrolls:[{x:650,nextIn:15},{x:650,nextIn:1}]}).action,'wait');
 assert.equal(step({...chill,energy:[60,50,60,60]}).action,'wait');
 // 石敢当打不到空中。
-assert.equal(step({books:[book(110800,[10,0,10,20])],monsters:[mob('飞尸',{air:true})]}).action,'wait');
+assert.equal(step({books:[book(110800,[10,0,20,10])],monsters:[mob('飞尸',{air:true})]}).action,'wait');
 
 // 风煞堵门：两仪或更高只放 2 个、错开 6 秒，更低放 3 个；控制书集中在门口，漏进来的才跟着放。
 const gale = skill => ({...feng,skill});
@@ -128,15 +128,16 @@ const held = {books:[{...qing,ready:false,cd:2},damage],energy:[60,45,60,60],mon
 assert.notEqual(step(held).action,'book');
 assert.equal(step({...held,monsters:[]}).reason,'伤害轮放');
 // 遣将阵 10 秒内要放时留土。
-assert.notEqual(step({...all,books:[{...decoy,ready:false,cd:5},damage],energy:[60,60,60,35],decoyCasts:[76]}).action,'book');
+assert.notEqual(step({...all,books:[{...decoy,ready:false,cd:5},damage],energy:[60,60,35,60],decoyCasts:[76]}).action,'book');
 
 // 十绝和增伤：控制链先立，再依次放傩戏铃、万尸瀑、十绝阵，铜钱鬼剑只用剩下的；万尸瀑、傩戏铃最多 2 个。
-const ten = book(111100,[10,10,10,10]), pool = book(111500,[0,20,10,10]), bell = book(111600,[0,10,30,0]), sword = book(110300,[20,0,0,0]);
+function gale0() { return book(111200,[0,10,0,30],{skill:111220}); }
+const ten = book(111100,[10,10,10,10]), pool = book(111500,[0,20,10,10]), bell = book(111600,[0,10,0,30]), sword = book(110100,[20,0,0,0]);
 const boost = {books:[decoy,qing,pool,bell,ten,sword],monsters:[]};
-assert.equal(step(boost).id,111600);
-assert.equal(step({...boost,books:[decoy,pool,{...bell,used:1},ten,sword]}).id,111500);
-assert.equal(step({...boost,books:[decoy,{...pool,used:1},{...bell,used:1},ten,sword]}).id,111100);
-assert.equal(step({...boost,books:[decoy,pool,{...bell,used:1},ten],energy:[60,60,60,35],decoyCasts:[97]}).action,'wait','遣将阵没铺好前不动它的土');
+assert.equal(step(boost).id,111500);
+assert.equal(step({...boost,books:[decoy,{...pool,used:1},bell,ten,sword]}).id,111100);
+assert.equal(step({...boost,books:[decoy,{...pool,used:1},bell,{...ten,used:1},sword]}).id,111600);
+assert.equal(step({...boost,books:[decoy,pool,{...bell,used:1},ten],energy:[60,60,35,60],decoyCasts:[]}).action,'book','第一个遣将阵最先');
 assert.equal(step({...boost,monsters:[lamp]}).reason,'起控','控制优先');
 const second = {...boost,books:[decoy,{...pool,used:1},{...bell,used:1},{...ten,used:1},sword]};
 assert.equal(step({...second,boostCasts:{111500:[90],111600:[80]}}).id,111500,'错开半圈放第二个');
@@ -144,12 +145,29 @@ assert.notEqual(step({...second,boostCasts:{111500:[80],111600:[80]}}).id,111500
 const full = {...boost,books:[decoy,{...pool,used:2},{...bell,used:2},{...ten,used:3},sword]};
 assert.equal(step(full).reason,'十绝阵复放');
 assert.equal(step({...full,books:[decoy,{...pool,used:2},{...bell,used:2},{...ten,used:3,ready:false,cd:5},sword],energy:[25,60,60,60]}).action,'wait','火要留给十绝阵');
-assert.equal(step({...full,books:[decoy,{...pool,used:2},{...bell,used:2},{...ten,used:3,ready:false,cd:5},sword]}).id,110300);
+assert.equal(step({...full,books:[decoy,{...pool,used:2},{...bell,used:2},{...ten,used:3,ready:false,cd:5},sword]}).id,110100);
+// 两个万尸瀑正好差 10 秒：第一个倒计时剩 10.5 秒时放第二个，早了等，错过等下一圈。
+const align = left => step({...second,pools:[left]});
+assert.equal(align(10.6).id,111500);assert.equal(align(10.3).id,111500);
+assert.equal(align(11.5).reason,'等万尸瀑对准');
+for (const left of [3,8.5,10,13,19]) assert.notEqual(align(left).id,111500,'剩 '+left+' 秒');
+// 铜钱鬼剑、断佛手只换多余的符能：放完本系还剩 30，6 本后要剩 60；十绝阵冷却中也给它留火。
+const trade = (used,fire) => step({books:[{...sword,used}],energy:[fire,60,60,60]}).id;
+assert.equal(trade(0,31),110100);assert.equal(trade(1,45),undefined);assert.equal(trade(1,51),110100);
+assert.equal(trade(6,75),undefined);assert.equal(trade(6,81),110100);
+assert.equal(step({books:[{...hand,used:1}],energy:[60,60,45,60]}).action,'wait');
+assert.equal(step({books:[{...hand,used:1}],energy:[60,60,55,60]}).id,110200);
+// 十绝阵不等续控预留的水。
+assert.equal(step({...full,books:[qing,{...ten,used:3}],energy:[60,25,60,60],monsters:[{...lamp,iceLeft:5}]}).id,111100);
+// 风煞阵没放完前，不让别的书动它的风；怪漏了例外。
+const wind = {books:[decoy,shuang,gale0()],decoyCasts:[97],energy:[60,60,60,35]};
+assert.equal(step({...wind,monsters:[lamp]}).id,111200);
+assert.equal(step({...wind,books:[decoy,shuang,{...gale0(),ready:false,cd:5}],monsters:[{...lamp,x:905}]}).action,'wait');
 // 控制书：同一处放够一整圈不再加；已有 4 本时先让第一轮十绝用符能，漏进来的怪例外。
 const laid = n => Array(n).fill({id:110600,x:600,nextIn:15});
-assert.equal(step({books:[qing],monsters:[lamp],placed:laid(3)}).id,110600);
-assert.equal(step({books:[qing],monsters:[lamp],placed:laid(4)}).action,'wait');
-const crowded = {books:[decoy,qing,pool],energy:[60,45,60,60],placed:Array(4).fill({id:111400,x:600,nextIn:15})};
+assert.equal(step({books:[qing],monsters:[lamp],placed:laid(2)}).id,110600);
+assert.equal(step({books:[qing],monsters:[lamp],placed:laid(3)}).action,'wait');
+const crowded = {books:[decoy,qing,pool],energy:[60,45,60,60],placed:Array(5).fill({id:111400,x:600,nextIn:15})};
 assert.equal(step({...crowded,monsters:[lamp]}).id,111500);
 assert.equal(step({...crowded,monsters:[{...lamp,x:400}]}).id,110600);
 

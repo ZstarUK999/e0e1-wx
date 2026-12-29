@@ -74,7 +74,7 @@ function createStageReader(modules){
     });
   }
   function summons(j,ctx,now){
-    const data=modules.cfg, placed=[], scrolls=[], vortexes=[];
+    const data=modules.cfg, placed=[], scrolls=[], vortexes=[], pools=[];
     let decoyLeft=0;
     for(const e of ctx?.pickupSummons||[]){
       const c=e.compSummon;
@@ -88,6 +88,7 @@ function createStageReader(modules){
       if(id===VORTEX)vortexes.push(x);
       const recipe=e.compSkillAssistant?.typeSkills?.get(data.SkillType.ACTIVE)?.[0];
       if(id===STAGE_SCROLL)scrolls.push({x,nextIn:recipe?recipe.cd-recipe.cdTimer:undefined});
+      if(id===POOL && Number.isFinite(recipe?.cd-recipe?.cdTimer))pools.push(recipe.cd-recipe.cdTimer);
       if(!STAGE_CONTROL[id])continue;
       if(!Number.isFinite(recipe?.cd) || !Number.isFinite(recipe.cdTimer))continue;
       // 刚出手、还没落到怪身上的那一段，算作马上命中；否则会对同一只怪再补一本。
@@ -100,7 +101,7 @@ function createStageReader(modules){
       const dt=now-t-DECOY_FIRST;
       return dt<=0?-dt:(DECOY_EVERY-dt%DECOY_EVERY)%DECOY_EVERY;
     }));
-    return {placed,scrolls,vortexes,decoyLeft:Math.max(0,decoyLeft),decoyIn};
+    return {placed,scrolls,vortexes,pools,decoyLeft:Math.max(0,decoyLeft),decoyIn};
   }
   function read(j,{w,ctx,hero,now}){
     const found=monsters(j,ctx,hero);
