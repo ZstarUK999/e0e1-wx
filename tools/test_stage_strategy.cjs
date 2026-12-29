@@ -60,7 +60,24 @@ assert.ok([110600,111200].includes(control(mob('飞尸',{air:true}))));
 assert.equal(control(mob('飞尸',{air:true,immuneIce:true})),111200);
 assert.equal(control({...lamp,resistIce:0.99,resistStun:0.99}),null);
 
-// 牛头将军换控制类型；真身在场且旁边有能吃的怪时优先眩晕，不冻近身怪。
+// 有牛头将军或药炉的关：先铺 4 个黄天令，各差 10 秒，铺满前不让其他书动它的符能；不用冰冻眩晕控它们。
+const vortex = book(111700,[10,0,10,20]);
+const hard = {elites:['精英·提灯人','鬼将·牛头将军'],decoyCasts:[],vortexCasts:[],books:[decoy,qing,vortex,damage]};
+assert.equal(step(hard).id,111700);
+assert.equal(step({...hard,elites:['精英·吞生药炉']}).id,111700);
+assert.notEqual(step({...hard,elites:['精英·提灯人']}).id,111700);
+const cool = {...hard,vortexCasts:[90],books:[decoy,qing,{...vortex,ready:false,cd:20},damage]};
+assert.equal(step(cool).id,111300,'黄天令冷却时，土够两本的才放遣将阵');
+assert.equal(step({...cool,energy:[60,60,60,45]}).action,'wait','土不够两本时留给黄天令');
+assert.equal(step({...cool,energy:[60,60,60,45],monsters:[lamp]}).id,110600,'水系控制照常');
+for (const at of [30,60,90]) assert.equal(step({...hard,now:at,vortexCasts:[0,30,60].filter(t => t < at)}).id,111700,'冷却 30 秒时到点就放');
+assert.equal(plan.phaseWait([0,30],50,40,10),0);assert.equal(plan.phaseWait([0,30],42,40,10),8);
+assert.notEqual(step({...hard,vortexCasts:[0,30,60,90]}).reason,'先铺黄天令');
+for (const name of ['鬼将·牛头将军','精英·吞生药炉'])
+  assert.equal(step({books:[qing,hand,vortex],vortexCasts:[0,30,60,90],vortexes:[500],elites:[name],monsters:[mob(name,{x:520})],energy:[60,60,60,60]}).target,undefined);
+assert.equal(step({books:[vortex],vortexCasts:[0,30,60,90],vortexes:[500],monsters:[mob('鬼将·牛头将军',{x:300})]}).reason,'补黄天令');
+
+// 没带黄天令时，牛头将军换控制类型；真身在场且旁边有能吃的怪时优先眩晕，不冻近身怪。
 const two = {books:[shuang,{...hand,cost:[0,0,0,40],control:{kind:'stun',time:6,every:16,width:300,lead:1,hits:'ground'}}]};
 const bull = mob('牛头将军');
 assert.equal(step({...two,monsters:[{...bull,lastControl:'ice'}]}).id,110200);

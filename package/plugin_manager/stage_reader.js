@@ -23,11 +23,12 @@ function createStageReader(modules){
   const alive=e=>!!e && e.isValid!==false && !e.compDead && !e.compWaitDead && !e.compDestroy;
   const num=x=>Number(x?.toNumber?x.toNumber():x)||0;
   function start(j){
-    j.stage={decoyCasts:[],recent:[],control:new WeakMap(),seen:new Set()};
+    j.stage={decoyCasts:[],vortexCasts:[],recent:[],control:new WeakMap(),seen:new Set()};
   }
   // x 是本插件刚发出的落点；玩家手动放的读不到，等召唤物出现后再计入。
   function confirm(j,id,time,x){
     if(STAGE_CONTROL[id] && Number.isFinite(x))j.stage?.recent.push({id,x,at:time});
+    if(id===VORTEX)j.stage?.vortexCasts.push(time);
     if(id===STAGE_DECOY)j.stage?.decoyCasts.push(time);
   }
   // 某类标签的 Buff 还剩几秒。没有时间条件的按一直有效。
@@ -71,7 +72,7 @@ function createStageReader(modules){
     });
   }
   function summons(j,ctx,now){
-    const data=modules.cfg, placed=[], scrolls=[];
+    const data=modules.cfg, placed=[], scrolls=[], vortexes=[];
     let decoyLeft=0;
     for(const e of ctx?.pickupSummons||[]){
       const c=e.compSummon;
@@ -83,11 +84,12 @@ function createStageReader(modules){
       }
       const row=data.SkillCfg.getById(c.skillId), id=row?.sourceBookId||row?.bookId, x=e.transform?.position?.x;
       if(id===STAGE_SCROLL)scrolls.push(x);
+      if(id===VORTEX)vortexes.push(x);
       if(!STAGE_CONTROL[id])continue;
       const recipe=e.compSkillAssistant?.typeSkills?.get(data.SkillType.ACTIVE)?.[0];
       if(!Number.isFinite(recipe?.cd) || !Number.isFinite(recipe.cdTimer))continue;
       // 刚出手、还没落到怪身上的那一段，算作马上命中；否则会对同一只怪再补一本。
-      const lead=STAGE_CONTROL[id].lead, flying=recipe.executing || recipe.cd>0 && recipe.cdTimer<lead+0.3;
+      const lead=STAGE_CONTROL[id].lead, flying=recipe.executing || recipe.cd>0 && recipe.cdTimer<lead+0.5;
       placed.push({id,x,nextIn:flying?0:Math.max(0,recipe.cd-recipe.cdTimer)+lead});
     }
     j.stage.recent=j.stage.recent.filter(r=>now-r.at<=STAGE_CONTROL[r.id].lead+0.5);
@@ -96,11 +98,11 @@ function createStageReader(modules){
       const dt=now-t-DECOY_FIRST;
       return dt<=0?-dt:(DECOY_EVERY-dt%DECOY_EVERY)%DECOY_EVERY;
     }));
-    return {placed,scrolls,decoyLeft:Math.max(0,decoyLeft),decoyIn};
+    return {placed,scrolls,vortexes,decoyLeft:Math.max(0,decoyLeft),decoyIn};
   }
   function read(j,{w,ctx,hero,now}){
     const found=monsters(j,ctx,hero);
-    return {monsters:found,elites:elites(j,w),decoyCasts:j.stage.decoyCasts,...summons(j,ctx,now)};
+    return {monsters:found,elites:elites(j,w),decoyCasts:j.stage.decoyCasts,vortexCasts:j.stage.vortexCasts,...summons(j,ctx,now)};
   }
   return {start,confirm,read};
 }

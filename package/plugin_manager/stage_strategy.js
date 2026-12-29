@@ -14,6 +14,10 @@ const STAGE_SCROLL = 111800, SCROLL_REACH = 120;
 const STAGE_PUSH = [110400,110900]; // 风沙琵琶、业火幡：击退，用来打断提灯人
 const DECOY = 111300;               // 遣将阵
 const DECOY_CYCLE = 24, DECOY_LIFE = 8;
+// 黄天令：放下后每 40 秒起一次 10 秒的龙卷，把左右各 125 内的怪拉向中心，不看控制抗性，只有霸体挡得住起手。
+// 牛头将军越控抗性越高、吞生药炉抗性 60%，按用户实战经验只有黄天令控得住：4 个各差 10 秒，正好一直吸住。
+const VORTEX = 111700, VORTEX_CYCLE = 40, VORTEX_TIME = 10, VORTEX_COUNT = 4, VORTEX_REACH = 125;
+const VORTEX_ONLY = new Set(['牛头将军','吞生药炉']);
 // 近身怪撞上遣将阵的真身会自毁，不用打。其余精英和首领只能控住再打。
 const STAGE_EATABLE = new Set(['牛头狱使','狸猫妖','玄伞魑','狱火马','刀锋蛛','冰甲蛛','血蕊树妖','赤晶石魈',
   '幽影蛇娘','幽影驹','画皮鬼','黄大仙','穿山甲']);
@@ -23,23 +27,24 @@ const STAGE_THREAT = {'钉骨荒傀':5,'提灯人':4,'赶尸人':4,'稻草人':3
 const stageName = n => String(n || '').replace(/^(精英|鬼将)·/,'');
 const stageEatable = m => !m.boss && (m.eatable ?? (!m.elite || STAGE_EATABLE.has(stageName(m.name))));
 
-// 真身的错相：同一循环里分成 3 段各 8 秒，3 个阵占满 3 段就始终有真身。
+// 错相：把一个循环分成若干段，让各阵轮流占一段。遣将阵 24 秒分 3 段各 8 秒，3 个就始终有真身。
 // 返回再等几秒施放，能落进占用最少的一段；0 表示现在就合适。
-function decoyWait(casts, now) {
-  const phase = t => ((t % DECOY_CYCLE) + DECOY_CYCLE) % DECOY_CYCLE;
+function phaseWait(casts, now, cycle, life) {
+  const count = Math.round(cycle/life), phase = t => ((t % cycle) + cycle) % cycle;
   if (!casts.length) return 0;
-  const slots = [0,0,0];
-  for (const t of casts) slots[Math.floor((phase(t - casts[0]) + DECOY_LIFE/2) / DECOY_LIFE) % 3]++;
+  const slots = Array(count).fill(0);
+  for (const t of casts) slots[Math.floor((phase(t - casts[0]) + life/2) / life) % count]++;
   const least = Math.min(...slots);
   let best = Infinity;
-  for (let i = 0; i < 3; i++) {
+  for (let i = 0; i < count; i++) {
     if (slots[i] !== least) continue;
-    const gap = phase(casts[0] + i*DECOY_LIFE - now);
+    const gap = phase(casts[0] + i*life - now);
     // 刚过这一段的起点不到 2 秒也算赶上，不再等下一圈。
-    best = Math.min(best, gap > DECOY_CYCLE - 2 ? 0 : gap);
+    best = Math.min(best, gap > cycle - 2 ? 0 : gap);
   }
   return best;
 }
+const decoyWait = (casts, now) => phaseWait(casts,now,DECOY_CYCLE,DECOY_LIFE);
 
 function planStageStep(s) {
   const wait = reason => ({action:'wait', reason});
@@ -64,6 +69,12 @@ function planStageStep(s) {
   const missing = casts.length < goal;
   const phaseIn = missing ? decoyWait(casts,now) : Infinity;
 
+  // 有牛头将军或吞生药炉的关，先把 4 个黄天令铺满。它们约第 358 秒出场，开局就铺来得及。
+  const vortex = s.books.find(b => b.id === VORTEX), spins = s.vortexCasts || [];
+  const stubborn = m => !!vortex && VORTEX_ONLY.has(stageName(m.name));
+  const spinning = !!vortex && spins.length < VORTEX_COUNT && elites.some(stubborn);
+  const first = spinning ? vortex.cost : null; // 铺满之前，其他书都不能动用下一个黄天令的符能
+
   // 真身挡得住时，能吃的怪放它过来撞；真身不在或快没了，才需要控。
   const covered = (s.decoyLeft || 0) > near || (s.decoyIn ?? Infinity) <= near;
   const threats = monsters.filter(m => (m.elite || m.boss) && Number.isFinite(m.x) && m.inRange !== false &&
@@ -72,7 +83,7 @@ function planStageStep(s) {
   const reaches = (c,m) => c.hits === 'all' || (c.hits === 'air') === !!m.air;
   // 实际控制时长；免疫和霸体返回 0。时长抗性按游戏公式缩短，不低于 0.1 秒。
   const holds = (c,m) => {
-    if (!reaches(c,m) || (m.armorLeft || 0) > c.lead || (c.kind === 'ice' ? m.immuneIce : m.immuneStun)) return 0;
+    if (stubborn(m) || !reaches(c,m) || (m.armorLeft || 0) > c.lead || (c.kind === 'ice' ? m.immuneIce : m.immuneStun)) return 0;
     return Math.max(0.1, c.time * (1 - ((c.kind === 'ice' ? m.resistIce : m.resistStun) || 0)));
   };
   const left = m => Math.max(m.iceLeft || 0, m.stunLeft || 0);
@@ -87,8 +98,14 @@ function planStageStep(s) {
 
   // 提灯人放技能时用击退打断，否则它会回血。
   const caster = threats.find(m => m.casting && stageName(m.name) === '提灯人' && left(m) <= 0);
-  const push = caster && s.books.find(b => STAGE_PUSH.includes(b.id) && usable(b));
+  const push = caster && s.books.find(b => STAGE_PUSH.includes(b.id) && usable(b,first));
   if (push) return cast(push,'击退打断提灯人');
+
+  if (spinning && usable(vortex) && phaseWait(spins,now,VORTEX_CYCLE,VORTEX_TIME) <= near) return cast(vortex,'先铺黄天令');
+  // 已经越过龙卷中心、吸不到的，在它脚下补一个。
+  const stray = monsters.find(m => stubborn(m) && m.inRange !== false && !(m.armorLeft > 0) && s.vortexes?.length &&
+    s.vortexes.every(x => m.x < x - VORTEX_REACH));
+  if (stray && usable(vortex)) return cast(vortex,'补黄天令',stray);
 
   let best = null, saving = null;
   for (const m of threats) {
@@ -106,19 +123,20 @@ function planStageStep(s) {
       // 冻住的近身怪走不到真身跟前；眩晕不影响撞击。
       if (c.kind === 'ice' && eating.some(o => Math.abs(o.x - m.x) <= c.width/2)) score *= 0.5;
       score /= Math.sqrt(b.cost.reduce((n,v) => n + v,0) || 1);
-      if (usable(b)) { if (!best || score > best.score) best = {b,m,score}; }
+      if (usable(b,first)) { if (!best || score > best.score) best = {b,m,score}; }
       else if ((b.cd || 0) <= 3 && (!saving || score > saving.score)) saving = {b,score};
     }
   }
   // 第一个阵最先放：开局到第一只真身出现要 12 秒左右，晚一秒就多漏一秒。
-  if (missing && !casts.length && usable(decoy)) return cast(decoy,'第一个遣将阵');
+  if (missing && !casts.length && usable(decoy,first)) return cast(decoy,'第一个遣将阵');
   if (best) return cast(best.b,left(best.m) > 0 ? '续控' : '起控',best.m);
   const due = missing && phaseIn <= near;
-  if (due && usable(decoy)) return cast(decoy,casts.length < 3 ? '遣将阵错相' : '遣将阵加厚');
+  if (due && usable(decoy,first)) return cast(decoy,casts.length < 3 ? '遣将阵错相' : '遣将阵加厚');
 
   // 给马上要用的书留符能：缺的控制书，和 10 秒内要放的遣将阵。其余符能交给伤害书。
   const keep = [0,0,0,0];
   const hold = b => b.cost.forEach((n,i) => { keep[i] += n; });
+  if (spinning) hold(vortex);
   if (saving) hold(saving.b);
   else if (threats.length) {
     // 场上有要控的怪时，始终留得起一本最便宜的可用控制书续控。
@@ -136,11 +154,11 @@ function planStageStep(s) {
     if (held) return cast(scroll,'消寒图接控制',held);
   }
   // 控制书和遣将阵只由上面的规则施放。击退会把怪推离真身，也不进轮放。
-  const fill = s.books.filter(b => b.id !== DECOY && !(b.id === STAGE_SCROLL && controls.length) && !spec(b) && !STAGE_PUSH.includes(b.id));
+  const fill = s.books.filter(b => b.id !== DECOY && !(spinning && b === vortex) && !(b.id === STAGE_SCROLL && controls.length) && !spec(b) && !STAGE_PUSH.includes(b.id));
   // 留牌、合成、鬼仆沿用堵门规则：按扣掉预留后的符能算，缺的系自然会多留牌。
   const gateStep = typeof planGateStep === 'function' ? planGateStep : require('./pve_strategy.js').planGateStep;
   const step = gateStep({...s,books:fill,monsters:monsters.length,
     energy:s.energy.map((n,i) => Math.max(0,n - keep[i]))},wait);
   return step.reason === '堵门轮放' ? {...step,reason:'伤害轮放'} : step;
 }
-if (typeof module !== 'undefined') module.exports = Object.assign(planStageStep,{decoyWait,stageEatable,STAGE_CONTROL,STAGE_EATABLE,STAGE_SCROLL});
+if (typeof module !== 'undefined') module.exports = Object.assign(planStageStep,{decoyWait,phaseWait,stageEatable,STAGE_CONTROL,STAGE_EATABLE,STAGE_SCROLL});

@@ -7,7 +7,7 @@ const quiet={warn(...a){assert.fail(a.join(' '))},error(...a){assert.fail(a.map(
 const sandbox={Date:{now:()=>time},console:quiet,setInterval:()=>1,clearInterval(){}};
 const {make,assist}=vm.runInNewContext(code+';({make:createGateRuntime,assist:createBattleAssistRuntime})',sandbox);
 
-const COST={111300:[10,0,0,30],110600:[0,40,0,0],111800:[20,20,0,0],111100:[10,10,10,10]};
+const COST={111300:[10,0,0,30],110600:[0,40,0,0],111800:[20,20,0,0],111700:[10,0,10,20],111100:[10,10,10,10]};
 const TAG={FROZEN:1,STUN:2,SUPER_ARMOR:7,IMMUNE_STUN:12,IMMUNE_FROZEN:15,SP_STUN:17,SUPER_ARMOR_PLUS:23,STRONG_STUN:24};
 function monster(id,x,{frozen=0,tags=[]}={}){
   const cfg={2003:{name:'精英·提灯人',type:1,high:[0,0]},2006:{name:'鬼将·狱火马',type:1,high:[0,0]},2004:{name:'飞尸',type:1,high:[140,180]},3001:{name:'守坟将军',type:2,high:[0,0]}}[id];
@@ -57,6 +57,18 @@ function setup(books,{type=1,enemies=[],canUse=()=>true}={}){
   assert.deepEqual(t.casts[1],[110600,640]);
   const sample=t.logs.find(x=>x.stage==='gate-sample');
   assert.deepEqual(sample.push.elites,['精英·提灯人','鬼将·狱火马']);
+}
+// 有牛头将军的关：连续放满 4 个黄天令才轮到遣将阵，两者同一个落点。
+{
+  const t=setup([111300,111700]);
+  t.modules.cfg.StageRoundCfg=({getById:()=>({group:1,enemyId:[2023]})});
+  t.logic.cardScore.set(4,45);
+  for(const at of [0,30,60,90]){
+    t.world.battleTime.battleTime=at;t.logic.specialCardList[1].cd=0;t.tick();
+    t.logic.specialCardList[1].cd=29;t.tick();
+  }
+  assert.deepEqual(t.casts.slice(0,4),Array(4).fill([111700,500]));
+  assert.deepEqual(t.casts[4],[111300,500]);
 }
 // 目标还冻着：不重复起控，消寒图铺到它脚下；脚下已有画卷就不再铺。
 {

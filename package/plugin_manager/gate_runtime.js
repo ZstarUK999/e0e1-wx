@@ -144,12 +144,13 @@ function createGateRuntime(g,modules,cc,lineType){
     }
     decide(j,comp,logic,now);
   }
-  // 推关落点：控制书跟目标，遣将阵放半场挡路，伤害书放在最靠前的怪身上。
+  // 推关落点：控制书跟目标；遣将阵和黄天令放同一处，被吸住的近身怪才撞得到真身；
+  // 伤害书先对准吞生药炉（会给别的怪回血），再放在最靠前的怪身上。
   function stagePoint(action,snap){
     const clamp=x=>({x:Math.max(30,Math.min(1000,x)),y:120});
     if(action.target!=null)return clamp(action.point.x);
-    if(action.id===STAGE_DECOY)return clamp(500);
-    const front=snap.monsters.filter(m=>m.inRange).sort((a,b)=>(b.elite-a.elite) || a.x-b.x)[0];
+    if(action.id===STAGE_DECOY || action.id===VORTEX)return clamp(500);
+    const front=snap.monsters.filter(m=>m.inRange).sort((a,b)=>/吞生药炉$/.test(b.name)-/吞生药炉$/.test(a.name) || (b.elite-a.elite) || a.x-b.x)[0];
     return front?clamp(front.x):null;
   }
   function decide(j,comp,logic,now){
@@ -223,7 +224,7 @@ function createGateRuntime(g,modules,cc,lineType){
     if(now-(j.lastReport??-Infinity)>=15){
       j.lastReport=now;
       report('gate-sample',{...summary(j),reason:action.reason,...(j.stage && {push:{elites:snap.elites,
-        decoys:snap.decoyCasts.length,decoyLeft:round(snap.decoyLeft),placed:snap.placed.map(p=>[p.id,round(p.nextIn)]),
+        decoys:snap.decoyCasts.length,vortexes:snap.vortexCasts.length,decoyLeft:round(snap.decoyLeft),placed:snap.placed.map(p=>[p.id,round(p.nextIn)]),
         targets:snap.monsters.filter(m=>m.elite).slice(0,8).map(m=>[m.name,round(m.x,0),round(m.iceLeft),round(m.stunLeft)])}}),
         cards:cards.map(c=>c.id),ready:books.filter(b=>b.ready).map(b=>b.id),waiting:books.filter(b=>b.waiting>0).map(b=>[b.id,round(b.waiting,1)])});
     }
