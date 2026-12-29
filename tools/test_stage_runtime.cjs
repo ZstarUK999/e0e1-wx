@@ -108,6 +108,10 @@ function setup(books,{type=1,enemies=[],canUse=()=>true}={}){
   t.ctx.pickupSummons=[summon(9,110600,640,{active:{cd:18,cdTimer:9}})];
   t.tick();assert.equal(t.casts.length,1);
 }
+// 没带风煞阵时万尸瀑也固定放门口，不跟怪。
+{
+  const t=setup([111500],{enemies:[monster(2003,640)]});t.tick();assert.deepEqual(t.casts,[[111500,880]]);
+}
 // 第二个万尸瀑按场上第一个的倒计时对准。
 {
   const t=setup([111500]);

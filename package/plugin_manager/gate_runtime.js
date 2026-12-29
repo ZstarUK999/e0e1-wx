@@ -162,6 +162,8 @@ function createGateRuntime(g,modules,cc,lineType){
     if(action.id===STAGE_DECOY || action.id===VORTEX)return clamp(snap.door?doorX(action.id):OPEN_X);
     // 带了风煞阵时怪都堵在门口，常驻的伤害书也集中放门口。
     if(snap.door)return clamp(doorX(action.id));
+    // 没带风煞阵时怪后期也大多被控在门口。万尸瀑常驻又最吃位置，不跟着某一只怪放。
+    if(action.id===POOL)return clamp(doorX(POOL));
     const front=snap.monsters.filter(m=>m.inRange).sort((a,b)=>/吞生药炉$/.test(b.name)-/吞生药炉$/.test(a.name) || (b.elite-a.elite) || a.x-b.x)[0];
     return front?clamp(front.x):null;
   }

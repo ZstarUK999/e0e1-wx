@@ -3,7 +3,7 @@
 // 数值来自微信 78 版配置的满级（8 级）数据，未实战核对。快照给了 book.control 时以快照为准。
 // hits：能打到的目标；width：命中宽度；lead：施放到首次命中的估计延迟。
 // 改规则时更新：写进每局记录，复盘时按版本对比胜率。
-const STAGE_RULES = '20261229.6';
+const STAGE_RULES = '20261229.7';
 const EARTH = 2; // 符能和费用的顺序：火、水、土、风
 const STAGE_CONTROL = {
   110600:{kind:'ice',time:6,every:18,width:250,lead:0.8,hits:'all'},     // 青女
@@ -282,6 +282,14 @@ function planStageStep(s) {
   // 土用不完时多放遣将阵，它每点符能的伤害在普通书里最高。火最紧，放完要留得下 20。
   if (decoy && casts.length >= goal && casts.length < DECOY_EXTRA && s.energy[EARTH] >= 60 && decoyWait(casts,now) <= near &&
       usable(decoy,keep.map((n,i) => i === 0 ? Math.max(n,20) : n))) return cast(decoy,'土富余');
+  // 没带风煞阵的普通关，黄天令只在吸得到怪时放：带了遣将阵就放真身旁边，否则放在精英最多的地方，同一处最多 4 个。
+  if (vortex && !vortexGoal && usable(vortex,keep)) {
+    const near = x => monsters.filter(m => m.inRange !== false && Math.abs(m.x - x) <= VORTEX_REACH);
+    const spot = decoy ? {x:OPEN_X} : monsters.filter(m => m.elite && m.inRange !== false)
+      .sort((a,b) => near(b.x).filter(m => m.elite).length - near(a.x).filter(m => m.elite).length)[0];
+    if (spot && near(spot.x).length && (s.vortexes || []).filter(x => Math.abs(x - spot.x) <= VORTEX_REACH).length < VORTEX_COUNT)
+      return cast(vortex,'黄天令聚怪',decoy ? undefined : spot);
+  }
   // 铜钱鬼剑、断佛手换符能。
   for (const b of s.books) {
     const e = REFUND[b.id];
@@ -291,7 +299,7 @@ function planStageStep(s) {
   }
   // 控制书和遣将阵只由上面的规则施放。击退会把怪推离真身，也不进轮放。
   // 黄天令铺满 4 个就一直吸得住，再放只会抢遣将阵的土。
-  const fill = s.books.filter(b => b.id !== DECOY && !TEN_BOOKS.includes(b.id) && !(b.id in REFUND) && !(vortexGoal && b === vortex) && !(b.id === STAGE_SCROLL && controls.length) && !spec(b) && !STAGE_PUSH.includes(b.id));
+  const fill = s.books.filter(b => b.id !== DECOY && !TEN_BOOKS.includes(b.id) && !(b.id in REFUND) && b !== vortex && !(b.id === STAGE_SCROLL && controls.length) && !spec(b) && !STAGE_PUSH.includes(b.id));
   // 留牌、合成、鬼仆沿用堵门规则：按扣掉预留后的符能算，缺的系自然会多留牌。
   const gateStep = typeof planGateStep === 'function' ? planGateStep : require('./pve_strategy.js').planGateStep;
   // need：留牌时按这些书缺的符能挑，否则只会照着铜钱鬼剑一类的书留火牌。

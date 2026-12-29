@@ -174,6 +174,14 @@ assert.equal(step({...twin,placed:[{id:111400,x:905,nextIn:8},{id:111400,x:905,n
 const spare = (n,energy) => step({books:[decoy],elites:['提灯人'],decoyCasts:Array(n).fill(92),energy}).reason;
 assert.equal(spare(1,[40,60,70,60]),'土富余');assert.equal(spare(4,[40,60,70,60]),'土富余');
 assert.notEqual(spare(5,[40,60,70,60]),'土富余');assert.notEqual(spare(1,[25,60,70,60]),'土富余');assert.notEqual(spare(1,[40,60,50,60]),'土富余');
+// 没带风煞阵：黄天令只放在吸得到怪的地方，同一处最多 4 个；没怪不放。
+const pull = x => step({books:[vortex],elites:['提灯人'],decoyCasts:[],...x});
+assert.equal(pull({}).action,'wait');
+const lured = pull({monsters:[{...lamp,x:300},{...lamp,uid:'b',x:960},{...lamp,uid:'c',x:940}]});
+assert.equal(lured.id,111700);assert.ok(lured.point.x >= 940);
+assert.equal(pull({monsters:[{...lamp,x:960}],vortexes:[950,950,950,950]}).action,'wait');
+const beside = x => step({books:[{...decoy,ready:false,cd:20},vortex],elites:['提灯人'],decoyCasts:[92],monsters:[{...lamp,x,iceLeft:5}]}).id;
+assert.equal(beside(520),111700);assert.notEqual(beside(900),111700);
 // 控制书：同一处放够一整圈不再加；已有 4 本时先让第一轮十绝用符能，漏进来的怪例外。
 const laid = n => Array(n).fill({id:110600,x:600,nextIn:15});
 assert.equal(step({books:[qing],monsters:[lamp],placed:laid(2)}).id,110600);
