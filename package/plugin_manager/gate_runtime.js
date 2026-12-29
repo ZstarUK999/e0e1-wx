@@ -20,7 +20,7 @@ function createGateRuntime(g,modules,cc,lineType){
   const active=x=>!!x && (x.node||x).activeInHierarchy!==false;
   const ui=createPveUi(), hand=createPveHand();
   const stage=typeof createStageReader==='function'?createStageReader(modules):null;
-  const log=stage && typeof createStageLog==='function'?createStageLog(g):null;
+  const log=stage && typeof createStageLog==='function'?createStageLog(g,modules):null;
   const ignored=['Debug','MoveDebug','TipsUI','PowerUp','FightPowerUp','GuideUI'];
   const alive=e=>!!e && e.isValid!==false && !e.compDead && !e.compDestroy;
   const round=(n,d=2)=>Number.isFinite(n)?+n.toFixed(d):n;
@@ -241,6 +241,7 @@ function createGateRuntime(g,modules,cc,lineType){
         targets:snap.monsters.filter(m=>m.elite).slice(0,8).map(m=>[m.name,round(m.x,0),round(m.iceLeft),round(m.stunLeft)])}}),
         cards:cards.map(c=>c.id),ready:books.filter(b=>b.ready).map(b=>b.id),waiting:books.filter(b=>b.waiting>0).map(b=>[b.id,round(b.waiting,1)])});
     }
+    if(action.fine)j.next=0;
     if(action.action==='wait')return;
     if(action.action==='pet'){
       if(!petEnergy)return;

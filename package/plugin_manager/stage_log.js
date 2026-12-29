@@ -4,7 +4,7 @@
 const STAGE_LOG_KEEP=3000, STAGE_LOG_EVERY=5;
 const LEAK_DOOR=700, LEAK_OPEN=300; // 越过这条线算漏：堵门时在真身左侧，没带风煞时离主角约 260
 const HERO_NEAR=200;                // 在这以内自爆算撞到主角
-function createStageLog(g){
+function createStageLog(g,modules){
   const store=g.__e0e1StageLog??={seq:0,items:[]};
   const round=(n,d=1)=>Number.isFinite(n)?+n.toFixed(d):n===Infinity?99:null;
   const name=e=>String(e.compMonster?.config?.name||'');
@@ -23,7 +23,7 @@ function createStageLog(g){
   function open(j){
     const w=j.world, o=w.options, stage=o.stageConfig;
     const L=j.log={id:Date.now()+'-'+(Number(stage?.id)||0),world:w,units:new Map(),count:0,small:{},leaks:{},hits:{},killer:new Map(),
-      dead:[],casts:{},hp:null,hpSaid:null,lastSample:-Infinity,off:[]};
+      dead:[],casts:{},hp:null,hpSaid:null,taken:{},takenAll:{},lastSample:-Infinity,off:[]};
     guard(L,()=>{
       const on=(key,fn,first)=>{const s=w.battleSignal?.[key];if(s?.on){const h=(...a)=>guard(L,()=>fn(...a));s.on(h,L,first);L.off.push(()=>s.off?.(h,L));}};
       // 小鬼自爆后马上销毁，名字和编号要当场存下。
@@ -56,14 +56,44 @@ function createStageLog(g){
     if(L.hpSaid==null || L.hp>L.hpSaid)L.hpSaid=L.hp;
     // 每掉 2% 记一次，附最靠前的几只怪。
     if(L.hpSaid-L.hp>=0.02 || hp<=0 && L.hpSaid>0){
-      push(L,'hurt',{hp:round(L.hp*100),loss:round((L.hpSaid-L.hp)*100),front:front(monsters)});L.hpSaid=L.hp;
+      push(L,'hurt',{hp:round(L.hp*100),loss:round((L.hpSaid-L.hp)*100),from:shares(L.taken),front:front(monsters)});L.hpSaid=L.hp;L.taken={};
     }
+  }
+  // 主角每次掉血的来源。怪物技能打中时，掉血信号后面紧跟 $SkillDamageBear；鬼仆燃血这类自损没有。
+  function bindHero(L,hero){
+    const sig=hero?.compCharacterSignal;
+    if(!sig || L.hero===hero)return;
+    L.hero=hero;
+    let last=null;
+    const add=(from,n)=>{for(const box of [L.taken,L.takenAll])box[from]=(box[from]||0)+n;};
+    const on=(key,fn)=>{const s=sig[key];if(s?.on){const h=(...a)=>guard(L,()=>fn(...a));s.on(h,L);L.off.push(()=>s.off?.(h,L));}};
+    on('$charHpChange',(delta,now,max)=>{last=null;if(delta<0 && max>0){last=-delta/max*100;add('自损',last);}});
+    on('$SkillDamageBear',id=>{if(last!=null){add('自损',-last);add('怪物'+id,last);last=null;}});
+  }
+  const shares=box=>Object.fromEntries(Object.entries(box).map(([k,n])=>[k,round(n)]).filter(([,n])=>n>0));
+  // 游戏自己按书累计的实际扣血，不含溢出和护盾；增伤书给别人加的伤害算在别的书上。
+  function damage(L){
+    const st=L.world.statistics, get=k=>Number(st?.get?.(k,0))||0, out={};
+    for(const b of L.snap?.books||[])out[b.id]=Math.round(get('SpecialCardDamage'+b.id));
+    for(const [k,name] of [['TotalDamage','总'],['CardDamage','符咒'],['PetDamage','鬼仆'],['AttackDamage','普攻'],['CardDamageEpic','法器']])out[name]=Math.round(get(k));
+    return out;
+  }
+  // 主角属性和鬼仆，用来确认两局实力是否一样。
+  function profile(L,j){
+    const w=L.world, hero=w.getHeroByHeroIndex?.(j.hero), key=modules?.cfg?.BattleAttributeKey||{}, pet=w.getPetByHeroIndex?.(j.hero)?.compPet;
+    const attrs={};
+    for(const k of ['ATK_V','DMG_ALL','SKILL_CRIT','SKILL_CRIT_PWR','DMG_ELITE','DMG_RARESKILL','RARESKILL_CD']){
+      const v=key[k]==null?null:hero?.compAttributes?.get?.(key[k]);
+      if(v!=null)attrs[k]=round(Number(v?.toNumber?v.toNumber():v),3);
+    }
+    return {attrs,maxHp:round(hero?.compLife?.max,0),pet:pet?.config?.id,links:pet?.linkedEnergySkills?[...pet.linkedEnergySkills].map(x=>x?.id??x).filter(Number.isFinite):undefined};
   }
   // 每次轮询：精英出场、控制接续、漏怪、掉血、阵亡。
   function watch(j,now,ctx,hero,read){
     const L=j.log;
     if(L.ended)return;
     guard(L,()=>{
+      bindHero(L,hero);
       const monsters=L.lastMonsters=read();
       const door=!!L.snap?.door, line=door?LEAK_DOOR:LEAK_OPEN;
       const life=new Map((ctx?.pickupMonsters||[]).map(e=>[e.uuid,e.compLife]));
@@ -103,7 +133,8 @@ function createStageLog(g){
           front:front(monsters.filter(m=>!m.elite)).slice(0,2),
           elites:monsters.filter(m=>m.elite).map(m=>[L.units.get(m.uid)?.n,round(m.x,0),round(m.iceLeft),round(m.stunLeft),round(life.get(m.uid)?.current/life.get(m.uid)?.max*100,0)]),
           body:round(s.decoyLeft),decoys:s.decoyCasts.length,vortexes:s.vortexes.map(x=>round(x,0)),gales:s.galeCasts.length,scrolls:s.scrolls.length,pools:s.pools?.map(x=>round(x)),
-          placed:s.placed.map(p=>[p.id,round(p.x,0),round(p.nextIn)]),books:books(L),step:L.step});
+          placed:s.placed.map(p=>[p.id,round(p.x,0),round(p.nextIn)]),books:books(L),step:L.step,
+          held:L.action?.held,scale:round(L.world.battleTime?.timeScale),damage:damage(L)});
       }
     });
   }
@@ -112,7 +143,7 @@ function createStageLog(g){
   function decide(j,snap,action){
     const L=j.log;
     guard(L,()=>{
-      if(!L.snap)push(L,'deck',{elites:snap.elites,door:snap.door,books:snap.books.map(b=>[b.id,b.skill?.id??b.skill,b.cost])});
+      if(!L.snap)push(L,'deck',{elites:snap.elites,door:snap.door,books:snap.books.map(b=>[b.id,b.skill?.id??b.skill,b.cost]),...profile(L,j)});
       L.snap=snap;L.step=action.reason;L.action=action;
     });
   }
@@ -136,7 +167,7 @@ function createStageLog(g){
       settle(L,hero,L.lastMonsters||[]);
       const phase=w.options.stageConfig?.phase||[], cleared=phase.indexOf(w.statistics?.get?.('MaxWave',0))+1;
       push(L,'end',{win,quit:L.quit||undefined,why,wave:wave(w),cleared,waves:phase.length,hp:round(L.hp*100),casts:L.casts,small:L.small,
-        smallLeaks:L.leaks,smallHits:L.hits,fullLoss:j.stats?.fullLoss,stopped:j.stopReason||undefined,
+        smallLeaks:L.leaks,smallHits:L.hits,taken:shares(L.takenAll),damage:damage(L),fullLoss:j.stats?.fullLoss,stopped:j.stopReason||undefined,
         alive:front([...(L.lastMonsters||[])])});
     });
     L.ended=true;

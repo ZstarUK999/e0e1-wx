@@ -146,15 +146,15 @@ const full = {...boost,books:[decoy,{...pool,used:2},{...bell,used:2},{...ten,us
 assert.equal(step(full).reason,'十绝阵复放');
 assert.equal(step({...full,books:[decoy,{...pool,used:2},{...bell,used:2},{...ten,used:3,ready:false,cd:5},sword],energy:[25,60,60,60]}).action,'wait','火要留给十绝阵');
 assert.equal(step({...full,books:[decoy,{...pool,used:2},{...bell,used:2},{...ten,used:3,ready:false,cd:5},sword]}).id,110100);
-// 两个万尸瀑正好差 10 秒：第一个倒计时剩 10.5 秒时放第二个，早了等，错过等下一圈。
+// 两个万尸瀑正好差 10 秒：第一个倒计时剩 11.1 秒时放第二个，早了等，错过等下一圈。
 const align = left => step({...second,pools:[left]});
-assert.equal(align(10.6).id,111500);assert.equal(align(10.3).id,111500);
-assert.equal(align(11.5).reason,'等万尸瀑对准');
-for (const left of [3,8.5,10,13,19]) assert.notEqual(align(left).id,111500,'剩 '+left+' 秒');
-// 铜钱鬼剑、断佛手只换多余的符能：放完本系还剩 30，6 本后要剩 60；十绝阵冷却中也给它留火。
+assert.equal(align(11.12).id,111500);assert.equal(align(11.05).id,111500);
+assert.equal(align(11.5).reason,'等万尸瀑对准');assert.equal(align(11.5).fine,true);
+for (const left of [3,8.5,10.9,11.2,13,19]) assert.notEqual(align(left).id,111500,'剩 '+left+' 秒');
+// 铜钱鬼剑、断佛手只换多余的符能：放完本系还剩 30；十绝阵冷却中也给它留火。
 const trade = (used,fire) => step({books:[{...sword,used}],energy:[fire,60,60,60]}).id;
 assert.equal(trade(0,31),110100);assert.equal(trade(1,45),undefined);assert.equal(trade(1,51),110100);
-assert.equal(trade(6,75),undefined);assert.equal(trade(6,81),110100);
+assert.equal(trade(9,45),undefined);assert.equal(trade(9,51),110100);
 assert.equal(step({books:[{...hand,used:1}],energy:[60,60,45,60]}).action,'wait');
 assert.equal(step({books:[{...hand,used:1}],energy:[60,60,55,60]}).id,110200);
 // 十绝阵不等续控预留的水。

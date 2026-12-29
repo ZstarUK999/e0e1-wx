@@ -53,7 +53,7 @@ def describe(r):
     if kind == "leak":
         return f"★漏怪 {who} x={r['x']}；当时在：{r.get('step')}；{stuck(r)}"
     if kind == "hurt":
-        return f"★掉血 {r['loss']}%，剩 {r['hp']}%；最靠前：" + "、".join(f"{n} x={x}" for n, x in r["front"])
+        return f"★掉血 {r['loss']}%，剩 {r['hp']}%（{'、'.join(f'{k} {v}%' for k, v in r.get('from', {}).items()) or '来源未知'}）；最靠前：" + "、".join(f"{n} x={x}" for n, x in r["front"])
     if kind == "dead":
         return f"{r['how']} {who} x={r['x']}（最左到过 {r.get('min')}）"
     if kind == "refused":
@@ -71,6 +71,11 @@ def timeline(path):
     if end:
         print(f"用时 {end['t']} 秒，第 {end['wave']}/{end['waves']} 波，剩余血量 {end['hp']}%，放书："
               + "、".join(f"{book(k)}×{v}" for k, v in end["casts"].items()))
+        if end.get("damage"):
+            total = end["damage"].get("总") or 1
+            print("伤害：" + "、".join(f"{book(k) if k.isdigit() else k} {v / total:.0%}" for k, v in
+                                    sorted(end["damage"].items(), key=lambda kv: -kv[1]) if k != "总" and v))
+            print("掉血来源（占最大血量）：" + ("、".join(f"{k} {v}%" for k, v in end.get("taken", {}).items()) or "无"))
         print(f"小鬼：{end['small']}，漏过：{end['smallLeaks']}，撞到主角：{end['smallHits']}，满手作废：{end.get('fullLoss')}")
     for r in rows:
         text = describe(r)

@@ -112,7 +112,7 @@ function setup(books,{type=1,enemies=[],canUse=()=>true}={}){
 {
   const t=setup([111500]);
   t.tick();assert.equal(t.casts.length,1);
-  for(const [timer,n] of [[2,1],[9,1],[9.5,2],[9.5,2]]){
+  for(const [timer,n] of [[2,1],[8,1],[8.9,2],[8.9,2]]){
     t.ctx.pickupSummons=[summon(9,111500,880,{active:{cd:20,cdTimer:timer}})];t.tick();assert.equal(t.casts.length,n,'计时 '+timer);
   }
 }
@@ -136,13 +136,16 @@ function setup(books,{type=1,enemies=[],canUse=()=>true}={}){
 {
   const t=setup([111300,110600]), handlers={};
   for(const key of ['$dead','$killBySkill','battleResultSignal'])t.world.battleSignal[key]={on(f,o){handlers[key]=(...a)=>f.apply(o,a);},off(){}};
-  const life={current:100,max:100};
-  t.world.getHeroByHeroIndex=()=>({compAttributes:new Map(),compLife:life});
+  const life={current:100,max:100}, own={};
+  const hero={compAttributes:new Map([[1,500]]),compLife:life,compCharacterSignal:Object.fromEntries(['$charHpChange','$SkillDamageBear'].map(k=>[k,{on(f,o){own[k]=(...a)=>f.apply(o,a);},off(){delete own[k];}}]))};
+  t.world.getHeroByHeroIndex=()=>hero;t.modules.cfg.BattleAttributeKey.ATK_V=1;
+  t.world.statistics.get=(k,d)=>({SpecialCardDamage110600:300,TotalDamage:1000,PetDamage:200})[k]??d;
   t.world.options.stageConfig={id:10105,stageName:'第5章',phase:[1]};
   const lamp=monster(2003,640), horse=monster(2006,300), imp=monster(2006,60);
   imp.uuid=77;imp.compMonster.config={type:0,name:'小鬼'};
   t.ctx.pickupMonsters=[lamp,horse,imp];
   for(let i=0;i<3;i++)t.tick();
+  own.$charHpChange(-4,96,100);own.$charHpChange(-6,90,100);own.$SkillDamageBear(10006,6,null,false);
   life.current=90;horse.transform.position.x=250;t.tick();
   lamp.compBuffTags.isFrozen=true;lamp.compBuffAssistant.buffs=[{cfg:{tag:1},time:1,endCond:[{time:4}]}];t.tick();
   handlers.$dead(imp,imp,2);handlers.$dead(lamp,lamp,1);handlers.$killBySkill(null,null,111100,null,null,lamp);
@@ -162,6 +165,9 @@ function setup(books,{type=1,enemies=[],canUse=()=>true}={}){
   assert.deepEqual([of('leak')[0].name,of('leak')[0].x],['鬼将·狱火马',250]);
   assert.deepEqual([...of('hurt').map(r=>r.loss)],[10,90]);
   assert.deepEqual([of('dead')[0].how,of('dead')[0].skill],['打死',111100]);
+  assert.deepEqual({...of('hurt')[0].from},{自损:4,怪物10006:6});
+  assert.deepEqual([of('end')[0].damage[110600],of('end')[0].damage.总,of('state')[0].damage.鬼仆],[300,1000,200]);
+  assert.equal(of('deck')[0].attrs.ATK_V,500);assert.deepEqual(Object.keys(own),[],'解绑时撤掉主角监听');
   assert.equal(of('end').length,1);
   assert.deepEqual([of('end')[0].win,of('end')[0].hp,of('end')[0].smallHits['小鬼'],of('end')[0].alive[0][0]],[false,0,2,'鬼将·狱火马']);
   assert.ok(of('state').length>=1);
