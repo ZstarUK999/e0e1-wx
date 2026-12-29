@@ -1,0 +1,124 @@
+// 离线验证自动推关接入：读数、起控落点、真身识别、消寒图跟控、开关。用假战场，不连游戏。
+const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict');
+let time=1000;
+const files=['pve_hand','pve_strategy','pve_ui','stage_strategy','stage_reader','gate_runtime','battle_assist_runtime'];
+const code='const module=undefined;\n'+files.map(n=>fs.readFileSync('package/plugin_manager/'+n+'.js','utf8')).join('\n');
+const quiet={warn(...a){assert.fail(a.join(' '))},error(...a){assert.fail(a.map(String).join(' '))},info(){}};
+const sandbox={Date:{now:()=>time},console:quiet,setInterval:()=>1,clearInterval(){}};
+const {make,assist}=vm.runInNewContext(code+';({make:createGateRuntime,assist:createBattleAssistRuntime})',sandbox);
+
+const COST={111300:[10,0,0,30],110600:[0,40,0,0],111800:[20,20,0,0],111100:[10,10,10,10]};
+const TAG={FROZEN:1,STUN:2,SUPER_ARMOR:7,IMMUNE_STUN:12,IMMUNE_FROZEN:15,SP_STUN:17,SUPER_ARMOR_PLUS:23,STRONG_STUN:24};
+function monster(id,x,{frozen=0,tags=[]}={}){
+  const cfg={2003:{name:'提灯人',type:1,high:[0,0]},2006:{name:'狱火马',type:1,high:[0,0]},2004:{name:'飞尸',type:1,high:[140,180]},3001:{name:'守坟将军',type:2,high:[0,0]}}[id];
+  return {uuid:id,transform:{position:{x,y:0}},compMonster:{config:{id,...cfg}},compAttributes:new Map([[301,0.2],[302,0.2]]),
+    compBuffTags:{isFrozen:frozen>0,isStun:false,hasSuperArmor:tags.includes(7),has:t=>tags.includes(t)},
+    compBuffAssistant:{buffs:frozen?[{cfg:{tag:1},time:1,endCond:[{time:1+frozen}]}]:[]},
+    compSkillAssistant:{allSkills:new Map(),typeSkills:new Map()}};
+}
+const summon=(summonId,skillId,x,{end,active}={})=>({instanceId:summonId,transform:{position:{x,y:0}},compSummon:{summonId,skillId,survivalTime:0},
+  compSkillAssistant:{allSkills:new Map(end?[[111388,end]]:[]),typeSkills:new Map(active?[[3,[active]]]:[])}});
+
+function setup(books,{type=1,enemies=[],canUse=()=>true}={}){
+  const casts=[], logs=[], ctx={pickupMonsters:enemies,pickupSummons:[]};
+  const logic={cardCountForLimit:0,cardMaxCount:10,curCardCountDown:5,cardCountDownFixed:7,
+    specialCardList:books.map(cardId=>({cardId,cd:0,cardLevel:8})),cardScore:new Map([[1,99],[2,99],[3,99],[4,99]]),cardList:[],
+    getModifiedSpecialCardCost:id=>new Map((COST[id]||[0,0,0,0]).map((n,i)=>[i+1,n])),canUseSpecialCard:(id,skill,end)=>canUse(id,end)};
+  const signal=()=>({on(){},off(){},dispatch(){}});
+  const world={options:{battleData:{type,toJSON:()=>null},stageConfig:{id:5,phase:[1]}},battleState:{curState:1},battleTime:{battleTime:0,timeScale:1},
+    statistics:{get:(k,d)=>d},getHeroByHeroIndex:()=>({compAttributes:new Map()}),getFightHero:()=>null,getLayerRoot:()=>({}),getPetByHeroIndex:()=>null,
+    sceneEntity:{getComponent:()=>ctx}};
+  const b={world,heroIndex:0,logic};
+  world.battleSignal={playerAutoUseCard:signal(),battleResultSignal:signal(),cardAddSync:signal(),battleUseSkill:signal(),
+    useSkill:{emit(hi,skill,start,end,manual,id,uid){casts.push([id,end.x]);world.onCast?world.onCast(id,uid):api.confirm(b,id,uid);}}};
+  const comp={cardLogic:logic,cardList:[],specialCardList:books.map(cardId=>({cardId,blockTime:0}))};
+  const g={UIManager:{ins:{viewParams:{battle:{showing:true,ui:{battleWorld:world,view:{cardComp:comp}}}},dialog:{children:[]}}},
+    console:{info:(tag,text)=>logs.push(JSON.parse(text))}};
+  const cc={Vec2:class{constructor(x,y){this.x=x;this.y=y}}};
+  const table=rows=>({getById:id=>rows[id]});
+  const modules={consts:{BattleConst:{HERO_INIT_POS:{clone:()=>({})}}},vector:{Vector2:cc.Vec2},context:{CompBattleContext:1},
+    helper:{getMergeTargetId:()=>0,getBattleDefaultMonsterPos:()=>1035,getEvolutionSkillId:id=>id,battleSkillViewIndicatorFixBattlePos:p=>p},
+    types:{CardItemState:{Common:1}},
+    cfg:{SkillType:{ENERGY:5,ACTIVE:3},BuffTag:TAG,BattleAttributeKey:{RESIST_ICE:301,RESIST_VERTIGO:302,ENHANCE_VERTIGO:304,ENHANCE_ICE:305},
+      SkillBookCfg:{getById:()=>({type:2,quality:4,elementalType:1})},SkillCfg:{getById:id=>({bookId:id})},
+      StagePhaseCfg:table({1:{waves:[11,12]}}),StageRoundCfg:table({11:{enemyId:[2003]},12:{enemyId:[2006]}}),
+      MonsterCfg:table({2003:{type:1,name:'提灯人'},2006:{type:1,name:'狱火马'}})}};
+  const api=make(g,modules,cc);
+  const tick=(dt=1)=>{world.battleTime.battleTime+=dt;time+=200;api.tick(b);};
+  return {casts,logs,logic,world,b,ctx,api,tick,modules,cc,g};
+}
+
+// 第一个遣将阵先放在半场，提灯人随后在自己脚下起控；读得到整关精英。
+{
+  const t=setup([111300,110600,111100],{enemies:[monster(2003,640)]});
+  t.tick();
+  assert.deepEqual(t.casts[0],[111300,500]);
+  t.logic.specialCardList[0].cd=30;t.tick();
+  assert.deepEqual(t.casts[1],[110600,640]);
+  const sample=t.logs.find(x=>x.stage==='gate-sample');
+  assert.deepEqual(sample.push.elites,['提灯人','狱火马']);
+}
+// 目标还冻着：不重复起控，消寒图铺到它脚下；脚下已有画卷就不再铺。
+{
+  const t=setup([110600,111800],{enemies:[monster(2003,640,{frozen:4})]});
+  t.tick();
+  assert.deepEqual(t.casts,[[111800,640]]);
+  t.ctx.pickupSummons=[summon(1,111800,650)];t.tick();
+  assert.equal(t.casts.length,1);
+}
+// 真身在场（按召唤物 id 认）时狱火马放过来撞；真身快消失就控。首领始终要控。
+{
+  const t=setup([110600],{enemies:[monster(2006,640)]});
+  t.ctx.pickupSummons=[summon(111343,1,500,{end:{cd:8,cdTimer:2}})];
+  t.tick();assert.deepEqual(t.casts,[]);
+  t.ctx.pickupSummons=[summon(111343,1,500,{end:{cd:8,cdTimer:7.99}})];
+  t.tick();assert.equal(t.casts.length,1);
+  t.ctx.pickupSummons=[summon(1113964,1,500)];t.ctx.pickupMonsters=[monster(3001,700)];
+  t.tick();assert.deepEqual(t.casts.at(-1),[110600,700]);
+}
+// 免疫冰冻、霸体不浪费青女；已放下的青女马上能接上时不重复放。
+{
+  for(const tags of [[15],[7]]){
+    const t=setup([110600],{enemies:[monster(2003,640,{tags})]});t.tick();assert.deepEqual(t.casts,[]);
+  }
+  const t=setup([110600],{enemies:[monster(2003,640,{frozen:1})]});
+  t.ctx.pickupSummons=[summon(9,110600,640,{active:{cd:18,cdTimer:17}})];
+  t.tick();assert.deepEqual(t.casts,[]);
+  t.ctx.pickupSummons=[summon(9,110600,640,{active:{cd:18,cdTimer:2}})];
+  t.tick();assert.equal(t.casts.length,1);
+}
+// 目标脚下不合法时退回出怪口落点。
+{
+  const t=setup([110600],{enemies:[monster(2003,640)],canUse:(id,end)=>end.x>900});
+  t.tick();assert.deepEqual(t.casts,[[110600,990]]);
+}
+// 开关：默认关闭；只开推关时接管主线，不接管鬼门关；关掉立即停手。
+(async()=>{
+  const run=async(type,config)=>{
+    const t=setup([110600],{type,enemies:[monster(2003,640)]});
+    const {modules}=t;
+    const system={onTick(){},...t.logic};system.specialCardList=t.logic.specialCardList;system.useSpecialCardNum=0;
+    const comp=Object.values(t.g.UIManager.ins.viewParams)[0]?.ui.view.cardComp;comp.cardLogic=system;
+    t.world.systemManager={getSystem:()=>system};
+    const imports={'battle-manager.ts':{BattleManager:{ins:{getBattles:()=>[t.world]}}},'system-card-logic.ts':{SystemCardLogic:1},
+      'configs.ts':modules.cfg,'battle-helper.ts':{battleHelper:{...modules.helper,isFrameSyncType:()=>false,isServerResultPvpType:()=>false}},
+      'types-battle.ts':{...modules.types,BattleState:{Running:1}},'vector2.ts':modules.vector,'battle-const.ts':modules.consts,
+      'comp-battle-context.ts':modules.context,'boos-line-cut.ts':{},'comp-hero.ts':{},cc:t.cc};
+    t.g.System={import:async n=>imports[n.split('/').pop()]??{}};
+    t.world.onCast=()=>{};
+    const api=assist(t.g,false);
+    await api.configure({enabled:true,books:{},...config});
+    const step=()=>{t.world.battleTime.battleTime+=1;time+=200;system.onTick(.1);};
+    step();
+    return {t,api,step};
+  };
+  assert.equal((await run(1,{})).t.casts.length,0,'默认不接管');
+  assert.equal((await run(1,{gate_auto:true})).t.casts.length,0,'自动堵门不管主线');
+  assert.equal((await run(6,{stage_auto:true})).t.casts.length,0,'自动推关不管鬼门关');
+  const on=await run(1,{stage_auto:true});
+  assert.equal(on.t.casts.length,1);
+  await on.api.configure({enabled:true,books:{},stage_auto:false});
+  on.step();on.step();
+  assert.equal(on.t.casts.length,1,'关掉开关立即停手');
+  console.log('通过：推关读数、落点、真身识别、消寒图跟控、接力判断、开关');
+})().catch(e=>{console.error(e);process.exit(1);});

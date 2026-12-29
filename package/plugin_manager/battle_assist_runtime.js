@@ -274,7 +274,10 @@ function createBattleAssistRuntime(g, allowLanternAssist=false) {
     if(number(card.cd)>0)return '卡牌冷却中';
     return '';
   }
-  const autoGate=b=>config.gate_auto===true && [6,27,10].includes(b.world.options.battleData.type);
+  const autoGate=b=>{
+    const type=b.world.options.battleData.type;
+    return config.gate_auto===true && [6,27,10].includes(type) || config.stage_auto===true && type===1;
+  };
   // 潭放下后一直在场，按攻击冷却循环出手；锚点固定为本场第一个潭，后续再放不改相位。
   function recordWanshi(b,skillId) {
     if(b.wanshi)return;
@@ -748,19 +751,19 @@ function createBattleAssistRuntime(g, allowLanternAssist=false) {
       if(!config.enabled){syncSpeed([]);for(const b of [...bindings.values()])unbind(b);removePanel();if(pveOverlay){pveOverlay.destroy();pveOverlay=null;}if(timer!==null){clearInterval(timer);timer=null;}return;}
       await load();if(destroyed || !config.enabled)return;
       if(!cc)cc=await g.System.import('cc');
-      if(config.gate_auto && !modules.gate){
+      if((config.gate_auto || config.stage_auto) && !modules.gate){
         const [line,hero]=await Promise.all(['boos-line-cut.ts','comp-hero.ts'].map(n=>g.System.import('chunks:///_virtual/'+n)));
         modules.energy=hero?.CompSkillEnergy;
         if(!modules.gate)modules.gate=createGateRuntime(g,modules,cc,line.BossLineCut);
       }
       // 关掉自动堵门时丢弃各场的堵门状态；重新打开从新状态开始，不沿用旧的待确认或斩杀引用。
-      if(!config.gate_auto && modules.gate)for(const b of bindings.values()){modules.gate.close(b,'关闭自动堵门');b.gateFailed=false;}
+      if(modules.gate)for(const b of bindings.values())if(!autoGate(b)){modules.gate.close(b,'关闭自动出牌');b.gateFailed=false;}
       if((config.auto_speed || config.talisman?.enabled) && !modules.speedUi)modules.speedUi=await g.System.import('chunks:///_virtual/ui-battle-base.ts');
       if(config.talisman?.enabled){
         if(!modules.autoUse)modules.autoUse=(await g.System.import('chunks:///_virtual/system-card-auto-use.ts')).SystemCardAutoUse;
         if(!modules.talisman)modules.talisman=createTalismanRuntime(g,modules,()=>config.talisman);
       }else if(modules.talisman)for(const b of bindings.values()){modules.talisman.close(b);b.talismanFailed=false;}
-      if(typeof createPveAssistOverlay==='function' && !modules.context) {
+      if((typeof createPveAssistOverlay==='function' || config.stage_auto) && !modules.context) {
         const [context,subdue]=await Promise.all(['comp-battle-context.ts','ui-subdue-battle.ts'].map(n=>g.System.import('chunks:///_virtual/'+n)));
         modules.context=context;modules.subdue=subdue;
       }
@@ -781,7 +784,7 @@ function createBattleAssistRuntime(g, allowLanternAssist=false) {
     pveStatus(){return pveOverlay?pveOverlay.readStatus():null;},
     gateStatus(world){
       const b=world?bindings.get(world):[...bindings.values()].find(x=>x.gate);
-      return b && modules?.gate?{enabled:config.enabled && config.gate_auto===true,failed:!!b.gateFailed,...(modules.gate.status(b)||{})}:null;
+      return b && modules?.gate?{enabled:config.enabled && autoGate(b),failed:!!b.gateFailed,...(modules.gate.status(b)||{})}:null;
     },
     gateConfigured(){return base.enabled===true && base.gate_auto===true;},
     // 「解锁3倍速按钮」打开且该战斗类型可加速（鬼门关、诡道深渊等）。

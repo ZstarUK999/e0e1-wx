@@ -16,7 +16,7 @@ SOURCES={
     'pve_daily': [('daily_tasks','pve_daily.js')],
     'desire': [('plugin_manager','desire_runtime.js')],
     'battle_assist': [('plugin_manager','pve_hand.js'), ('plugin_manager','pve_strategy.js'), ('plugin_manager','pve_ui.js'),
-                      ('plugin_manager','gate_runtime.js'), ('plugin_manager','talisman_runtime.js'), ('plugin_manager','pve_assist_overlay.js'),('plugin_manager','battle_assist_runtime.js')],
+                      ('plugin_manager','stage_strategy.js'), ('plugin_manager','stage_reader.js'), ('plugin_manager','gate_runtime.js'), ('plugin_manager','talisman_runtime.js'), ('plugin_manager','pve_assist_overlay.js'),('plugin_manager','battle_assist_runtime.js')],
     'automation_overlay': [('plugin_manager','automation_overlay.js')],
     'startup': [('plugin_manager','startup_cleanup.js')],
 }

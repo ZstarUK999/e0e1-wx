@@ -69,3 +69,13 @@ PVE辅助根页面新增「鬼门关：最后饕餮出现斩杀线时自动斩�
 斩杀后等待 `phaseMaxWave` 或统计 `MaxWave` 等于最后一波阶段ID（最后一波已计入结算），再按暂停按钮回调的原生顺序退出：`pause()`；若已KO（胜利结算中）则 `resume()` 不退出；否则 `resume()` 并发 `battleQuitSignal`，跳过原生胜利前的3秒 `winDelayTime`。退出走“按当前已有收益结算”，`win=false`、`wave=MaxWave`、`battleTime` 为退出时刻。每场只斩杀、退出一次。
 
 离线验证：`BATTLE_ASSIST_CASE=ghost-gate`、`ghost-gate-release` 运行 `node tools/test_battle_assist.cjs`；`python -m pytest tools/test_battle_assist_gui.py -k ghost_gate`。退出后服务器是否按最后一波给满积分、是否影响排名，待实测。
+
+## 自动推关（主线，未实战验证）
+
+「手动进场时自动推关」（`stage_auto`，默认关闭，需同时启用 PVE 辅助）只接管手动进入的主线关卡（战斗类型 1），接管期间控制链和十绝循环不运行。决策在 `stage_strategy.js`，战场读数在 `stage_reader.js`，手牌、施放和回执沿用 `gate_runtime.js`。
+
+- 遣将阵：全部精英都会撞真身的关叠 6 个，混合关 3 个，都不能吃时 1 个，前 3 个按 8 秒错开。
+- 控制：青女、霜轮阵、断佛手、石敢当、风煞阵放下后按间隔反复出手。只有已放下的书接不上时才再放一本；免疫、霸体和打不到空中的书跳过。
+- 九九消寒图（111800）没有控制效果，只降减伤、上易伤。它铺在被控住的怪脚下，不计入控制时长。
+- 日志：`gate-sample` 的 `push` 字段每 15 战斗秒记录精英名单、遣将阵数量、控制书下次出手和各精英剩余控制。
+- 离线验证：`node tools/test_stage_strategy.cjs`、`node tools/test_stage_runtime.cjs`。

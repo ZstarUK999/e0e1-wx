@@ -1,14 +1,16 @@
-// 主线推关（type 1）的单步决策：只看单帧快照，不读取或操作游戏，时长均为战斗秒。尚未接入运行时。
+// 主线推关（type 1）的单步决策：只看单帧快照，不读取或操作游戏，时长均为战斗秒。战场读数由 stage_reader.js 提供。
 // 天书放下后按固定间隔反复出手，所以控制链是“算清目标哪一刻会断控，再放一本让首次命中落在那一刻”。
 // 数值来自微信 78 版配置的满级（8 级）数据，未实战核对。快照给了 book.control 时以快照为准。
 // hits：能打到的目标；width：命中宽度；lead：施放到首次命中的估计延迟。
 const STAGE_CONTROL = {
-  110600:{kind:'ice',time:6,every:18,width:250,lead:1,hits:'all'},     // 青女
-  111400:{kind:'ice',time:6,every:20,width:250,lead:1,hits:'ground'},  // 霜轮阵
-  110200:{kind:'stun',time:4,every:16,width:300,lead:1,hits:'ground'}, // 断佛手
-  110800:{kind:'stun',time:4,every:20,width:2000,lead:1,hits:'ground'},// 石敢当
-  111200:{kind:'stun',time:4,every:12,width:2000,lead:1,hits:'air'},   // 风煞阵
+  110600:{kind:'ice',time:6,every:18,width:250,lead:0.8,hits:'all'},     // 青女
+  111400:{kind:'ice',time:6,every:20,width:250,lead:0.5,hits:'all'},     // 霜轮阵
+  110200:{kind:'stun',time:4,every:16,width:280,lead:0.6,hits:'ground'}, // 断佛手
+  110800:{kind:'stun',time:4,every:20,width:2000,lead:0.7,hits:'ground'},// 石敢当
+  111200:{kind:'stun',time:4,every:12,width:2000,lead:1.8,hits:'all'},   // 风煞阵：最后一段地面也能晕
 };
+// 九九消寒图没有控制效果，只降减伤、上易伤。跟在控制后面，铺在被控住的怪脚下。画卷左右各约 120 内有效。
+const STAGE_SCROLL = 111800, SCROLL_REACH = 120;
 const STAGE_PUSH = [110400,110900]; // 风沙琵琶、业火幡：击退，用来打断提灯人
 const DECOY = 111300;               // 遣将阵
 const DECOY_CYCLE = 24, DECOY_LIFE = 8;
@@ -125,12 +127,19 @@ function planStageStep(s) {
     if (next) hold(next);
   }
   if (missing && Math.max(decoy.cd || 0,phaseIn) <= 10) hold(decoy);
+  // 消寒图：有怪被控住，且它脚下还没有画卷时铺一张。首轮约 5.4 秒后落花，画卷一直在场，后续轮次都能打到。
+  const scroll = s.books.find(b => b.id === STAGE_SCROLL);
+  if (usable(scroll,keep)) {
+    const held = threats.filter(m => left(m) > 0 && !(s.scrolls || []).some(x => Math.abs(x - m.x) <= SCROLL_REACH))
+      .sort((a,b) => threat(b) - threat(a))[0];
+    if (held) return cast(scroll,'消寒图接控制',held);
+  }
   // 控制书和遣将阵只由上面的规则施放。击退会把怪推离真身，也不进轮放。
-  const fill = s.books.filter(b => b.id !== DECOY && !spec(b) && !STAGE_PUSH.includes(b.id));
+  const fill = s.books.filter(b => b.id !== DECOY && !(b.id === STAGE_SCROLL && controls.length) && !spec(b) && !STAGE_PUSH.includes(b.id));
   // 留牌、合成、鬼仆沿用堵门规则：按扣掉预留后的符能算，缺的系自然会多留牌。
   const gateStep = typeof planGateStep === 'function' ? planGateStep : require('./pve_strategy.js').planGateStep;
   const step = gateStep({...s,books:fill,monsters:monsters.length,
     energy:s.energy.map((n,i) => Math.max(0,n - keep[i]))},wait);
   return step.reason === '堵门轮放' ? {...step,reason:'伤害轮放'} : step;
 }
-if (typeof module !== 'undefined') module.exports = Object.assign(planStageStep,{decoyWait,stageEatable,STAGE_CONTROL,STAGE_EATABLE});
+if (typeof module !== 'undefined') module.exports = Object.assign(planStageStep,{decoyWait,stageEatable,STAGE_CONTROL,STAGE_EATABLE,STAGE_SCROLL});

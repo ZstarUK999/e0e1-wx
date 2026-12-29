@@ -31,7 +31,7 @@ def battle_assist_active(config):
 
 
 def default_battle_assist():
-    return {"enabled": False, "shijue": False, "shijue_wanshi_sync": False, "auto_speed": False, "gate_auto": False, "ghost_gate_finish": False,
+    return {"enabled": False, "shijue": False, "shijue_wanshi_sync": False, "auto_speed": False, "gate_auto": False, "stage_auto": False, "ghost_gate_finish": False,
             "shijue_settings": {"count": 0, "interval": 0.0},
             "talisman": {"enabled": False, "keep": {str(key): [4] for key, _ in TALISMAN_ELEMENTS}},
             "zhongkui": {"enabled": False, "show_monsters": True, "monster_count": 5, "unlock_speed": True, "lantern_auto_pet": False, "lantern_pet_lead": 0.5},
@@ -58,9 +58,9 @@ def validate_battle_assist(raw):
     if raw is None:
         return default
     if not isinstance(raw, dict) or set(raw) - set(default):
-        raise ValueError("battle_assist 只接受 enabled/shijue/shijue_wanshi_sync/shijue_settings/auto_speed/gate_auto/ghost_gate_finish/talisman/books/zhongkui")
+        raise ValueError("battle_assist 只接受 enabled/shijue/shijue_wanshi_sync/shijue_settings/auto_speed/gate_auto/stage_auto/ghost_gate_finish/talisman/books/zhongkui")
     result = copy.deepcopy(default)
-    for key in ("enabled", "shijue", "shijue_wanshi_sync", "auto_speed", "gate_auto", "ghost_gate_finish"):
+    for key in ("enabled", "shijue", "shijue_wanshi_sync", "auto_speed", "gate_auto", "stage_auto", "ghost_gate_finish"):
         value = raw.get(key, result[key])
         if type(value) is not bool:
             raise ValueError(f"battle_assist.{key} 必须是布尔开关")
@@ -185,7 +185,13 @@ def _create_root_panel(store):
     drill_status.setObjectName("battle_assist.gate_drill.status")
     drill_status.setWordWrap(True)
     layout.addWidget(drill_status)
-    switches = {"enabled": enabled, "auto_speed": auto_speed, "gate_auto": gate_auto}
+    stage_auto = QCheckBox("手动进场时自动推关（主线关卡，未实战验证）")
+    stage_auto.setObjectName("battle_assist.stage_auto")
+    stage_auto.setToolTip("需同时勾选「启用PVE辅助」，由你手动进入主线关卡。先放遣将阵让近身精英撞真身，"
+                          "吃不掉的精英和首领用青女、霜轮阵等接力控制，九九消寒图铺在被控住的怪脚下，剩余符能放伤害书。"
+                          "接管期间控制链和十绝循环不运行；关闭开关立即停手。")
+    layout.addWidget(stage_auto)
+    switches = {"enabled": enabled, "auto_speed": auto_speed, "gate_auto": gate_auto, "stage_auto": stage_auto}
     if not build_info().is_release:
         # 仅开发版：发行版既不显示开关，运行时也不会执行（见 battle_assist_runtime.js）。
         ghost_gate = QCheckBox("鬼门关：最后饕餮出现斩杀线时自动斩杀，并立即暂停退出（开发版）")

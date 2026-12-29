@@ -2,6 +2,8 @@
 // 手牌读取与施放走 pve_ui.js，预测、合成、鬼仆读数与回执走 pve_hand.js；每场按 world 与本方 heroIndex 新建状态。
 // 鬼门关 6、诡道深渊 27、钟馗伏魔普通版（subdue=10，25 关）。进阶无尽版 advSubdue=11 不接管。
 const GATE_TYPES=[6,27,10];
+// 主线推关（1）共用这里的手牌、施放和回执，只换决策和战场读数。由调用方按开关决定是否接管。
+const STAGE_GATE_TYPES=[1];
 // 本地演练用的我方阵容。只取离线开局需要的字段，不含名字头像。
 function gateSnapshot(w){
   const raw=w.options.battleData?.toJSON?.();
@@ -17,6 +19,7 @@ function gateSnapshot(w){
 function createGateRuntime(g,modules,cc,lineType){
   const active=x=>!!x && (x.node||x).activeInHierarchy!==false;
   const ui=createPveUi(), hand=createPveHand();
+  const stage=typeof createStageReader==='function'?createStageReader(modules):null;
   const ignored=['Debug','MoveDebug','TipsUI','PowerUp','FightPowerUp','GuideUI'];
   const alive=e=>!!e && e.isValid!==false && !e.compDead && !e.compDestroy;
   const round=(n,d=2)=>Number.isFinite(n)?+n.toFixed(d):n;
@@ -31,6 +34,7 @@ function createGateRuntime(g,modules,cc,lineType){
     const j={world:w,type,hero:b.heroIndex,logic:b.logic,used:new Map(),trace:[],events:[],drill,
       cuts:new WeakSet(),cutCount:0,books:0,cards:0,petUses:0,waitSince:new Map(),
       stats:{samples:0,occupied:0,fullLoss:0,idleLongest:0,idleReason:null,lastSample:-Infinity}};
+    if(STAGE_GATE_TYPES.includes(type)){j.types=STAGE_GATE_TYPES;stage.start(j);}
     j.offDraw=hand.track(j,w,modules.types?.ECardAddType?.time??2);
     j.onResult=(world,result)=>{if(world===w || world==null)j.result={win:!!result?.isWin,t:w.battleTime.battleTime};};
     w.battleSignal.battleResultSignal?.on?.(j.onResult,j);
@@ -70,6 +74,7 @@ function createGateRuntime(g,modules,cc,lineType){
     const book=modules.cfg.SkillBookCfg?.getById?.(id);
     if(book?.type===2){j.used.set(id,(j.used.get(id)||0)+1);j.books++;}
     else j.cards++;
+    if(j.stage)stage.confirm(j,id,j.world.battleTime.battleTime);
     j.events.push([j.world.battleTime.battleTime,id,uid]);
     if(j.pending && (j.pending.uid!=null?j.pending.uid===uid:j.pending.id===id))j.pending=null;
   }
@@ -101,7 +106,7 @@ function createGateRuntime(g,modules,cc,lineType){
   }
   function tick(b){
     const w=b.world,type=w.options.battleData.type;
-    if(!GATE_TYPES.includes(type)||w.options.isReplay||w.battleTime.isSkipping)return;
+    if(!(GATE_TYPES.includes(type) || stage && STAGE_GATE_TYPES.includes(type))||w.options.isReplay||w.battleTime.isSkipping)return;
     let j=b.gate;
     if(j && (j.world!==w || j.hero!==b.heroIndex || j.logic!==b.logic)){close(b,'战场或本方变化');j=null;}
     j=b.gate??=open(b);
@@ -138,6 +143,14 @@ function createGateRuntime(g,modules,cc,lineType){
       return;
     }
     decide(j,comp,logic,now);
+  }
+  // 推关落点：控制书跟目标，遣将阵放半场挡路，伤害书放在最靠前的怪身上。
+  function stagePoint(action,snap){
+    const clamp=x=>({x:Math.max(30,Math.min(1000,x)),y:120});
+    if(action.target!=null)return clamp(action.point.x);
+    if(action.id===STAGE_DECOY)return clamp(500);
+    const front=snap.monsters.filter(m=>m.inRange).sort((a,b)=>(b.elite-a.elite) || a.x-b.x)[0];
+    return front?clamp(front.x):null;
   }
   function decide(j,comp,logic,now){
     const w=j.world, type=j.type, {helper}=modules, data=modules.cfg;
@@ -181,7 +194,14 @@ function createGateRuntime(g,modules,cc,lineType){
       lookahead:depth>1?prediction.slice(0,depth):undefined,mergeStalled,
       pendingDrawBoost:hand.boost(j,now,step),lead:lead.id?lead:undefined,
       actionSeconds:near,drawMargin:near*2+1/32};
-    const action=planPveStep(snap);
+    if(j.stage)Object.assign(snap,{mode:'stage',now},stage.read(j,{w,ctx,hero,now}));
+    const action=j.stage?planStageStep(snap):planPveStep(snap);
+    if(j.stage && action.action==='book'){
+      const b=books.find(x=>x.id===action.id), p=stagePoint(action,snap);
+      // 目标脚下放不了就用出怪口的默认落点，不空等。
+      if(p && logic.canUseSpecialCard(b.id,b.skill,fix(b.skill,p)))b.point=p;
+      action.point=b.point;
+    }
     if(action.action==='wait' && action.reason==='留牌或等冷却'){
       const artifact=cards.find(c=>c.artifact);
       if(artifact)Object.assign(action,{action:'card',uid:artifact.uid,reason:'法器'});
@@ -194,14 +214,16 @@ function createGateRuntime(g,modules,cc,lineType){
       if(now-st.idleSince>st.idleLongest){st.idleLongest=now-st.idleSince;st.idleReason=action.reason;}
     }else st.idleSince=null;
     if(action.action!=='wait' || now-st.lastSample>=1){
-      j.trace.push({kind:'decision',t:round(now),action:action.action,id:action.id,uid:action.uid,reason:action.reason,
+      j.trace.push({kind:'decision',t:round(now),action:action.action,id:action.id,uid:action.uid,reason:action.reason,target:action.target,
         hand:snap.occupied,capacity:snap.capacity,drawIn:round(snap.drawIn),energy,depth,prediction});
       if(j.trace.length>400)j.trace.splice(0,j.trace.length-400);
       st.lastSample=now;
     }
     if(now-(j.lastReport??-Infinity)>=15){
       j.lastReport=now;
-      report('gate-sample',{...summary(j),reason:action.reason,
+      report('gate-sample',{...summary(j),reason:action.reason,...(j.stage && {push:{elites:snap.elites,
+        decoys:snap.decoyCasts.length,decoyLeft:round(snap.decoyLeft),placed:snap.placed.map(p=>[p.id,round(p.nextIn)]),
+        targets:snap.monsters.filter(m=>m.elite).slice(0,8).map(m=>[m.name,round(m.x,0),round(m.iceLeft),round(m.stunLeft)])}}),
         cards:cards.map(c=>c.id),ready:books.filter(b=>b.ready).map(b=>b.id),waiting:books.filter(b=>b.waiting>0).map(b=>[b.id,round(b.waiting,1)])});
     }
     if(action.action==='wait')return;

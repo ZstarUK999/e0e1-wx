@@ -71,6 +71,19 @@ assert.equal(step({...two,monsters:[lamp,{...horse,x:620}],decoyLeft:5}).id,1102
 assert.equal(step({monsters:[{...lamp,casting:true}]}).id,110400);
 assert.equal(step({monsters:[{...bull,x:900},mob('钉骨荒傀',{air:true,x:300})]}).target,'钉骨荒傀');
 
+// 消寒图没有控制效果：不当控制用；有怪被控住时铺在它脚下，同一处不重复铺，也不抢续控的符能。
+const scroll = book(111800,[20,20,0,0]);
+const chill = {books:[qing,scroll],monsters:[{...lamp,iceLeft:4}]};
+assert.equal(step({...chill,monsters:[{...lamp,immuneIce:true}]}).action,'wait');
+const under = step(chill);
+assert.equal(under.reason,'消寒图接控制');assert.equal(under.point.x,600);
+assert.equal(step({...chill,scrolls:[650]}).action,'wait');
+assert.equal(step({...chill,scrolls:[300]}).id,111800);
+assert.equal(step({...chill,energy:[60,50,60,60]}).action,'wait');
+// 风煞阵最后一段地面也能晕，石敢当打不到空中。
+assert.equal(step({books:[feng],monsters:[lamp]}).id,111200);
+assert.equal(step({books:[book(110800,[10,0,10,20])],monsters:[mob('飞尸',{air:true})]}).action,'wait');
+
 // 符能：断控前给控制书留费，不被伤害书花掉；场上没怪时正常放伤害书。
 const held = {books:[{...qing,ready:false,cd:2},damage],energy:[60,45,60,60],monsters:[{...lamp,iceLeft:1}]};
 assert.notEqual(step(held).action,'book');
