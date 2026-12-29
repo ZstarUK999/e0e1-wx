@@ -227,17 +227,17 @@ assert.equal(beside(900),111700);assert.equal(beside(520),111700,'没带控制�
 // 稻草人停在门口里面：控制书放它脚下，不占补控名额；没带风煞阵时伤害书跟到精英最密处。带眩晕的风煞阵时伤害书仍放门口。
 {
   const straw = {...mob('精英·稻草人'),x:640};
-  assert.equal(step({books:[shuang],monsters:[straw],placed:mid}).point.x,640);
+  assert.equal(step({books:[shuang],monsters:[straw],placed:mid.map(p => ({...p,x:790}))}).point.x,640);
   const hit = (books,monsters) => step({books,elites:['精英·稻草人'],decoyCasts:[],galeCasts:[60,90],energy:[60,60,60,60],monsters}).point.x;
   const ten = book(111100,[10,10,10,10]), cold = {...shuang,ready:false,cd:20};
   assert.equal(hit([ten,cold],[{...straw,iceLeft:9},{...straw,uid:'e',x:660,iceLeft:9}]),660);
   assert.equal(hit([ten,cold],[{...lamp,x:960,iceLeft:9}]),905);
   assert.equal(hit([ten,cold,gale(111223)],[{...straw,iceLeft:9}]),905);
 }
-// 没满级的控制书按真实时长算：5 级霜轮阵只冻 2 秒，断控前接不上就还要补。
+// 没满级的控制书按真实时长算：8 级青女冻 6 秒，3 本就够一整圈；5 级只冻 3 秒，还要补。
 {
-  const at = skill => step({books:[{...shuang,skill}],monsters:[{...lamp,iceLeft:0.5}],placed:[{id:111400,x:905,nextIn:9},{id:111400,x:905,nextIn:14},{id:111400,x:905,nextIn:19},{id:111400,x:905,nextIn:4}]}).action;
-  assert.equal(at(111407),'wait');assert.equal(at(111404),'book');
+  const at = skill => step({books:[{...qing,skill}],monsters:[{...lamp,iceLeft:0.5}],placed:Array(3).fill({id:110600,x:905,nextIn:9})}).action;
+  assert.equal(at(110607),'wait');assert.equal(at(110604),'book');
 }
 // 控制书：同一处放够一整圈不再加；已有 4 本时先让第一轮十绝用符能，漏进来的怪例外。
 const laid = n => Array(n).fill({id:110600,x:905,nextIn:15});
