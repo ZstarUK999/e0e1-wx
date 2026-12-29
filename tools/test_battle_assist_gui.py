@@ -225,7 +225,8 @@ def test_release_zhongkui_hides_auto_pet_without_hiding_base_controls(tmp_path, 
 def test_ghost_gate_finish_debug_only(tmp_path, monkeypatch):
     from package.plugin_manager import build_info
     from package.plugin_manager.battle_assist import create_battle_assist_panel
-    old=default_battle_assist();old.pop('ghost_gate_finish');old.pop('gate_auto')
+    old=default_battle_assist();old.pop('ghost_gate_finish');old.pop('gate_auto');old.pop('stage_auto')
+    assert validate_battle_assist(old)['stage_auto'] is False
     assert validate_battle_assist(old)['gate_auto'] is False
     assert validate_battle_assist(old)['ghost_gate_finish'] is False
     for bad in (1,'yes',None):
@@ -241,6 +242,10 @@ def test_ghost_gate_finish_debug_only(tmp_path, monkeypatch):
     assert gate and not gate.isChecked()
     gate.click()
     assert store.snapshot()['battle_assist']['gate_auto'] is True
+    stage=root.findChild(QCheckBox,'battle_assist.stage_auto')
+    assert stage and not stage.isChecked()
+    stage.click()
+    assert store.snapshot()['battle_assist']['stage_auto'] is True
     box=root.findChild(QCheckBox,'battle_assist.ghost_gate_finish')
     box.setChecked(True)
     assert store.snapshot()['battle_assist']['ghost_gate_finish'] is True

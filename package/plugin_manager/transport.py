@@ -11,7 +11,7 @@ import uuid
 from pathlib import Path
 
 from package.mcp_control.cdp_client import LocalCdpClient
-from package.daily_tasks.scheduler import ExecutionUncertain, RetryableTaskError, TaskDeferredError
+from package.daily_tasks.scheduler import ExecutionUncertain, ListTimeoutError, RetryableTaskError, TaskDeferredError
 from package.devtools.constants import MINIAPP_LOCATION_PROBE as LOCATION_PROBE, miniapp_appid_from_location
 from package.plugin_manager.battle_assist import battle_assist_active
 from package.js_injection.runtime_toggle import (
@@ -389,7 +389,7 @@ return {{resident_id:id,capabilities:['lazy-v1']}};
             self._inflight = {'id': self.session_id, 'context': self.context_id}
             # 盗掠扫描包含多轮列表刷新，与战斗同属长操作。
             # 三尸合成要等 spine 动画 + 确认框 + 奖励弹窗，30 秒会被误判成超时。
-            if op in ('tomb_raid','tomb_targets','arena_challenge','free_summon'):
+            if op in ('tomb_raid','tomb_fill','tomb_targets','arena_challenge','free_summon'):
                 timeout=150000
             # 日常扩展节点的单次操作可能连着扫荡/挑战很多轮，按长操作处理。
             elif op in ('routine_boss_prepare','routine_boss_wear','routine_boss_train','routine_boss_poll','routine_gate_train','routine_gate_poll',
@@ -424,7 +424,8 @@ return {{resident_id:id,capabilities:['lazy-v1']}};
                 if status in ('unavailable', 'rejected'):
                     if receipt.get('recovered_home') is True:
                         LOG.warning('UI导航异常已返回大厅：%s，%s',op,receipt.get('message'))
-                        raise TaskDeferredError(receipt.get('message', '导航已恢复，本轮延后'))
+                        error = ListTimeoutError if receipt.get('list_timeout') is True else TaskDeferredError
+                        raise error(receipt.get('message', '导航已恢复，本轮延后'))
                     LOG.error('UI操作未获准：%s，%s',op,receipt.get('message'))
                     raise RetryableTaskError(receipt.get('message', '操作未获准'))
                 if status != 'ok':
@@ -639,6 +640,18 @@ return {{resident_id:id,capabilities:['lazy-v1']}};
             'globalThis.__e0e1BattleAssist ? globalThis.__e0e1BattleAssist.pveStatus() : null',
             self.context_id, timeout_ms=2000)
 
+    async def talisman_log(self, cursor=0):
+        # 只读：按序号取新记录，不清空，超时重取也不会丢。
+        return await self._evaluate(
+            '(() => {const l = globalThis.__e0e1TalismanLog; return l ? l.items.filter(x => x.seq > '
+            + str(int(cursor)) + ') : [];})()', self.context_id, timeout_ms=2000)
+
+    async def stage_log(self, cursor=0):
+        # 只读：按序号分批取自动推关的新记录，不清空，超时重取也不会丢。
+        return await self._evaluate(
+            '(() => {const l = globalThis.__e0e1StageLog; return l ? l.items.filter(x => x.seq > '
+            + str(int(cursor)) + ').slice(0, 200) : [];})()', self.context_id, timeout_ms=2000)
+
     async def battle_assist_timing(self):
         return await self._evaluate(
             'globalThis.__e0e1BattleAssist ? globalThis.__e0e1BattleAssist.timingPreview() : []',
@@ -782,6 +795,13 @@ return {{resident_id:id,capabilities:['lazy-v1']}};
             return None
         from .graphics_recovery import LOST_EXPRESSION
         return await self._evaluate(LOST_EXPRESSION, self.context_id, timeout_ms=2000)
+
+    async def game_disconnected(self):
+        """只读：游戏是否已放弃重连且服务器可以访问；顶号、停服等一律不算。"""
+        if self.context_id is None:
+            return None
+        from .connection_recovery import DISCONNECTED_EXPRESSION
+        return await self._evaluate(DISCONNECTED_EXPRESSION, self.context_id, timeout_ms=6000)
 
     async def restart_in_game(self):
         """请求微信在原窗口里重启小游戏；True 只表示已受理，是否重启成功看会话是否变化。"""

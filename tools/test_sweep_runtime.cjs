@@ -961,6 +961,50 @@ test('neighbor list queries are recoverable but business requests are not',async
   assert.equal(f.requests.length,1);assert.equal(f.g.__e0e1EnergyGuard.uncertain,false);
 });
 
+async function listFixture(respond,{listGraceMs=400}={}){
+  const f=navigationFixture(),defs=await f.g.System.import('chunks:///_virtual/define-index.ts');
+  const getNeighbors=()=>{};defs.MineService={getNeighbors};
+  let sent=0;f.manager.service=()=>{sent++;return respond();};
+  f.sandbox.createDailyRuntime=(g,h)=>({async dispatch(){
+    await h.observe([getNeighbors],()=>{f.manager.service(getNeighbors,{});},()=>true);return {targets:[]};
+  }});
+  f.runtime=f.sandbox.createEnergyRuntime(f.g,{timeoutMs:50,pauseMs:1,listGraceMs});
+  return {...f,sent:()=>sent,guard:f.g.__e0e1EnergyGuard};
+}
+const after=(ms,value)=>()=>new Promise(resolve=>setTimeout(()=>resolve(value),ms));
+
+for(const [name,value] of [['answered late',{err:null,resp:{}}],['cancelled by a dropped connection',{err:{code:-5,error:'canceled'},resp:null}]])
+test('a list request '+name+' returns to the hall without locking the session',async()=>{
+  const f=await listFixture(after(120,value));
+  const result=await f.runtime.dispatch('tomb_targets');
+  assert.equal(result.status,'unavailable');assert.equal(result.recovered_home,true);assert.equal(result.list_timeout,true);
+  assert.equal(f.sent(),1);assert.equal(f.guard.uncertain,false);assert.equal(f.guard.pending,false);
+  assert.equal((await f.runtime.dispatch('home')).status,'ok');
+});
+
+test('an offline list failure is deferred at once but a server rejection keeps its old meaning',async()=>{
+  const offline=await listFixture(after(1,{err:{code:-5,error:'offline'},resp:null}));
+  assert.equal((await offline.runtime.dispatch('tomb_targets')).list_timeout,true);
+  const rejected=await listFixture(after(1,{err:{code:7,error:'busy'},resp:null}));
+  const result=await rejected.runtime.dispatch('tomb_targets');
+  assert.equal(result.status,'rejected');assert.equal(result.list_timeout,undefined);
+});
+
+test('a list request that never ends still locks the session',async()=>{
+  const f=await listFixture(()=>new Promise(()=>{}),{listGraceMs:80});
+  const result=await f.runtime.dispatch('tomb_targets');
+  assert.equal(result.status,'uncertain');assert.equal(f.closes(),0);assert.equal(f.guard.uncertain,true);
+  assert.equal((await f.runtime.dispatch('home')).status,'uncertain');
+});
+
+test('a business request answered after the deadline stays uncertain and gets no extra wait',async()=>{
+  const f=await listFixture(after(120,{err:null,resp:{}}));
+  f.sandbox.createDailyRuntime=(g,h)=>({dispatch:()=>h.observe([f.roleService.sweepHangUp],
+    ()=>{f.manager.service(f.roleService.sweepHangUp,{});},()=>true)});
+  const result=await f.runtime.dispatch('tomb_fill');
+  assert.equal(result.status,'uncertain');assert.equal(result.list_timeout,undefined);assert.equal(f.guard.pending,true);
+});
+
 test('an outstanding reward presentation prevents hall recovery',async()=>{
   const f=navigationFixture();f.retained.loading=true;
   f.windows.set(f.cfg.Congrats,{view:{}});

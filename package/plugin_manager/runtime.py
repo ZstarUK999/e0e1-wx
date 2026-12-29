@@ -20,6 +20,7 @@ from .features import DamageFeature, DesireFeature, SeasonFeature, TreasureFeatu
 from .gate import PHASE_DENIED, PHASE_INIT, PHASE_MOUNTING, PHASE_RETRY, PHASE_WAIT_GAME
 from .session import GameSession, wechat_ready
 from .state import RuntimeState
+from .desktop_notify import notify
 from .reconnect import WechatReconnect
 from .legion import LegionFeature
 from .auction import AuctionFeature
@@ -108,6 +109,10 @@ class PluginRuntime(QObject):
         self._next_overlay_sync = 0.0
         self._overlay_error = False
         self._next_battle_timing = 0.0
+        self._next_talisman_log = 0.0
+        self._talisman_cursor = 0
+        self._next_stage_log = 0.0
+        self._stage_cursor = 0
         self._next_bloodmoon_roster = 0.0
         self._passive_seen = None   # (实例, {类别: 序号})：被动截获各类数据上次处理到哪
         self._next_energy = 0.0
@@ -123,6 +128,9 @@ class PluginRuntime(QObject):
         from .graphics_recovery import GraphicsRecovery
         self.graphics_recovery = (GraphicsRecovery(self.transport.graphics_lost, self._restart_lost_graphics)
                                   if self.platform_name == '微信' and hasattr(self.transport, 'graphics_lost') else None)
+        from .connection_recovery import ConnectionRecovery
+        self.connection_recovery = (ConnectionRecovery(self.transport.game_disconnected, self._restart_disconnected)
+                                    if self.platform_name == '微信' and hasattr(self.transport, 'game_disconnected') else None)
         self._graphics_job = None
         from .restart_resume import RestartResume
         self.restart_resume = RestartResume()
@@ -427,7 +435,9 @@ class PluginRuntime(QObject):
             self._controls_job = loop.create_task(self._sync_optional_controls())
         recovery_enabled = self.window.store.snapshot('ui')['ui'].get('blank_recovery', True)
         graphics = self.graphics_recovery
-        if self.blank_recovery is not None and recovery_enabled and not (graphics is not None and graphics.active):
+        connection = getattr(self, 'connection_recovery', None)
+        recovering = any(item is not None and item.active for item in (graphics, connection))
+        if self.blank_recovery is not None and recovery_enabled and not recovering:
             active = bool(self.state.installed) or self.automation.running or self.automation.busy or self.desire.busy
             self.blank_recovery.observe(active)
             if ((self._recovery_job is None or self._recovery_job.done())
@@ -494,6 +504,22 @@ class PluginRuntime(QObject):
         except Exception as exc:
             self.graphics_recovery.next_check = time.monotonic() + 30
             LOG.warning('绘图环境检查未完成：%s', exc)
+        await self._check_connection()
+
+    async def _check_connection(self):
+        """只在日常托管期间恢复断线；玩家自己操作时由游戏的弹窗询问。"""
+        recovery = self.connection_recovery
+        if recovery is None or not recovery.due():
+            return
+        try:
+            await recovery.poll(
+                self.state.installed if self.transport.connected and self.automation.running else None,
+                kicked=bool(self.wechat_reconnect and self.wechat_reconnect.event), closing=self.state.closing)
+        except (TimeoutError, ConnectionError, OSError, ContextDestroyed):
+            pass  # 游戏正忙或会话正在切换，下一轮再查。
+        except Exception as exc:
+            recovery.next_check = time.monotonic() + 30
+            LOG.warning('游戏连接检查未完成：%s', exc)
 
     async def _wait_until(self, ready, timeout):
         deadline = time.monotonic() + timeout
@@ -504,12 +530,18 @@ class PluginRuntime(QObject):
         return True
 
     async def _restart_lost_graphics(self):
+        return await self._restart_broken_game('绘图环境丢失', '绘图环境丢失，画面全黑', self._continue_after_failed_restart)
+
+    async def _restart_disconnected(self):
+        return await self._restart_broken_game('与服务器断线', '与服务器断线且重连失败', self._pause_after_failed_reconnect)
+
+    async def _restart_broken_game(self, cause, detail, on_failure):
         """停下当前任务后在游戏内重启；失败时 Windows 改用窗口重开，Mac 提醒玩家手动重开。"""
         session = self.state.installed
         self._observe_restart_tasks()
         self.restart_resume.arm()
-        reason = '正在重启游戏：绘图环境丢失，画面全黑'
-        LOG.warning('游戏绘图环境丢失已确认，停下当前任务后重启游戏')
+        reason = '正在重启游戏：' + detail
+        LOG.warning('游戏%s已确认，停下当前任务后重启游戏', cause)
         self.state.stop_operation = True
         self.state.blocked, self.state.blocked_session = reason, session
         if self.automation.running:
@@ -539,13 +571,13 @@ class PluginRuntime(QObject):
         if self.state.closing:
             return False
         LOG.warning('游戏内重启未生效：%s', '会话20秒内没有变化' if accepted else '微信没有提供重启接口')
-        if self.blank_recovery is not None and await self._reopen_lost_graphics():
+        if self.blank_recovery is not None and await self._reopen_broken_game(cause):
             return True
-        self._continue_after_failed_restart(session)
+        on_failure(session)
         return False
 
-    async def _reopen_lost_graphics(self):
-        self.blank_recovery.reason = '绘图环境丢失'
+    async def _reopen_broken_game(self, cause):
+        self.blank_recovery.reason = cause
         self.blank_recovery.restarting = True
         try:
             await self._restart_blank_game()
@@ -556,6 +588,15 @@ class PluginRuntime(QObject):
         finally:
             self.blank_recovery.next_restart = time.monotonic() + 300
             self.blank_recovery.restarting = False
+
+    def _pause_after_failed_reconnect(self, session):
+        """断线后旧会话什么都做不了，保持暂停；玩家手动重开后自动接着托管。"""
+        message = '游戏已断线，自动重启未成功，请手动重新打开游戏'
+        LOG.error(message)
+        if self.state.installed == session:
+            self.state.blocked, self.state.blocked_session = message, session
+        self.window.action_label.setText(message)
+        notify('遗弃之地日常已暂停', message)
 
     def _continue_after_failed_restart(self, session):
         LOG.error('自动重启未成功，请手动关闭并重新打开游戏；本次不再自动尝试')
@@ -643,6 +684,8 @@ class PluginRuntime(QObject):
         self._next_controls_sync = 0
         if not state['ui'].get('blank_recovery', True) and self.graphics_recovery is not None:
             self.graphics_recovery.reset()
+            if self.connection_recovery is not None:
+                self.connection_recovery.reset()
         if not state['ui'].get('blank_recovery', True) and self.blank_recovery is not None:
             if self._recovery_job and not self._recovery_job.done():self._recovery_job.cancel()
             self.blank_recovery.candidate = None
@@ -874,6 +917,40 @@ class PluginRuntime(QObject):
         panel=self.window.pages.get('zhongkui')
         if panel is not None and hasattr(panel,'set_monster_status'):
             panel.set_monster_status(status, stale=stale)
+
+    async def _sync_talisman_log(self, config):
+        getter = getattr(self.transport, 'talisman_log', None)
+        enabled = ((config.get('battle_assist') or {}).get('talisman') or {}).get('enabled')
+        # 取到过记录就继续取：关掉开关后还有最后一场的汇总。
+        if not getter or not (enabled or self._talisman_cursor):
+            return
+        if time.monotonic() < self._next_talisman_log:
+            return
+        self._next_talisman_log = time.monotonic() + 5
+        try:
+            rows = await getter(self._talisman_cursor)
+        except Exception:
+            return  # 游戏正忙或重连中，下次从同一序号继续取。
+        from .talisman_log import record
+        self._talisman_cursor = record(rows, self._talisman_cursor)
+
+    async def _sync_stage_log(self, config):
+        getter = getattr(self.transport, 'stage_log', None)
+        # 取到过记录就继续取：关掉开关后还有最后一局的结算。
+        if not getter or not ((config.get('battle_assist') or {}).get('stage_auto') or self._stage_cursor):
+            return
+        if time.monotonic() < self._next_stage_log:
+            return
+        self._next_stage_log = time.monotonic() + 5
+        from .stage_log import record
+        for _ in range(5):
+            try:
+                rows = await getter(self._stage_cursor)
+            except Exception:
+                return  # 游戏正忙或重连中，下次从同一序号继续取。
+            self._stage_cursor = record(rows, self._stage_cursor)
+            if not isinstance(rows, list) or len(rows) < 200:
+                return
 
     async def _sync_battle_assist_timing(self, config):
         visible = self.window.stack.currentWidget()
@@ -1132,6 +1209,8 @@ class PluginRuntime(QObject):
                 feature_stage('血月战场')
                 await self.season.poll(self._poll_config())
                 await self._sync_battle_assist_timing(self._poll_config())
+                await self._sync_talisman_log(self._poll_config())
+                await self._sync_stage_log(self._poll_config())
                 await self._poll_recording()
                 self.timer.setInterval(self.season.scan_interval_ms if config.get('bloodmoon', {}).get('enabled') else 1000)
                 player_visible = self.window.stack.currentWidget() is self.window.pages['player']

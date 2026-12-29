@@ -25,6 +25,9 @@ setTimeout(()=>w.restartMiniProgram({path:''}),100);return true;})()"""
 
 
 class GraphicsRecovery:
+    confirm_samples = CONFIRM_SAMPLES
+    found_message = '检测到游戏绘图环境丢失（画面全黑），正在确认'
+
     def __init__(self, check, restart, *, clock=time.monotonic):
         self.check, self.restart, self.clock = check, restart, clock
         self.session = None
@@ -64,8 +67,8 @@ class GraphicsRecovery:
             return
         self.samples += 1
         if self.samples == 1:
-            LOG.info('检测到游戏绘图环境丢失（画面全黑），正在确认')
-        if self.samples < CONFIRM_SAMPLES:
+            LOG.info(self.found_message)
+        if self.samples < self.confirm_samples:
             return
         self.restarting = True
         try:

@@ -9,17 +9,18 @@ import logging
 import time
 from pathlib import Path
 
+from .paths import default_config_path, log_path
+
 LOG = logging.getLogger("plugin_manager")
 _failed = False
 
 
 def _folder() -> Path | None:
-    for logger in (LOG, logging.getLogger()):
-        for handler in logger.handlers:
-            name = getattr(handler, "baseFilename", None)
-            if name:
-                return Path(name).parent / "gate-logs"
-    return None
+    # 文件 handler 挂在日志队列的监听器上，从 logger.handlers 找不到，直接按路径规则取。
+    try:
+        return log_path(default_config_path()).parent / "gate-logs"
+    except RuntimeError:
+        return None
 
 
 def record(text: str) -> None:

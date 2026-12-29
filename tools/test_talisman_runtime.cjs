@@ -17,7 +17,7 @@ async function setup({type=1,hand=[],talisman={enabled:true,keep:KEEP},assist={}
     isSkillAutoUseBaned:()=>state.banned,findValidTargetPosition:()=>state.target};
   const world={options:{battleData:{type,id:'t'}},battleState:{curState:1},battleTime:{battleTime:0,timeScale:1},
     systemManager:{getSystem:t=>t===SystemCardAutoUse?auto:system},getFightHero:()=>({})};
-  const sig=world.battleSignal={battleUseSkill:signal(),showBossWaitDieLine:signal(),phaseMaxWave:signal(),autoUseSettingsChangedSignal:signal(),
+  const sig=world.battleSignal={battleUseSkill:signal(),showBossWaitDieLine:signal(),phaseMaxWave:signal(),autoUseSettingsChangedSignal:signal(),cardAddSync:signal(),rewardCardSignal:signal(),
     playerAutoUseCard:{dispatch(){}},useSkill:{emit(hi,skill,start,end,manual,id,uid){
       if(state.reject)return;
       const i=logic.cardList.findIndex(c=>c.uid===uid);plays.push({id,uid,x:end.x});
@@ -32,7 +32,7 @@ async function setup({type=1,hand=[],talisman={enabled:true,keep:KEEP},assist={}
   const modules={'battle-manager.ts':{BattleManager:{ins:{getBattles:()=>worlds}}},'system-card-logic.ts':{SystemCardLogic},
     'system-card-auto-use.ts':{SystemCardAutoUse},'ui-battle-base.ts':{UIBattleBase:class{}},'boos-line-cut.ts':{},'comp-hero.ts':{},
     'configs.ts':{SkillBookCfg:{getById:book}},'types-battle.ts':{BattleState:{Running:1,KO:6},CardItemState:{Common:1,Draging:2}},
-    'vector2.ts':{Vector2:class{constructor(x,y){this.x=x;this.y=y;}}},'battle-const.ts':{BattleConst:{HERO_INIT_POS:{clone:()=>({})}}},
+    'vector2.ts':{Vector2:class{constructor(x,y){this.x=x;this.y=y;}}},'battle-const.ts':{BattleConst:{SCREEN_WIDTH:1000,HERO_INIT_POS:{clone:()=>({})}}},
     'battle-helper.ts':{battleHelper:{isFrameSyncType:()=>false,isServerResultPvpType:t=>t===19,getLocalHeroIndex:()=>0,
       getMergeTargetId:id=>book(id).quality<4?id+1000:0,battleSkillViewIndicatorFixBattlePos:p=>p}},cc:{}};
   const imported=[];
@@ -44,7 +44,7 @@ async function setup({type=1,hand=[],talisman={enabled:true,keep:KEEP},assist={}
   vm.runInContext(['pve_hand','pve_strategy','pve_ui','talisman_runtime','battle_assist_runtime'].map(read).join('\n')+'\nthis.make=createBattleAssistRuntime;',ctx);
   const api=ctx.make(g,false),config={enabled:false,gate_auto:false,books:{},...assist,talisman};
   await api.configure(config);worlds=[world];interval?.();
-  return {api,config,plays,autos,kicks,errors,state,world,logic,comp,manager,gate,imported,g,timer:()=>interval,
+  return {auto,api,config,plays,autos,kicks,errors,state,world,logic,comp,manager,gate,imported,g,timer:()=>interval,
     tick(n=1){for(let i=0;i<n;i++){clock+=400;world.battleTime.battleTime+=0.05;system.onTick(.05);}},
     end(){world.battleState.curState=6;worlds=[];interval?.();}};
 }
@@ -63,6 +63,18 @@ const ids=t=>t.plays.map(p=>p.id);
   // 没到抽牌时间或牌位有空：可合成的牌先留着。
   for(const extra of [{capacity:3,drawIn:5},{capacity:6}]){
     const t=await setup({hand:[21000,31000,42000],...extra});t.tick(5);assert.deepEqual(ids(t),[]);
+  }
+  // 射程内没有怪：满手快抽牌时照样腾一格，瞄准最近的怪，没有怪放射程边缘；没到时间或有空位就等怪来。
+  for(const [monsters,x] of [[[900,700,5000],700],[[],400],[[5000],400]]){
+    const t=await setup({hand:[21000,31000,34000],capacity:3,talisman:{enabled:true,keep:{2:[4]}}});
+    t.state.target=null;t.auto.playerAtkl=400;
+    t.world.sceneEntity={battleContext:{pickupMonsters:monsters.map(x=>({transform:{position:{x,y:0}}}))}};
+    t.tick(5);assert.equal(t.plays.length,1);assert.equal(t.plays[0].x,x);assert.notEqual(ids(t)[0],34000);
+    t.end();assert.equal(t.g.__e0e1TalismanLog.items.at(-1).far,1);
+  }
+  for(const extra of [{capacity:2,drawIn:5},{capacity:6}]){
+    const t=await setup({hand:[34000,21000],...extra,talisman:{enabled:true,keep:{}}});
+    t.state.target=null;t.tick(5);assert.deepEqual(ids(t),[]);
   }
   // 同一品质按系别分别保留：火紫保留、水紫不保留。
   {
@@ -95,10 +107,9 @@ const ids=t=>t.plays.map(p=>p.id);
     const t=await setup({hand:[43000,31000],capacity:1,talisman:{enabled:true,keep:{}}});
     t.tick(3);assert.deepEqual(Object.fromEntries(t.plays.map(p=>[p.id,p.x])),{43000:100,31000:300});
   }
-  // 没有目标、符咒封禁、弹窗、拖牌、暂停时不出牌，恢复后继续。
+  // 符咒封禁、弹窗、拖牌、暂停时不出牌，恢复后继续。
   {
     const t=await setup({hand:[21000,31000],capacity:2});
-    t.state.target=null;t.tick();t.state.target={x:1,y:1};
     t.state.banned=true;t.tick();t.state.banned=false;
     t.manager.dialog.children=[{active:true}];t.tick();t.manager.dialog.children=[];
     t.comp.cardList[0].cardData.cardState=2;t.tick();t.comp.cardList[0].cardData.cardState=1;
@@ -139,10 +150,30 @@ const ids=t=>t.plays.map(p=>p.id);
     t.tick(2);assert.deepEqual(ids(t),[]);
     await t.api.configure({...t.config,talisman:{enabled:true,keep:{}}});t.tick();assert.deepEqual(ids(t),[21000]);
   }
-  // 游戏没接受的牌不反复尝试，也不影响其它牌。
+  // 游戏没接受的牌先跳过，不影响其它牌；隔 3 战斗秒再试。
   {
     const t=await setup({hand:[34000,44000],drawIn:5,talisman:{enabled:true,keep:{}}});
     t.state.reject=true;t.tick();t.state.reject=false;t.tick(3);assert.equal(t.plays.length,1);
+    t.tick(80);assert.equal(t.plays.length,2);t.end();
+    const log=Array.from(t.g.__e0e1TalismanLog.items);assert.deepEqual(log.map(x=>x.event),['rejected','summary']);assert.equal(log[1].rejected,1);
+  }
+  // 满手作废的牌逐张记录：定时抽牌、怪物掉落、当时没腾位的原因；正常入手不记，结束后不再监听。
+  {
+    const t=await setup({hand:[34000,54000],capacity:2,drawIn:0.1,talisman:{enabled:true,keep:{2:[4],4:[4]}}});
+    const sig=t.world.battleSignal, items=()=>Array.from(t.g.__e0e1TalismanLog?.items||[]);
+    t.logic.cardDrawRuntime={forceCardId:[21000]};
+    t.tick(2);
+    t.logic.curCardCountDown=8;t.tick();
+    sig.rewardCardSignal.dispatch(31000,{});
+    assert.deepEqual(items().map(x=>[x.source,x.cardId,x.why]),[['timed',21000,'手里都是保留的牌'],['drop',31000,'手里都是保留的牌']]);
+    // 正好放进最后一格：手牌满了，但有入手通知。
+    sig.cardAddSync.dispatch(0,{cardId:31000},5);sig.rewardCardSignal.dispatch(31000,{});
+    t.logic.curCardCountDown=0.1;t.tick();sig.cardAddSync.dispatch(0,{cardId:21000},2);t.logic.curCardCountDown=8;t.tick();
+    assert.equal(items().length,2);
+    t.end();
+    assert.deepEqual([items().at(-1).lostTimed,items().at(-1).lostDrop],[1,1]);
+    assert.equal(sig.cardAddSync.fns.length+sig.rewardCardSignal.fns.length,0);
+    assert.ok(items().every((x,i,a)=>!i || x.seq>a[i-1].seq));
   }
   // 没开启时不加载额外模块、不接管。
   {

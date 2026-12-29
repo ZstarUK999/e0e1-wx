@@ -15,12 +15,36 @@ from PySide6.QtCore import QIODevice, QSaveFile, Qt, Signal
 from PySide6.QtWidgets import QWidget,QVBoxLayout,QHBoxLayout,QComboBox,QPushButton,QLabel,QTabWidget,QTableWidget,QTableWidgetItem,QHeaderView,QAbstractItemView,QFileDialog,QDialog,QListWidget,QListWidgetItem
 
 LOG=logging.getLogger('plugin_manager')
+from .legion_contrib import ContribStore,LegionContribPanel,game_today,shift
 from .power_format import format_power
-COLUMNS=[('id','玩家ID'),('name','名字'),('fightPower','战力（万）'),('personalInfluence','个人势力值（万）'),('maxFightPower','历史最高战力（万）'),('level','等级'),('sName','服务器'),('job','职位'),('isOnline','在线状态'),('lastOnlineTime','最后在线'),('joinTime','加入时间'),('contribDay','今日贡献'),('contrib','总贡献'),('passStageId','通关关卡ID'),('membershipSource','成员来源'),('membershipStatus','归属状态')]
+COLUMNS=[('id','玩家ID'),('name','名字'),('fightPower','战力（万）'),('personalInfluence','个人势力值（万）'),('maxFightPower','历史最高战力（万）'),('level','等级'),('sName','服务器'),('job','职位'),('isOnline','在线状态'),('lastOnlineTime','最后在线'),('joinTime','加入时间'),('contribDay','今日贡献'),('contribYesterday','昨日贡献'),('contrib','总贡献'),('passStageId','通关关卡ID'),('membershipSource','成员来源'),('membershipStatus','归属状态')]
 MEMBER_POWER_FIELDS={'fightPower','personalInfluence','maxFightPower'}
 MEMBER_DETAIL_FIELDS=MEMBER_POWER_FIELDS | {'name','level'}
 MEMBER_STATUS_COLUMN=next(index for index,(key,_) in enumerate(COLUMNS) if key=='membershipStatus')
 JOBS={0:'无',1:'阎君',2:'判官',3:'拘魂使',9:'成员'}
+
+def csv_text(text):
+    """表格文字转 CSV：占位符留空，可能被表格软件当公式执行的内容加引号。"""
+    if text == '—':
+        return ''
+    if text.startswith(('\t', '\r', '\n')) or text.lstrip().startswith(('=', '+', '-', '@', '＝', '＋', '－', '＠')):
+        return "'" + text
+    return text
+
+def save_csv(path, rows):
+    """写出 CSV，返回 (实际路径, 错误说明)；失败时不留半个文件。"""
+    if not path.lower().endswith('.csv'):
+        path += '.csv'
+    with StringIO(newline='') as stream:
+        csv.writer(stream).writerows(rows)
+        content = stream.getvalue().encode('utf-8-sig')
+    target = QSaveFile(path)
+    if not target.open(QIODevice.OpenModeFlag.WriteOnly):
+        return path, target.errorString()
+    if target.write(content) != len(content):
+        target.cancelWriting()
+        return path, target.errorString()
+    return path, '' if target.commit() else target.errorString()
 
 class LegionHistory:
     def __init__(self,path):
@@ -86,6 +110,8 @@ class LegionPanel(QWidget):
         member_layout.addWidget(self.export_members, alignment=Qt.AlignmentFlag.AlignRight)
         member_layout.addWidget(self.table, 1)
         self.tabs.addTab(member_page, '阴司成员')
+        self.contrib=LegionContribPanel(ContribStore(store.path.with_name('legion_contrib.json')))
+        self.tabs.addTab(self.contrib,'每日贡献')
         from .legion_scan import LegionScanPanel
         self.scan=LegionScanPanel(store.path.with_name('legion_scan.sqlite3'))
         # 区段扫描已永久停用：只保留它的阴司数据库给其他功能用，页面不再显示。
@@ -150,7 +176,11 @@ class LegionPanel(QWidget):
     def accept(self,data,*,show=True,searched=False,refreshed=True):
         row=self.history.save(data,search_platform=self.scan.db.platform if searched else None,refreshed=refreshed)
         self._reload()
+        if data.get('own') and refreshed:
+            try:self.contrib.store.record(data)
+            except OSError as exc:LOG.warning('每日贡献保存失败：%s',exc)
         if show:self.show_data(row)
+        elif self.selected==str(row['id']):self.contrib.show_legion(self.selected)
         if self.bloodmoon.raw_data and str(row['id'])==str(self.bloodmoon.raw_data['legionId']):
             self.bloodmoon.refresh_attendance()
     def show_data(self,data):
@@ -180,6 +210,11 @@ class LegionPanel(QWidget):
             for key,value in details.items():
                 if row.get(key) in (None,''):
                     row[key]=value
+        self.contrib.show_legion(self.selected)
+        yesterday=shift(game_today(),-1)
+        for pid,row in members.items():
+            value,final,_=self.contrib.store.daily(self.selected,pid,yesterday)
+            if final:row['contribYesterday']=value
         self.table.setSortingEnabled(False);self.table.setRowCount(len(members))
         for i,row in enumerate(members.values()):
             for j,(key,_) in enumerate(COLUMNS):
@@ -227,36 +262,12 @@ class LegionPanel(QWidget):
         )
         if not path:
             return
-        if not path.lower().endswith('.csv'):
-            path += '.csv'
-        with StringIO(newline='') as stream:
-            writer = csv.writer(stream)
-            writer.writerow([label for _, label in COLUMNS])
-            for row in rows:
-                writer.writerow(self._member_csv_cell(row, column) for column in range(len(COLUMNS)))
-            content = stream.getvalue().encode('utf-8-sig')
-
-        target = QSaveFile(path)
-        if not target.open(QIODevice.OpenModeFlag.WriteOnly):
-            self.message.setText(f'导出失败：{target.errorString()}')
-            return
-        if target.write(content) != len(content):
-            target.cancelWriting()
-            self.message.setText(f'导出失败：{target.errorString()}')
-            return
-        if not target.commit():
-            self.message.setText(f'导出失败：{target.errorString()}')
+        path, error = save_csv(path, [[label for _, label in COLUMNS], *(
+            [csv_text(self.table.item(row, column).text()) for column in range(len(COLUMNS))] for row in rows)])
+        if error:
+            self.message.setText(f'导出失败：{error}')
             return
         self.message.setText(f'已导出 {len(rows)} 位成员：{path}')
-
-    def _member_csv_cell(self, row, column):
-        item = self.table.item(row, column)
-        text = item.text()
-        if text == '—':
-            return ''
-        if text.startswith(('\t', '\r', '\n')) or text.lstrip().startswith(('=', '+', '-', '@', '＝', '＋', '－', '＠')):
-            return "'" + text
-        return text
 
 
 class LegionFeature:

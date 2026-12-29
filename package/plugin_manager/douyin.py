@@ -24,7 +24,7 @@ from .transport import PluginTransport, ContextDestroyed, CommandPending
 from package.js_injection.runtime_toggle import (
     build_runtime_toggle_disable_expression, build_runtime_toggle_enable_expression,
 )
-from package.daily_tasks.scheduler import ExecutionUncertain, RetryableTaskError, TaskDeferredError
+from package.daily_tasks.scheduler import ExecutionUncertain, ListTimeoutError, RetryableTaskError, TaskDeferredError
 
 APPID = 'tt310e47b3ae06acc002'
 MARKER = b'/* e0e1-douyin-plugin-bridge-v1 */'
@@ -720,7 +720,7 @@ class DouyinTransport(PluginTransport):
                 raise RuntimeError('当前抖音游戏会话尚未注入或已失效')
             generation=self._generation
             self._inflight={'id':self.session_id,'context':self.runtime}
-            timeout=150000 if op in ('tomb_raid','tomb_targets','arena_challenge','free_summon') else (60000 if op.startswith('desire_compose_') or op in ('pet_fodder_merge','pet_hatch_claim') else 30000)
+            timeout=150000 if op in ('tomb_raid','tomb_fill','tomb_targets','arena_challenge','free_summon') else (60000 if op.startswith('desire_compose_') or op in ('pet_fodder_merge','pet_hatch_claim') else 30000)
             job=asyncio.create_task(self._rpc('call',{'id':self.session_id,'op':op,'payload':payload or {}},timeout))
             cancelled=False
             try:
@@ -741,7 +741,8 @@ class DouyinTransport(PluginTransport):
                     self._inflight=None
                 if status in ('unavailable','rejected'):
                     if receipt.get('recovered_home') is True:
-                        raise TaskDeferredError(receipt.get('message','导航已恢复，本轮延后'))
+                        error = ListTimeoutError if receipt.get('list_timeout') is True else TaskDeferredError
+                        raise error(receipt.get('message','导航已恢复，本轮延后'))
                     raise RetryableTaskError(receipt.get('message','游戏操作未获准'))
                 if status!='ok':
                     raise ExecutionUncertain(receipt.get('message','游戏操作结果未知'))

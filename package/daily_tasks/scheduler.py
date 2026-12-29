@@ -48,6 +48,10 @@ class TaskDeferredError(RetryableTaskError):
     """导航失败后已返回大厅；结束本轮，禁止原地立即重试。"""
 
 
+class ListTimeoutError(TaskDeferredError):
+    """只读列表请求超时或断线，请求已结束且已返回大厅；没有改动任何游戏数据。"""
+
+
 @dataclass(frozen=True)
 class TaskContext:
     task: TaskConfig
