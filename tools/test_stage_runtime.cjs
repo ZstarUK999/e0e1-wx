@@ -70,12 +70,21 @@ function setup(books,{type=1,enemies=[],canUse=()=>true}={}){
   assert.deepEqual(t.casts.slice(0,4),Array(4).fill([111700,500]));
   assert.deepEqual(t.casts[4],[111300,500]);
 }
+// 带风煞阵时，遣将阵、风煞阵、黄天令都放门口，黄天令中心落在真身范围内。
+{
+  const t=setup([111300,111200,111700]);
+  for(let i=0;i<4;i++){t.tick();for(const c of t.logic.specialCardList)if(c.cardId===t.casts.at(-1)[0])c.cd=30;}
+  assert.deepEqual(t.casts.slice(0,2),[[111300,850],[111200,905]]);
+  for(const c of t.logic.specialCardList)c.cd=c.cardId===111700?0:30;
+  t.b.gate.stage.decoyCasts.push(9,17);t.tick();
+  assert.deepEqual(t.casts.at(-1),[111700,905]);
+}
 // 目标还冻着：不重复起控，消寒图铺到它脚下；脚下已有画卷就不再铺。
 {
   const t=setup([110600,111800],{enemies:[monster(2003,640,{frozen:4})]});
   t.tick();
   assert.deepEqual(t.casts,[[111800,640]]);
-  t.ctx.pickupSummons=[summon(1,111800,650)];t.tick();
+  t.ctx.pickupSummons=[summon(1,111800,650,{active:{cd:30,cdTimer:1}})];t.tick();
   assert.equal(t.casts.length,1);
 }
 // 真身在场（按召唤物 id 认）时狱火马放过来撞；真身快消失就控。首领始终要控。

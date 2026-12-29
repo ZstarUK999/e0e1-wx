@@ -149,7 +149,9 @@ function createGateRuntime(g,modules,cc,lineType){
   function stagePoint(action,snap){
     const clamp=x=>({x:Math.max(30,Math.min(1000,x)),y:120});
     if(action.target!=null)return clamp(action.point.x);
-    if(action.id===STAGE_DECOY || action.id===VORTEX)return clamp(500);
+    if(action.id===STAGE_DECOY || action.id===VORTEX)return clamp(snap.door?doorX(action.id):OPEN_X);
+    // 带了风煞阵时怪都堵在门口，常驻的伤害书也集中放门口。
+    if(snap.door)return clamp(doorX(action.id));
     const front=snap.monsters.filter(m=>m.inRange).sort((a,b)=>/吞生药炉$/.test(b.name)-/吞生药炉$/.test(a.name) || (b.elite-a.elite) || a.x-b.x)[0];
     return front?clamp(front.x):null;
   }
@@ -195,7 +197,7 @@ function createGateRuntime(g,modules,cc,lineType){
       lookahead:depth>1?prediction.slice(0,depth):undefined,mergeStalled,
       pendingDrawBoost:hand.boost(j,now,step),lead:lead.id?lead:undefined,
       actionSeconds:near,drawMargin:near*2+1/32};
-    if(j.stage)Object.assign(snap,{mode:'stage',now},stage.read(j,{w,ctx,hero,now}));
+    if(j.stage)Object.assign(snap,{mode:'stage',now,door:books.some(b=>b.id===GALE)},stage.read(j,{w,ctx,hero,now}));
     const action=j.stage?planStageStep(snap):planPveStep(snap);
     if(j.stage && action.action==='book'){
       const b=books.find(x=>x.id===action.id), p=stagePoint(action,snap);
@@ -224,7 +226,7 @@ function createGateRuntime(g,modules,cc,lineType){
     if(now-(j.lastReport??-Infinity)>=15){
       j.lastReport=now;
       report('gate-sample',{...summary(j),reason:action.reason,...(j.stage && {push:{elites:snap.elites,
-        decoys:snap.decoyCasts.length,vortexes:snap.vortexCasts.length,decoyLeft:round(snap.decoyLeft),placed:snap.placed.map(p=>[p.id,round(p.nextIn)]),
+        decoys:snap.decoyCasts.length,vortexes:snap.vortexCasts.length,gales:snap.galeCasts.length,scrolls:snap.scrolls.length,decoyLeft:round(snap.decoyLeft),placed:snap.placed.map(p=>[p.id,round(p.nextIn)]),
         targets:snap.monsters.filter(m=>m.elite).slice(0,8).map(m=>[m.name,round(m.x,0),round(m.iceLeft),round(m.stunLeft)])}}),
         cards:cards.map(c=>c.id),ready:books.filter(b=>b.ready).map(b=>b.id),waiting:books.filter(b=>b.waiting>0).map(b=>[b.id,round(b.waiting,1)])});
     }

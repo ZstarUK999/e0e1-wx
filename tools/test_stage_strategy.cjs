@@ -8,7 +8,7 @@ const decoy = book(111300,[10,0,0,30]), qing = book(110600,[0,40,0,0]), shuang =
 const hand = book(110200,[0,0,0,20]), feng = book(111200,[0,10,30,0]), pipa = book(110400,[0,0,20,10]);
 const damage = book(111100,[10,10,10,10]);
 const base = {type:1,mode:'stage',localPve:true,running:true,now:100,remaining:900,capacity:10,occupied:4,drawIn:5,
-  actionSeconds:0.4,energy:[60,60,60,60],books:[decoy,qing,shuang,hand,feng,pipa,damage],cards:[],monsters:[],
+  actionSeconds:0.4,energy:[60,60,60,60],books:[decoy,qing,shuang,hand,pipa,damage],cards:[],monsters:[],
   elites:['精英·提灯人','鬼将·狱火马'],decoyCasts:[76,84,92]};
 const step = patch => plan({...base,...patch});
 const mob = (name,x={}) => ({uid:name,name,elite:true,x:600,...x});
@@ -56,8 +56,8 @@ const control = m => { const r = step({monsters:[m]}); return ['起控','续控'
 assert.equal(control({...lamp,armorLeft:5}),null);
 assert.equal(control({...lamp,immuneIce:true}),110200);
 assert.ok([110600,111400].includes(control({...lamp,immuneStun:true})));
-assert.ok([110600,111200].includes(control(mob('飞尸',{air:true}))));
-assert.equal(control(mob('飞尸',{air:true,immuneIce:true})),111200);
+assert.ok([110600,111400].includes(control(mob('飞尸',{air:true}))));
+assert.equal(control(mob('飞尸',{air:true,immuneIce:true})),null,'断佛手打不到空中');
 assert.equal(control({...lamp,resistIce:0.99,resistStun:0.99}),null);
 
 // 有牛头将军或药炉的关：先铺 4 个黄天令，各差 10 秒，铺满前不让其他书动它的符能；不用冰冻眩晕控它们。
@@ -94,12 +94,33 @@ const chill = {books:[qing,scroll],monsters:[{...lamp,iceLeft:4}]};
 assert.equal(step({...chill,monsters:[{...lamp,immuneIce:true}]}).action,'wait');
 const under = step(chill);
 assert.equal(under.reason,'消寒图接控制');assert.equal(under.point.x,600);
-assert.equal(step({...chill,scrolls:[650]}).action,'wait');
-assert.equal(step({...chill,scrolls:[300]}).id,111800);
+// 最多 2 张；同一处的第二张等第一张走到半圈再放。
+assert.equal(step({...chill,scrolls:[{x:650,nextIn:28}]}).action,'wait');
+assert.equal(step({...chill,scrolls:[{x:650,nextIn:15}]}).id,111800);
+assert.equal(step({...chill,scrolls:[{x:300,nextIn:28}]}).id,111800);
+assert.equal(step({...chill,scrolls:[{x:650,nextIn:15},{x:650,nextIn:1}]}).action,'wait');
 assert.equal(step({...chill,energy:[60,50,60,60]}).action,'wait');
-// 风煞阵最后一段地面也能晕，石敢当打不到空中。
-assert.equal(step({books:[feng],monsters:[lamp]}).id,111200);
+// 石敢当打不到空中。
 assert.equal(step({books:[book(110800,[10,0,10,20])],monsters:[mob('飞尸',{air:true})]}).action,'wait');
+
+// 风煞堵门：两仪或更高只放 2 个、错开 6 秒，更低放 3 个；控制书集中在门口，漏进来的才跟着放。
+const gale = skill => ({...feng,skill});
+const door = {books:[decoy,gale(111220),qing,vortex,damage],decoyCasts:[76,84,92],galeCasts:[],vortexCasts:[],elites:['精英·提灯人','精英·狱火马']};
+assert.equal(step(door).reason,'风煞堵门');
+assert.equal(step({...door,galeCasts:[70]}).id,111200,'30 秒后相位差 6 秒，直接放');
+assert.notEqual(step({...door,galeCasts:[88]}).id,111200,'同相位先等');
+assert.notEqual(step({...door,galeCasts:[60,90]}).id,111200,'两仪最多 2 个');
+assert.equal(step({...door,books:[gale(111207)],galeCasts:[56,60]}).id,111200,'没到两仪放 3 个');
+assert.notEqual(step({...door,books:[gale(111207)],galeCasts:[60,64,68]}).id,111200);
+const shut = {...door,galeCasts:[60,90],vortexCasts:[0,30,60,90],vortexes:[905]};
+const near = step({...shut,monsters:[mob('精英·提灯人',{x:960})]});
+assert.equal(near.id,110600);assert.equal(near.point.x,905);
+assert.equal(step({...shut,monsters:[mob('精英·提灯人',{x:600})]}).point.x,600);
+// 真身接上后补黄天令，补满再把遣将阵往 6 个加。
+assert.equal(step({...door,...all,galeCasts:[60,90]}).reason,'黄天令吸向真身');
+assert.equal(step({...shut,...all,decoyCasts:[4,12,20]}).reason,'遣将阵加厚');
+// 门口先控射程 1100 的。
+assert.equal(step({...shut,monsters:[mob('精英·提灯人',{x:960}),mob('精英·稻草人',{x:700})]}).target,'精英·稻草人');
 
 // 符能：断控前给控制书留费，不被伤害书花掉；场上没怪时正常放伤害书。
 const held = {books:[{...qing,ready:false,cd:2},damage],energy:[60,45,60,60],monsters:[{...lamp,iceLeft:1}]};
