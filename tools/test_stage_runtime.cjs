@@ -10,7 +10,7 @@ const {make,assist}=vm.runInNewContext(code+';({make:createGateRuntime,assist:cr
 const COST={111300:[10,0,0,30],110600:[0,40,0,0],111800:[20,20,0,0],111100:[10,10,10,10]};
 const TAG={FROZEN:1,STUN:2,SUPER_ARMOR:7,IMMUNE_STUN:12,IMMUNE_FROZEN:15,SP_STUN:17,SUPER_ARMOR_PLUS:23,STRONG_STUN:24};
 function monster(id,x,{frozen=0,tags=[]}={}){
-  const cfg={2003:{name:'提灯人',type:1,high:[0,0]},2006:{name:'狱火马',type:1,high:[0,0]},2004:{name:'飞尸',type:1,high:[140,180]},3001:{name:'守坟将军',type:2,high:[0,0]}}[id];
+  const cfg={2003:{name:'精英·提灯人',type:1,high:[0,0]},2006:{name:'鬼将·狱火马',type:1,high:[0,0]},2004:{name:'飞尸',type:1,high:[140,180]},3001:{name:'守坟将军',type:2,high:[0,0]}}[id];
   return {uuid:id,transform:{position:{x,y:0}},compMonster:{config:{id,...cfg}},compAttributes:new Map([[301,0.2],[302,0.2]]),
     compBuffTags:{isFrozen:frozen>0,isStun:false,hasSuperArmor:tags.includes(7),has:t=>tags.includes(t)},
     compBuffAssistant:{buffs:frozen?[{cfg:{tag:1},time:1,endCond:[{time:1+frozen}]}]:[]},
@@ -41,8 +41,8 @@ function setup(books,{type=1,enemies=[],canUse=()=>true}={}){
     types:{CardItemState:{Common:1}},
     cfg:{SkillType:{ENERGY:5,ACTIVE:3},BuffTag:TAG,BattleAttributeKey:{RESIST_ICE:301,RESIST_VERTIGO:302,ENHANCE_VERTIGO:304,ENHANCE_ICE:305},
       SkillBookCfg:{getById:()=>({type:2,quality:4,elementalType:1})},SkillCfg:{getById:id=>({bookId:id})},
-      StagePhaseCfg:table({1:{waves:[11,12]}}),StageRoundCfg:table({11:{enemyId:[2003]},12:{enemyId:[2006]}}),
-      MonsterCfg:table({2003:{type:1,name:'提灯人'},2006:{type:1,name:'狱火马'}})}};
+      StagePhaseCfg:table({1:{waves:[11,12,13]}}),StageRoundCfg:table({11:{group:1,enemyId:[2003]},12:{group:2,enemyId:[2006]},13:{group:0,enemyId:[2023]}}),
+      MonsterCfg:table({2003:{type:1,name:'精英·提灯人'},2006:{type:1,name:'鬼将·狱火马'},2023:{type:1,name:'鬼将·牛头将军'}})}};
   const api=make(g,modules,cc);
   const tick=(dt=1)=>{world.battleTime.battleTime+=dt;time+=200;api.tick(b);};
   return {casts,logs,logic,world,b,ctx,api,tick,modules,cc,g};
@@ -56,7 +56,7 @@ function setup(books,{type=1,enemies=[],canUse=()=>true}={}){
   t.logic.specialCardList[0].cd=30;t.tick();
   assert.deepEqual(t.casts[1],[110600,640]);
   const sample=t.logs.find(x=>x.stage==='gate-sample');
-  assert.deepEqual(sample.push.elites,['提灯人','狱火马']);
+  assert.deepEqual(sample.push.elites,['精英·提灯人','鬼将·狱火马']);
 }
 // 目标还冻着：不重复起控，消寒图铺到它脚下；脚下已有画卷就不再铺。
 {
@@ -74,7 +74,7 @@ function setup(books,{type=1,enemies=[],canUse=()=>true}={}){
   t.ctx.pickupSummons=[summon(111343,1,500,{end:{cd:8,cdTimer:7.99}})];
   t.tick();assert.equal(t.casts.length,1);
   t.ctx.pickupSummons=[summon(1113964,1,500)];t.ctx.pickupMonsters=[monster(3001,700)];
-  t.tick();assert.deepEqual(t.casts.at(-1),[110600,700]);
+  t.tick(2);assert.deepEqual(t.casts.at(-1),[110600,700]);
 }
 // 免疫冰冻、霸体不浪费青女；已放下的青女马上能接上时不重复放。
 {
@@ -86,6 +86,17 @@ function setup(books,{type=1,enemies=[],canUse=()=>true}={}){
   t.tick();assert.deepEqual(t.casts,[]);
   t.ctx.pickupSummons=[summon(9,110600,640,{active:{cd:18,cdTimer:2}})];
   t.tick();assert.equal(t.casts.length,1);
+}
+// 刚放出、还没命中时不对同一只怪再补一本；命中落空（被抵抗）后才补。没控成功的 Buff 不算剩余时间。
+{
+  const t=setup([110600,111400],{enemies:[monster(2003,640)]});
+  t.tick(0.2);t.tick(0.2);t.tick(0.2);assert.equal(t.casts.length,1);
+  t.tick(1.5);assert.equal(t.casts.length,2);
+  const f=setup([110600],{enemies:[monster(2003,640)]});
+  f.ctx.pickupSummons=[summon(9,110600,640,{active:{cd:18,cdTimer:0.4}})];
+  f.tick();assert.deepEqual(f.casts,[]);
+  const m=monster(2003,640,{frozen:4});m.compBuffAssistant.buffs[0].tagSetSuccess=false;
+  const r=setup([110600],{enemies:[m]});r.tick();assert.equal(r.casts.length,1);
 }
 // 目标脚下不合法时退回出怪口落点。
 {

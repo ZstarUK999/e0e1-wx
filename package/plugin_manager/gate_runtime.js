@@ -74,7 +74,7 @@ function createGateRuntime(g,modules,cc,lineType){
     const book=modules.cfg.SkillBookCfg?.getById?.(id);
     if(book?.type===2){j.used.set(id,(j.used.get(id)||0)+1);j.books++;}
     else j.cards++;
-    if(j.stage)stage.confirm(j,id,j.world.battleTime.battleTime);
+    if(j.stage)stage.confirm(j,id,j.world.battleTime.battleTime,j.pending?.id===id?j.stage.aim:undefined);
     j.events.push([j.world.battleTime.battleTime,id,uid]);
     if(j.pending && (j.pending.uid!=null?j.pending.uid===uid:j.pending.id===id))j.pending=null;
   }
@@ -201,6 +201,7 @@ function createGateRuntime(g,modules,cc,lineType){
       // 目标脚下放不了就用出怪口的默认落点，不空等。
       if(p && logic.canUseSpecialCard(b.id,b.skill,fix(b.skill,p)))b.point=p;
       action.point=b.point;
+      j.stage.aim=b.point?.x;
     }
     if(action.action==='wait' && action.reason==='留牌或等冷却'){
       const artifact=cards.find(c=>c.artifact);

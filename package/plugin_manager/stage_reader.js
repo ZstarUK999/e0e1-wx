@@ -6,13 +6,16 @@ const DECOY_FIRST=12.3, DECOY_EVERY=24;
 // 真身没有统一的组件：两仪、三合是普通召唤，只能按召唤物 id 认。
 const DECOY_BODIES=new Set([111340,111341,111342,111343,111344,111345,1113904,1113924,1113944,1113964,1113984]);
 const DECOY_END=111388; // 真身的到时自毁技能；飞升真身常驻，没有这个技能
-// 关卡 → 波次 → 出怪轮 → 怪物。
+// 关卡 → 波次 → 出怪轮 → 怪物。group 为 0 的轮次实际不出怪。
 function stageElites(stage,data){
   const names=new Set();
-  for(const phase of stage?.phase||[])for(const wave of data.StagePhaseCfg?.getById(phase)?.waves||[])
-    for(const id of [data.StageRoundCfg?.getById(wave)?.enemyId].flat(2)){
-      const m=data.MonsterCfg.getById(Number(id));
-      if(m?.type===1)names.add(m.name);
+  for(const phase of stage?.phase||[])for(const wave of data.StagePhaseCfg?.getById(phase)?.waves||[]){
+      const round=data.StageRoundCfg?.getById(wave);
+      if(!(round?.group>0))continue;
+      for(const id of [round.enemyId].flat(2)){
+        const m=data.MonsterCfg.getById(Number(id));
+        if(m?.type===1)names.add(m.name);
+      }
     }
   return [...names];
 }
@@ -20,16 +23,18 @@ function createStageReader(modules){
   const alive=e=>!!e && e.isValid!==false && !e.compDead && !e.compWaitDead && !e.compDestroy;
   const num=x=>Number(x?.toNumber?x.toNumber():x)||0;
   function start(j){
-    j.stage={decoyCasts:[],control:new WeakMap(),seen:new Set()};
+    j.stage={decoyCasts:[],recent:[],control:new WeakMap(),seen:new Set()};
   }
-  function confirm(j,id,time){
+  // x 是本插件刚发出的落点；玩家手动放的读不到，等召唤物出现后再计入。
+  function confirm(j,id,time,x){
+    if(STAGE_CONTROL[id] && Number.isFinite(x))j.stage?.recent.push({id,x,at:time});
     if(id===STAGE_DECOY)j.stage?.decoyCasts.push(time);
   }
   // 某类标签的 Buff 还剩几秒。没有时间条件的按一直有效。
   function tagLeft(e,tags){
     let left=0;
     for(const b of e.compBuffAssistant?.buffs||[]){
-      if(b.isFinish || !tags.includes(b.cfg?.tag))continue;
+      if(b.isFinish || b.tagSetSuccess===false || !tags.includes(b.cfg?.tag))continue;
       const ends=(b.endCond||[]).filter(c=>Number.isFinite(c?.time)).map(c=>c.time-b.time);
       left=Math.max(left,ends.length?Math.min(...ends):Infinity);
     }
@@ -81,8 +86,12 @@ function createStageReader(modules){
       if(!STAGE_CONTROL[id])continue;
       const recipe=e.compSkillAssistant?.typeSkills?.get(data.SkillType.ACTIVE)?.[0];
       if(!Number.isFinite(recipe?.cd) || !Number.isFinite(recipe.cdTimer))continue;
-      placed.push({id,x,nextIn:Math.max(0,recipe.cd-recipe.cdTimer)});
+      // 刚出手、还没落到怪身上的那一段，算作马上命中；否则会对同一只怪再补一本。
+      const lead=STAGE_CONTROL[id].lead, flying=recipe.executing || recipe.cd>0 && recipe.cdTimer<lead+0.3;
+      placed.push({id,x,nextIn:flying?0:Math.max(0,recipe.cd-recipe.cdTimer)+lead});
     }
+    j.stage.recent=j.stage.recent.filter(r=>now-r.at<=STAGE_CONTROL[r.id].lead+0.5);
+    for(const r of j.stage.recent)placed.push({id:r.id,x:r.x,nextIn:0});
     const decoyIn=Math.min(Infinity,...j.stage.decoyCasts.map(t=>{
       const dt=now-t-DECOY_FIRST;
       return dt<=0?-dt:(DECOY_EVERY-dt%DECOY_EVERY)%DECOY_EVERY;

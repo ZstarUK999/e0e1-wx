@@ -19,7 +19,8 @@ const STAGE_EATABLE = new Set(['牛头狱使','狸猫妖','玄伞魑','狱火马
   '幽影蛇娘','幽影驹','画皮鬼','黄大仙','穿山甲']);
 // 控制的先后。没列出的吃不掉的怪按 2 算，能吃的怪按 1 算。
 const STAGE_THREAT = {'钉骨荒傀':5,'提灯人':4,'赶尸人':4,'稻草人':3,'牛头将军':3,'飞尸':3};
-const stageName = n => String(n || '').replace(/^鬼将·/,'');
+// 配置里的名字带前缀：普通版“精英·提灯人”，强化版“鬼将·提灯人”。
+const stageName = n => String(n || '').replace(/^(精英|鬼将)·/,'');
 const stageEatable = m => !m.boss && (m.eatable ?? (!m.elite || STAGE_EATABLE.has(stageName(m.name))));
 
 // 真身的错相：同一循环里分成 3 段各 8 秒，3 个阵占满 3 段就始终有真身。
@@ -75,7 +76,7 @@ function planStageStep(s) {
     return Math.max(0.1, c.time * (1 - ((c.kind === 'ice' ? m.resistIce : m.resistStun) || 0)));
   };
   const left = m => Math.max(m.iceLeft || 0, m.stunLeft || 0);
-  // 已放下的天书下一次出手：能接在断控之前就不用再放一本。
+  // 已放下的天书下一次命中（nextIn 含弹道时间，正在飞的也算）：能接在断控之前就不用再放一本。
   const relayed = (m,by) => (s.placed || []).some(p => {
     const c = p.control || STAGE_CONTROL[p.id];
     return c && p.nextIn <= by && Math.abs(p.x - m.x) <= c.width/2 && holds(c,m) >= 1;
@@ -93,8 +94,8 @@ function planStageStep(s) {
   for (const m of threats) {
     for (const b of controls) {
       const c = spec(b), gap = left(m) - c.lead - near;
-      // 太早放会和现有控制重叠，浪费时长。允许 0.5 秒重叠换稳定接上。
-      if (gap > 0.5 || relayed(m,left(m) + 0.5)) continue;
+      // 太早放会和现有控制重叠，浪费时长。允许 0.5 秒重叠换稳定接上；断控不到 1 秒就能接上时也不补。
+      if (gap > 0.5 || relayed(m,Math.max(left(m),c.lead + near) + 1)) continue;
       const time = holds(c,m);
       if (time < 1) continue;
       // 同一次出手能顺带控住的其他目标也计入收益。

@@ -9,10 +9,10 @@ const hand = book(110200,[0,0,0,20]), feng = book(111200,[0,10,30,0]), pipa = bo
 const damage = book(111100,[10,10,10,10]);
 const base = {type:1,mode:'stage',localPve:true,running:true,now:100,remaining:900,capacity:10,occupied:4,drawIn:5,
   actionSeconds:0.4,energy:[60,60,60,60],books:[decoy,qing,shuang,hand,feng,pipa,damage],cards:[],monsters:[],
-  elites:['提灯人','狱火马'],decoyCasts:[76,84,92]};
+  elites:['精英·提灯人','鬼将·狱火马'],decoyCasts:[76,84,92]};
 const step = patch => plan({...base,...patch});
 const mob = (name,x={}) => ({uid:name,name,elite:true,x:600,...x});
-const lamp = mob('提灯人'), horse = mob('狱火马');
+const lamp = mob('精英·提灯人'), horse = mob('精英·狱火马');
 
 // 范围与让出控制。
 for (const type of [4,6,10,11,27]) assert.equal(step({type}).reason,'范围外');
@@ -28,7 +28,7 @@ assert.equal(decoyWait([0,32],62),2);
 assert.equal(decoyWait([0,32,64],96),0);
 
 // 叠阵数量：全能吃到 6，混合到 3，没有能吃的 1。
-const all = {elites:['狱火马','鬼将·穿山甲']};
+const all = {elites:['精英·狱火马','鬼将·穿山甲']};
 assert.equal(step({decoyCasts:[],elites:['提灯人']}).id,111300);
 assert.equal(step({...all,decoyCasts:[4,12,20]}).reason,'遣将阵加厚');
 assert.notEqual(step({...all,decoyCasts:[4,12,20,28,36,44]}).id,111300);
@@ -37,7 +37,7 @@ assert.notEqual(step({elites:['提灯人'],decoyCasts:[4]}).id,111300);
 
 // 起控落在目标身上；真身在场时能吃的怪不控，真身不在才控。
 const start = step({monsters:[lamp]});
-assert.equal(start.reason,'起控');assert.equal(start.target,'提灯人');assert.equal(start.point.x,600);
+assert.equal(start.reason,'起控');assert.equal(start.target,'精英·提灯人');assert.equal(start.point.x,600);
 assert.notEqual(step({monsters:[horse],decoyLeft:5}).reason,'起控');
 assert.equal(step({monsters:[horse]}).reason,'起控');
 // 首领不能吃，真身在场也要控。
