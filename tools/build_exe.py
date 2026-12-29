@@ -64,6 +64,7 @@ RESOURCES: tuple[tuple[str, str], ...] = (
     ("package/plugin_manager/pve_ui.js", "package/plugin_manager"),
     ("package/plugin_manager/stage_strategy.js", "package/plugin_manager"),
     ("package/plugin_manager/stage_reader.js", "package/plugin_manager"),
+    ("package/plugin_manager/stage_log.js", "package/plugin_manager"),
     ("package/plugin_manager/gate_runtime.js", "package/plugin_manager"),
     ("package/plugin_manager/talisman_runtime.js", "package/plugin_manager"),
     ("package/plugin_manager/pve_strategy.js", "package/plugin_manager"),

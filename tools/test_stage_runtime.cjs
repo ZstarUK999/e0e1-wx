@@ -1,7 +1,7 @@
 // 离线验证自动推关接入：读数、起控落点、真身识别、消寒图跟控、开关。用假战场，不连游戏。
 const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict');
 let time=1000;
-const files=['pve_hand','pve_strategy','pve_ui','stage_strategy','stage_reader','gate_runtime','battle_assist_runtime'];
+const files=['pve_hand','pve_strategy','pve_ui','stage_strategy','stage_reader','stage_log','gate_runtime','battle_assist_runtime'];
 const code='const module=undefined;\n'+files.map(n=>fs.readFileSync('package/plugin_manager/'+n+'.js','utf8')).join('\n');
 const quiet={warn(...a){assert.fail(a.join(' '))},error(...a){assert.fail(a.map(String).join(' '))},info(){}};
 const sandbox={Date:{now:()=>time},console:quiet,setInterval:()=>1,clearInterval(){}};
@@ -123,6 +123,43 @@ function setup(books,{type=1,enemies=[],canUse=()=>true}={}){
 {
   const t=setup([110600],{enemies:[monster(2003,640)],canUse:(id,end)=>end.x>900});
   t.tick();assert.deepEqual(t.casts,[[110600,990]]);
+}
+// 复盘记录：开局、施放理由、断控、漏怪、掉血、阵亡方式、结算都在；读数出错只停记录，不停出牌。
+{
+  const t=setup([111300,110600]), handlers={};
+  for(const key of ['$dead','$killBySkill','battleResultSignal'])t.world.battleSignal[key]={on(f,o){handlers[key]=(...a)=>f.apply(o,a);},off(){}};
+  const life={current:100,max:100};
+  t.world.getHeroByHeroIndex=()=>({compAttributes:new Map(),compLife:life});
+  t.world.options.stageConfig={id:10105,stageName:'第5章',phase:[1]};
+  const lamp=monster(2003,640), horse=monster(2006,300), imp=monster(2006,60);
+  imp.uuid=77;imp.compMonster.config={type:0,name:'小鬼'};
+  t.ctx.pickupMonsters=[lamp,horse,imp];
+  for(let i=0;i<3;i++)t.tick();
+  life.current=90;horse.transform.position.x=250;t.tick();
+  lamp.compBuffTags.isFrozen=true;lamp.compBuffAssistant.buffs=[{cfg:{tag:1},time:1,endCond:[{time:4}]}];t.tick();
+  handlers.$dead(imp,imp,2);handlers.$dead(lamp,lamp,1);handlers.$killBySkill(null,null,111100,null,null,lamp);
+  t.ctx.pickupMonsters=[horse];t.tick();t.tick();
+  life.current=0;handlers.battleResultSignal(t.world,{isWin:false});
+  t.api.close(t.b,'解绑');
+  const rows=t.g.__e0e1StageLog.items, of=e=>rows.filter(r=>r.e===e);
+  assert.equal(of('broken').length,0,JSON.stringify(of('broken')));
+  assert.equal(of('open')[0].name,'第5章');
+  assert.ok(rows.every((r,i)=>/^\d+-10105$/.test(r.m) && (!i || r.seq>rows[i-1].seq)));
+  assert.equal(of('cast')[0].why,'第一个遣将阵');
+  assert.equal(of('spawn').length,2);
+  assert.ok(of('free').some(r=>r.name==='精英·提灯人' && r.books.length===2));
+  assert.equal(of('held')[0].by,'冰冻');
+  assert.deepEqual([of('leak')[0].name,of('leak')[0].x],['鬼将·狱火马',250]);
+  assert.equal(of('hurt')[0].loss,10);
+  assert.deepEqual([of('dead')[0].how,of('dead')[0].skill],['打死',111100]);
+  assert.equal(of('end').length,1);
+  assert.deepEqual([of('end')[0].win,of('end')[0].hp,of('end')[0].smallHits['小鬼'],of('end')[0].alive[0][0]],[false,0,1,'鬼将·狱火马']);
+  assert.ok(of('state').length>=1);
+  if(process.env.STAGE_LOG_OUT)fs.writeFileSync(process.env.STAGE_LOG_OUT,JSON.stringify(rows));
+  const bad=setup([110600],{enemies:[monster(2003,640)]});
+  bad.world.getHeroByHeroIndex=()=>({compAttributes:new Map(),get compLife(){throw Error('x');}});
+  bad.tick();bad.tick();assert.equal(bad.casts.length>0,true);
+  assert.equal(bad.g.__e0e1StageLog.items.filter(r=>r.e==='broken').length,1);
 }
 // 开关：默认关闭；只开推关时接管主线，不接管鬼门关；关掉立即停手。
 (async()=>{

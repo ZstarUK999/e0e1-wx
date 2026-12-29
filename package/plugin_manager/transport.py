@@ -639,6 +639,12 @@ return {{resident_id:id,capabilities:['lazy-v1']}};
             'globalThis.__e0e1BattleAssist ? globalThis.__e0e1BattleAssist.pveStatus() : null',
             self.context_id, timeout_ms=2000)
 
+    async def stage_log(self, cursor=0):
+        # 只读：按序号分批取自动推关的新记录，不清空，超时重取也不会丢。
+        return await self._evaluate(
+            '(() => {const l = globalThis.__e0e1StageLog; return l ? l.items.filter(x => x.seq > '
+            + str(int(cursor)) + ').slice(0, 200) : [];})()', self.context_id, timeout_ms=2000)
+
     async def battle_assist_timing(self):
         return await self._evaluate(
             'globalThis.__e0e1BattleAssist ? globalThis.__e0e1BattleAssist.timingPreview() : []',

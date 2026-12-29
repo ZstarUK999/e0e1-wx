@@ -2,6 +2,8 @@
 // 天书放下后按固定间隔反复出手，所以控制链是“算清目标哪一刻会断控，再放一本让首次命中落在那一刻”。
 // 数值来自微信 78 版配置的满级（8 级）数据，未实战核对。快照给了 book.control 时以快照为准。
 // hits：能打到的目标；width：命中宽度；lead：施放到首次命中的估计延迟。
+// 改规则时更新：写进每局记录，复盘时按版本对比胜率。
+const STAGE_RULES = '20261229.2';
 const STAGE_CONTROL = {
   110600:{kind:'ice',time:6,every:18,width:250,lead:0.8,hits:'all'},     // 青女
   111400:{kind:'ice',time:6,every:20,width:250,lead:0.5,hits:'all'},     // 霜轮阵

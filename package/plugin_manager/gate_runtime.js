@@ -20,6 +20,7 @@ function createGateRuntime(g,modules,cc,lineType){
   const active=x=>!!x && (x.node||x).activeInHierarchy!==false;
   const ui=createPveUi(), hand=createPveHand();
   const stage=typeof createStageReader==='function'?createStageReader(modules):null;
+  const log=stage && typeof createStageLog==='function'?createStageLog(g):null;
   const ignored=['Debug','MoveDebug','TipsUI','PowerUp','FightPowerUp','GuideUI'];
   const alive=e=>!!e && e.isValid!==false && !e.compDead && !e.compDestroy;
   const round=(n,d=2)=>Number.isFinite(n)?+n.toFixed(d):n;
@@ -34,9 +35,9 @@ function createGateRuntime(g,modules,cc,lineType){
     const j={world:w,type,hero:b.heroIndex,logic:b.logic,used:new Map(),trace:[],events:[],drill,
       cuts:new WeakSet(),cutCount:0,books:0,cards:0,petUses:0,waitSince:new Map(),
       stats:{samples:0,occupied:0,fullLoss:0,idleLongest:0,idleReason:null,lastSample:-Infinity}};
-    if(STAGE_GATE_TYPES.includes(type)){j.types=STAGE_GATE_TYPES;stage.start(j);}
+    if(STAGE_GATE_TYPES.includes(type)){j.types=STAGE_GATE_TYPES;stage.start(j);log?.open(j);}
     j.offDraw=hand.track(j,w,modules.types?.ECardAddType?.time??2);
-    j.onResult=(world,result)=>{if(world===w || world==null)j.result={win:!!result?.isWin,t:w.battleTime.battleTime};};
+    j.onResult=(world,result)=>{if(world===w || world==null){j.result={win:!!result?.isWin,t:w.battleTime.battleTime};log?.end(j,j.result.win,'结算');}};
     w.battleSignal.battleResultSignal?.on?.(j.onResult,j);
     if(!drill){
       try{
@@ -65,6 +66,7 @@ function createGateRuntime(g,modules,cc,lineType){
     if(!j)return;
     b.gate=null;
     j.offDraw?.();
+    log?.close(j,reason);
     try{j.world.battleSignal.battleResultSignal?.off?.(j.onResult,j);}catch(_){}
     report('gate-summary',{reason,...summary(j)});
   }
@@ -74,6 +76,7 @@ function createGateRuntime(g,modules,cc,lineType){
     const book=modules.cfg.SkillBookCfg?.getById?.(id);
     if(book?.type===2){j.used.set(id,(j.used.get(id)||0)+1);j.books++;}
     else j.cards++;
+    log?.confirm(j,id,book?.type===2,!!j.pending && (j.pending.uid!=null?j.pending.uid===uid:j.pending.id===id));
     if(j.stage)stage.confirm(j,id,j.world.battleTime.battleTime,j.pending?.id===id?j.stage.aim:undefined);
     j.events.push([j.world.battleTime.battleTime,id,uid]);
     if(j.pending && (j.pending.uid!=null?j.pending.uid===uid:j.pending.id===id))j.pending=null;
@@ -82,6 +85,7 @@ function createGateRuntime(g,modules,cc,lineType){
     j.stopped=true;
     j.stopReason=reason;
     console.warn('[自动堵门] '+reason);
+    log?.note(j,'stop',{reason});
     report('gate-stop',{reason,...summary(j)});
   }
   // 鬼门关：只处理当前世界真实出现的斩杀线。原生自动斩杀时不接管；每个目标最多斩杀一次。
@@ -111,6 +115,12 @@ function createGateRuntime(g,modules,cc,lineType){
     if(j && (j.world!==w || j.hero!==b.heroIndex || j.logic!==b.logic)){close(b,'战场或本方变化');j=null;}
     j=b.gate??=open(b);
     const wall=Date.now();
+    if(j.log && !(wall<j.logNext)){
+      j.logNext=wall+130;
+      const at=w.battleTime.battleTime, hero=w.getHeroByHeroIndex(j.hero);
+      const ctx=modules.context && w.sceneEntity?.getComponent?.(modules.context.CompBattleContext);
+      log.watch(j,at,ctx,hero,()=>stage.monsters(j,ctx,hero));
+    }
     if(j.stopped || wall<j.next || j.last===w.battleTime.battleTime)return;
     j.next=wall+130;
     const now=j.last=w.battleTime.battleTime;
@@ -206,6 +216,7 @@ function createGateRuntime(g,modules,cc,lineType){
       action.point=b.point;
       j.stage.aim=b.point?.x;
     }
+    if(j.stage)log?.decide(j,snap,action);
     if(action.action==='wait' && action.reason==='留牌或等冷却'){
       const artifact=cards.find(c=>c.artifact);
       if(artifact)Object.assign(action,{action:'card',uid:artifact.uid,reason:'法器'});
@@ -236,7 +247,10 @@ function createGateRuntime(g,modules,cc,lineType){
       hand.castPet(j,w,lead,petEnergy,now);
       return;
     }
-    if(!ui.send(j,comp,action,cards,books,modules,point))j.next=Date.now()+500;
+    if(!ui.send(j,comp,action,cards,books,modules,point)){
+      if(!j.pending)log?.note(j,'refused',{id:action.id,uid:action.uid,why:action.reason});
+      j.next=Date.now()+500;
+    }
   }
   function status(b){
     const j=b?.gate;

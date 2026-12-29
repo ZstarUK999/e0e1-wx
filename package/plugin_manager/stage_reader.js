@@ -105,5 +105,5 @@ function createStageReader(modules){
     const found=monsters(j,ctx,hero);
     return {monsters:found,elites:elites(j,w),decoyCasts:j.stage.decoyCasts,vortexCasts:j.stage.vortexCasts,galeCasts:j.stage.galeCasts,...summons(j,ctx,now)};
   }
-  return {start,confirm,read};
+  return {start,confirm,read,monsters};
 }

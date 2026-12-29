@@ -108,6 +108,8 @@ class PluginRuntime(QObject):
         self._next_overlay_sync = 0.0
         self._overlay_error = False
         self._next_battle_timing = 0.0
+        self._next_stage_log = 0.0
+        self._stage_cursor = 0
         self._next_bloodmoon_roster = 0.0
         self._passive_seen = None   # (实例, {类别: 序号})：被动截获各类数据上次处理到哪
         self._next_energy = 0.0
@@ -875,6 +877,24 @@ class PluginRuntime(QObject):
         if panel is not None and hasattr(panel,'set_monster_status'):
             panel.set_monster_status(status, stale=stale)
 
+    async def _sync_stage_log(self, config):
+        getter = getattr(self.transport, 'stage_log', None)
+        # 取到过记录就继续取：关掉开关后还有最后一局的结算。
+        if not getter or not ((config.get('battle_assist') or {}).get('stage_auto') or self._stage_cursor):
+            return
+        if time.monotonic() < self._next_stage_log:
+            return
+        self._next_stage_log = time.monotonic() + 5
+        from .stage_log import record
+        for _ in range(5):
+            try:
+                rows = await getter(self._stage_cursor)
+            except Exception:
+                return  # 游戏正忙或重连中，下次从同一序号继续取。
+            self._stage_cursor = record(rows, self._stage_cursor)
+            if not isinstance(rows, list) or len(rows) < 200:
+                return
+
     async def _sync_battle_assist_timing(self, config):
         visible = self.window.stack.currentWidget()
         pages = self.window.pages
@@ -1132,6 +1152,7 @@ class PluginRuntime(QObject):
                 feature_stage('血月战场')
                 await self.season.poll(self._poll_config())
                 await self._sync_battle_assist_timing(self._poll_config())
+                await self._sync_stage_log(self._poll_config())
                 await self._poll_recording()
                 self.timer.setInterval(self.season.scan_interval_ms if config.get('bloodmoon', {}).get('enabled') else 1000)
                 player_visible = self.window.stack.currentWidget() is self.window.pages['player']
