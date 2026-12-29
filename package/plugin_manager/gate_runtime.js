@@ -154,9 +154,9 @@ function createGateRuntime(g,modules,cc,lineType){
     }
     decide(j,comp,logic,now);
   }
-  // 推关落点：一律门口；只有策略指定了目标（控制书救漏怪等）才用策略给的位置。
+  // 推关落点由策略给，默认门口。
   function stagePoint(action){
-    const x=action.target!=null?action.point.x:doorX(action.id);
+    const x=action.point?.x??doorX(action.id);
     return {x:Math.max(30,Math.min(1000,x)),y:120};
   }
   function decide(j,comp,logic,now){
