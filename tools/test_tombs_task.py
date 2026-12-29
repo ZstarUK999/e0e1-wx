@@ -7,7 +7,7 @@ import importlib
 import pytest
 
 from package.daily_tasks.config import Schedule, TaskConfig
-from package.daily_tasks.scheduler import ExecutionUncertain, RetryableTaskError, TaskContext
+from package.daily_tasks.scheduler import ExecutionUncertain, ListTimeoutError, RetryableTaskError, TaskContext
 
 
 def tomb_module():
@@ -695,6 +695,37 @@ def test_confirmed_action_without_counter_progress_stops_instead_of_looping(mode
         with pytest.raises(ExecutionUncertain,match="次数未减少"):
             await make_task(game,mode)(context(mode=mode))
         assert len([call for call in game.calls if call[0]==mode])==1
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("mode", ["fill", "raid"])
+def test_list_timeout_retries_in_a_minute_and_pauses_on_third_consecutive_failure(mode):
+    async def run():
+        game = FakeGame()
+        task = make_task(game, mode)
+        game.errors["targets"] = ListTimeoutError("读取超时")
+        for _ in range(2):
+            result = await task(context(mode=mode))
+            assert (result.status, result.next_delay_seconds, result.safe_to_resume) == ("waiting", 60, True)
+        del game.errors["targets"]
+        assert (await task(context(mode=mode))).status == "success"
+        game.errors["targets"] = ListTimeoutError("读取超时")
+        game.states["sanshi"].update(raid_remaining=2, fill_remaining=2)
+        for _ in range(2):
+            assert (await task(context(mode=mode))).status == "waiting", "成功一次后重新计数"
+        with pytest.raises(ExecutionUncertain, match="连续3次"):
+            await task(context(mode=mode))
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("mode", ["fill", "raid"])
+def test_list_timeout_inside_action_ends_round_without_refusing_target(mode):
+    async def run():
+        game = FakeGame()
+        game.errors[mode] = ListTimeoutError("读取超时")
+        result = await make_task(game, mode)(context(mode=mode))
+        assert result.status == "waiting" and result.next_delay_seconds == 60
+        assert len([call for call in game.calls if call[0] == mode]) == 1
     asyncio.run(run())
 
 

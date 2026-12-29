@@ -40,14 +40,9 @@ jobs:
           architecture: x64
           cache: pip
 
-      # pycryptodomex 3.9.8 没有新版 Python 的 Windows 预编译包，要现场编译；
-      # 它只是 pycryptodome 的备用项（package/decompiler/core.py），打包时不装。
       - name: 安装依赖
         shell: pwsh
-        run: |
-          $requirements = Join-Path $env:RUNNER_TEMP 'requirements.txt'
-          Get-Content requirements.txt | Where-Object { $_ -notmatch '^pycryptodomex==' } | Set-Content $requirements
-          python -m pip install -r $requirements
+        run: python -m pip install -r requirements.txt
 
       - name: 打正式包
         shell: pwsh

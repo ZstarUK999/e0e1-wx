@@ -6,9 +6,11 @@ import asyncio
 import logging
 
 from . import timing
-from .scheduler import ExecutionUncertain, RetryableTaskError, TaskContext, TaskResult
+from .scheduler import ExecutionUncertain, ListTimeoutError, RetryableTaskError, TaskContext, TaskResult
 
 LOG = logging.getLogger("plugin_manager.tombs")
+LIST_FAILURE_LIMIT = 3
+LIST_RETRY_SECONDS = 60
 
 
 def _confirmed(receipt, action: str) -> dict:
@@ -34,6 +36,7 @@ class _TombTask:
         self.kind = kind
         self.name = "三尸" if kind == "sanshi" else "法器"
         self.uncertain = ""
+        self.list_failures = 0   # 连续多少轮没读到列表
 
     async def __call__(self, ctx: TaskContext) -> TaskResult:
         return await self.run(ctx)
@@ -54,6 +57,14 @@ class _TombTask:
         try:
             try:
                 result = await self._perform(ctx)
+            except ListTimeoutError as exc:
+                # 只读请求已结束且已确认回到大厅，没有未决操作，可以稍后重试。
+                self.list_failures += 1
+                if self.list_failures >= LIST_FAILURE_LIMIT:
+                    raise ExecutionUncertain(f"{self.name}墓列表连续{self.list_failures}次没有读到，请检查网络和游戏连接：{exc}") from exc
+                LOG.warning("%s墓列表未读到（连续第%d/%d次），%d秒后重试：%s", self.name,
+                            self.list_failures, LIST_FAILURE_LIMIT, LIST_RETRY_SECONDS, exc)
+                return TaskResult("waiting", str(exc), LIST_RETRY_SECONDS, safe_to_resume=True)
             except RetryableTaskError as exc:
                 LOG.warning("%s墓操作明确拒绝或暂不可用：%s", self.name, exc)
                 result = TaskResult("waiting", str(exc), ctx.task.retry_seconds)
@@ -116,6 +127,7 @@ class _TombTask:
         payload = await self.game.tomb_targets(self.kind, mode, refresh=True, minimum=minimum,
                                                **({"exclude_ids": exclude_ids} if exclude_ids else {}),
                                                **({"preferred_id": preferred_id} if preferred_id else {}))
+        self.list_failures = 0
         scan = {}
         if isinstance(payload, dict):
             scan = {key: payload.get(key, 0) for key in ("refresh_count", "new_players")}
@@ -227,6 +239,8 @@ class TombRaidTask(_TombTask):
             before = state["raid_remaining"]
             try:
                 receipt = _confirmed(await self.game.tomb_raid(self.kind, target_id), f"{self.name}墓盗掠")
+            except ListTimeoutError:
+                raise
             except RetryableTaskError as exc:
                 refused.add(target_id)
                 retry_target = None
@@ -313,6 +327,8 @@ class TombFillTask(_TombTask):
             attempts += 1
             try:
                 _confirmed(await self.game.tomb_fill(self.kind, candidate["id"]), f"{self.name}墓填土")
+            except ListTimeoutError:
+                raise
             except RetryableTaskError as exc:
                 LOG.warning("%s墓为%s填土未执行：%s", self.name, _label(candidate), exc)
                 refused.add(candidate["id"])

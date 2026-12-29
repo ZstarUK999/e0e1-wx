@@ -170,6 +170,22 @@ async def fixed_tomb_quick(task, clock) -> ItemResult:
 
 # ── 阴司日常 ──
 
+async def legion_contrib(task, clock) -> ItemResult:
+    """每天记一次全员贡献。只读界面数据，失败了稍后重试，不影响其他小项。"""
+    # 先回大厅：阴司界面若从昨天一直开着，数据不会刷新。
+    await task.game.home()
+    try:
+        count = await task.contrib_recorder()
+    except Exception as exc:
+        raise RetryableTaskError(f"读取成员贡献失败：{exc}") from exc
+    finally:
+        try:
+            await task.game.home()
+        except RetryableTaskError as exc:
+            LOG.warning("记录贡献后返回主界面未确认：%s", exc)
+    return ItemResult("done", f"已记录{count}位成员的贡献") if count else pending("本阴司成员尚未同步，稍后重试", 600)
+
+
 async def legion_sign(task, clock) -> ItemResult:
     receipt = _receipt(await task.game.routine_call("legion_sign", {}), "阴司签到")
     return ItemResult("done", str(receipt.get("message") or "已处理"))
@@ -294,7 +310,8 @@ def item_runners(task, progress, ctx=None):
                 ("black_fog", lambda clock: fixed_black_fog(task, clock, ctx)),
                 ("tomb_quick", lambda clock: fixed_tomb_quick(task, clock))]
     if task.node == "legion":
-        return [("sign", lambda clock: legion_sign(task, clock)),
+        return [*([("contrib", lambda clock: legion_contrib(task, clock))] if getattr(task, "contrib_recorder", None) else []),
+                ("sign", lambda clock: legion_sign(task, clock)),
                 ("salary", lambda clock: legion_reward(task, "legion_salary", "阴司俸禄")),
                 *([] if task.params.get("full_shipping") else [("shipping", lambda clock: legion_reward(task, "legion_shipping", "黄泉货舫"))]),
                 ("free_shop", lambda clock: legion_free_shop(task, clock)),

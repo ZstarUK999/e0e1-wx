@@ -3,6 +3,8 @@ function createEnergyRuntime(g, timing) {
   timing = timing || {};
   const timeoutMs = timing.timeoutMs || 8000;
   const pauseMs = timing.pauseMs || 500;
+  // 只读列表超时后再等多久；游戏断线时约30秒会把在途请求全部取消，等到它才能确认请求已结束。
+  const listGraceMs = timing.listGraceMs || 30000;
   // 全局设置里的观察延时优先；非法值回退到构造参数。
   function stepDelay() {
     const resident=g.__e0e1PluginRuntime;
@@ -627,16 +629,18 @@ function createEnergyRuntime(g, timing) {
     await home();
     return {sanshi,magic,eye:chosen.id};
   }
+  // 读墓藏列表不改动任何数据，超时后可以安全重试；其他请求都按可能已执行处理。
+  const listQuery=fn=>!!fn && (fn===defs.MineService?.getNeighbors || fn===defs.MagicService?.getNeighbors);
+  const listError=message=>Object.assign(error(message),{navigation:true,listTimeout:true});
   async function observe(expected, action, verify, waitMs) {
     if (!expected.length || expected.some(fn=>typeof fn!=='function')) throw error('正常请求入口未解析，未点击');
-    const limit=waitMs || timeoutMs;
+    const limit=waitMs || timeoutMs, listOnly=expected.every(listQuery);
     const original = manager.service;
     let started=false, receipt, failure;
     const wrapper = function(fn, ...args) {
       const watched=expected.includes(fn) && (fn !== defs.SystemService.adCallBack || (args[0] && args[0].adId === 8));
       // Even a synchronous throw after entering a business request must forbid navigation recovery.
-      if (fn!==defs.MineService?.getNeighbors && fn!==defs.MagicService?.getNeighbors)
-        guard.effect_started=true;
+      if (!listQuery(fn)) guard.effect_started=true;
       if (watched) {
         if (started) {guard.uncertain=true; throw error('同一步骤出现多个请求', 'uncertain');}
         started=true; guard.pending=true;
@@ -656,8 +660,20 @@ function createEnergyRuntime(g, timing) {
       Promise.resolve().then(action).catch(err=>{failure=err;}).finally(()=>{guard.action_pending=false;});
       // 回执轮询不用观察延时，否则大延时会把正常响应误判成超时。
       const end=Date.now()+limit;
-      while (!(receipt || failure) && Date.now()<=end)
-        await new Promise(resolve=>setTimeout(resolve,Math.min(stepDelay(),100)));
+      const poll=()=>new Promise(resolve=>setTimeout(resolve,Math.min(stepDelay(),100)));
+      // 按钮回调自己的等待时限可能先到；列表请求还在途时不能据此收尾。
+      const settled=()=>receipt || failure && !(listOnly && guard.pending);
+      while (!settled() && Date.now()<=end) await poll();
+      if (listOnly && started && !settled()) {
+        log('墓藏列表'+limit+'毫秒内没有回应，继续等待请求结束');
+        const lateEnd=Date.now()+listGraceMs;
+        const open=()=>guard.pending || guard.action_pending || guard.callback_count;
+        while (open() && Date.now()<=lateEnd) await poll();
+        if (open()) throw error('读取墓藏列表的请求一直没有结束，可能已断线','uncertain');
+        // 迟到的列表可能正在打开页面，先等它稳定再收尾，否则会关到半开的页面。
+        if (receipt && receipt.err==null) await wait(()=>verify() && !uiBusy(),'').catch(()=>{});
+        throw listError('读取墓藏列表超时，请求已结束');
+      }
       if (!(receipt || failure)) {
         if (guard.action_pending || guard.callback_count)
           throw error('点击回调尚未收尾，未确认请求是否发出','uncertain');
@@ -673,6 +689,8 @@ function createEnergyRuntime(g, timing) {
       if (!receipt || !Object.prototype.hasOwnProperty.call(receipt,'err')) throw error('响应形状未知', 'uncertain');
       if (receipt.err != null) {
         guard.pending=false;
+        // 负数错误码来自游戏的网络层（取消、离线、超时），不是服务器的答复。
+        if (listOnly && receipt.err.code<0) throw listError('读取墓藏列表失败，游戏与服务器的连接已中断');
         throw error('服务器拒绝本次正常操作：'+(receipt.err.error || receipt.err.code || '未知原因'), 'rejected');
       }
       await wait(verify, '自身状态尚未同步，禁止重复操作');
@@ -1489,7 +1507,7 @@ function createEnergyRuntime(g, timing) {
       if (!readOnly && (e.navigation || op==='home' && e.status==='uncertain') && !guard.effect_started && idleCallbacks()) {
         try {
           await recoverHome();
-          return resultWithDiagnostics({status:'unavailable',recovered_home:true,message:String(e.message || e)+'；已返回大厅，本轮延后'});
+          return resultWithDiagnostics({status:'unavailable',recovered_home:true,...(e.listTimeout?{list_timeout:true}:{}),message:String(e.message || e)+'；已返回大厅，本轮延后'});
         } catch(recoveryError) {
           e=error(String(e.message || e)+'；恢复大厅未完成：'+String(recoveryError.message || recoveryError),'uncertain');
         }
