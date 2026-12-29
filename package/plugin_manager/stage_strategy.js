@@ -3,7 +3,7 @@
 // 数值来自微信 78 版配置的满级（8 级）数据，未实战核对。快照给了 book.control 时以快照为准。
 // hits：能打到的目标；width：命中宽度；lead：施放到首次命中的估计延迟。
 // 改规则时更新：写进每局记录，复盘时按版本对比胜率。
-const STAGE_RULES = '20261229.9';
+const STAGE_RULES = '20261229.10';
 const EARTH = 2; // 符能和费用的顺序：火、水、土、风
 const STAGE_CONTROL = {
   110600:{kind:'ice',time:6,every:18,width:250,lead:0.8,hits:'all'},     // 青女
@@ -38,8 +38,9 @@ const VORTEX = 111700, VORTEX_CYCLE = 40, VORTEX_TIME = 10, VORTEX_COUNT = 4, VO
 const OUTPUT = [111700,110500], OUTPUT_MAX = 8;
 const VORTEX_ONLY = new Set(['牛头将军','吞生药炉']);
 // 风煞阵每 12 秒把全屏的怪推回去，两仪起的风刃还会击飞约 200、不看抗击退。带了它就在门口集中控制。
-// 两仪或更高最多放 2 个：3 个会把怪一直顶在 950 以右，真身和多数天书够不到。
-const GALE = 111200, GALE_CYCLE = 12, GALE_AWAKENED = 111220;
+// 按施法技能 id 分档（78 版配置）：1～7 级只推怪、减速，没有眩晕，不当控制书；8 级和悟道每 12 秒晕 4 秒，3 个才接得上；
+// 两仪有风刃，先放 1 个，控不住再补；三合起风刃命中后还会追击，2 个就够，3 个会把怪一直顶在 950 以右，多数天书够不到。
+const GALE = 111200, GALE_CYCLE = 12, GALE_STUN = 111207, GALE_BLADE = 111220, GALE_CHASE = 111223;
 // 门口落点，按各书允许的最右位置取，不超过控制中心 905。真身半宽 75，盖住 775～925，黄天令把怪吸到 905 就会撞上。
 const DOOR_X = 905, DOOR = {111300:850,110200:880,110500:872,111600:850,111500:880}; // 万尸瀑左右各约 90，放 880 才够得到 745～1000
 const doorX = id => DOOR[id] ?? DOOR_X;
@@ -85,7 +86,8 @@ function planStageStep(s) {
   const near = s.actionSeconds, now = s.now;
   if (!(near > 0) || !Number.isFinite(now)) return wait('计时或牌位未知');
 
-  const gale = s.books.find(b => b.id === GALE); // 带了风煞阵就堵门
+  const anyGale = s.books.find(b => b.id === GALE), galeSkill = Number(anyGale?.skill) || GALE_CHASE;
+  const gale = galeSkill >= GALE_STUN ? anyGale : undefined; // 有眩晕的风煞阵才靠它堵门
   const usable = (b,keep) => !!b?.ready && !!b.point && b.cost.every((n,i) => !n || n + (keep?.[i] || 0) <= s.energy[i]);
   // 都放在门口；只有目标漏到门口范围外才跟着目标放。
   const aim = (b,m) => {
@@ -116,11 +118,8 @@ function planStageStep(s) {
   const covered = (s.decoyLeft || 0) > near || (s.decoyIn ?? Infinity) <= near;
   const threats = monsters.filter(m => (m.elite || m.boss) && Number.isFinite(m.x) && m.inRange !== false &&
     !(covered && stageEatable(m)));
-  // 两仪或更高放 2 个错开 6 秒，更低放 3 个错开 4 秒。
-  const gales = s.galeCasts || [];
-  const galeGoal = !gale ? 0 : gale.skill >= GALE_AWAKENED ? 2 : 3;
-  const blowing = gales.length < galeGoal;
-  const spec = b => b.control || STAGE_CONTROL[b.id];
+  const gales = gale ? s.galeCasts || [] : [];
+  const spec = b => b.control || (b.id === GALE && !gale ? undefined : STAGE_CONTROL[b.id]);
   // 接下来要放的十绝和增伤书，按先后排。全能吃的关先叠够遣将阵，第二轮往后排。
   const thick = casts.length >= Math.min(goal,3);
   const plan = steps => steps.map(([id,n]) => s.books.find(b => b.id === id && (b.used || 0) < n)).filter((b,i,all) => b && all.indexOf(b) === i);
@@ -147,13 +146,20 @@ function planStageStep(s) {
   const left = m => Math.max(m.iceLeft || 0, m.stunLeft || 0);
   // 已放下的天书下一次命中（nextIn 含弹道时间，正在飞的也算）：能接在断控之前就不用再放一本。
   const relayed = (m,by) => (s.placed || []).some(p => {
-    const c = p.control || STAGE_CONTROL[p.id];
+    const c = spec(p);
     return c && p.nextIn <= by && Math.abs(p.x - m.x) <= c.width/2 && holds(c,m) >= 1;
   });
   const threat = m => (gale ? DOOR_THREAT : STAGE_THREAT)[stageName(m.name)] || (m.boss ? 3 : stageEatable(m) ? 1 : 2);
   const eating = covered ? monsters.filter(m => m.elite && stageEatable(m)) : [];
-  // 风煞阵数量固定，由下面单独铺，不拿来临时补控。
+  // 风煞阵由下面单独铺，不拿来临时补控。
   const controls = s.books.filter(b => spec(b) && b.id !== GALE);
+  // 放几个风煞阵。两仪：第 2 个在有精英没控住、没带别的控制书，或第一轮十绝和增伤放完后补；
+  // 放完 2 个满一轮还有精英走过门口，再补第 3 个（稻草人出场就在门口里面，不算）。
+  const passed = threats.some(m => m.x < DOOR_X - 125 && stageName(m.name) !== '稻草人');
+  const loose = passed || !controls.length || !round1.length || threats.some(m => left(m) <= 0 && !relayed(m,2));
+  const galeGoal = !gale ? 0 : galeSkill >= GALE_CHASE ? 2 : galeSkill < GALE_BLADE ? 3 :
+    gales.length >= 2 ? (gales.length > 2 || passed && now - gales[1] >= GALE_CYCLE ? 3 : 2) : loose ? 2 : 1;
+  const blowing = gales.length < galeGoal;
 
   // 提灯人放技能时用击退打断，否则它会回血。
   const caster = threats.find(m => m.casting && stageName(m.name) === '提灯人' && left(m) <= 0);
@@ -287,6 +293,8 @@ function planStageStep(s) {
   // 土用不完时多放遣将阵，它每点符能的伤害在普通书里最高。火最紧，放完要留得下 20。
   if (decoy && casts.length >= goal && casts.length < DECOY_EXTRA && s.energy[EARTH] >= 60 && decoyWait(casts,now) <= near &&
       usable(decoy,keep.map((n,i) => i === 0 ? Math.max(n,20) : n))) return cast(decoy,'土富余');
+  // 没有眩晕的风煞阵（1～7 级）只推怪、减速，用富余的符能放，最多 2 个。
+  if (anyGale && !gale && (anyGale.used || 0) < 2 && usable(anyGale,keep)) return cast(anyGale,'风煞阵推怪');
   // 黄天令、火焰山当输出书，只用富余的符能，风煞阵放完才放。留着符能的书如果卡在某一系（多半是水），
   // 等那一系攒够时别的系也会涨差不多的量，所以按缺口少留一些（打七折），不让火土风干等着。
   if (!spinning && !blowing) {
@@ -311,7 +319,7 @@ function planStageStep(s) {
     if (usable(b,keep.map((n,i) => i === e ? Math.max(n,floor) : n))) return cast(b,'换符能');
   }
   // 控制书和遣将阵只由上面的规则施放。击退会把怪推离真身，也不进轮放。
-  const fill = s.books.filter(b => b.id !== DECOY && !TEN_BOOKS.includes(b.id) && !(b.id in REFUND) && !OUTPUT.includes(b.id) && !(b.id === STAGE_SCROLL && controls.length) && !spec(b) && !STAGE_PUSH.includes(b.id));
+  const fill = s.books.filter(b => b.id !== DECOY && !TEN_BOOKS.includes(b.id) && !(b.id in REFUND) && !OUTPUT.includes(b.id) && !(b.id === STAGE_SCROLL && controls.length) && b.id !== GALE && !spec(b) && !STAGE_PUSH.includes(b.id));
   // 留牌、合成、鬼仆沿用堵门规则：按扣掉预留后的符能算，缺的系自然会多留牌。
   const gateStep = typeof planGateStep === 'function' ? planGateStep : require('./pve_strategy.js').planGateStep;
   // need：留牌时按这些书缺的符能挑，否则只会照着铜钱鬼剑一类的书留火牌。

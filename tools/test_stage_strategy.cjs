@@ -105,11 +105,11 @@ assert.equal(step({books:[book(110800,[10,0,20,10])],monsters:[mob('飞尸',{air
 
 // 风煞堵门：两仪或更高只放 2 个、错开 6 秒，更低放 3 个；控制书集中在门口，漏进来的才跟着放。
 const gale = skill => ({...feng,skill});
-const door = {books:[decoy,gale(111220),qing,vortex,damage],decoyCasts:[76,84,92],galeCasts:[],vortexCasts:[],elites:['精英·提灯人','精英·狱火马']};
+const door = {books:[decoy,gale(111223),qing,vortex,damage],decoyCasts:[76,84,92],galeCasts:[],vortexCasts:[],elites:['精英·提灯人','精英·狱火马']};
 assert.equal(step(door).reason,'风煞堵门');
 assert.equal(step({...door,galeCasts:[70]}).id,111200,'30 秒后相位差 6 秒，直接放');
 assert.notEqual(step({...door,galeCasts:[88]}).id,111200,'同相位先等');
-assert.notEqual(step({...door,galeCasts:[60,90]}).id,111200,'两仪最多 2 个');
+assert.notEqual(step({...door,galeCasts:[60,90]}).id,111200,'三合最多 2 个');
 assert.equal(step({...door,books:[gale(111207)],galeCasts:[56,60]}).id,111200,'没到两仪放 3 个');
 assert.notEqual(step({...door,books:[gale(111207)],galeCasts:[60,64,68]}).id,111200);
 const shut = {...door,galeCasts:[60,90],vortexCasts:[0,30,60,90],vortexes:[905]};
@@ -118,27 +118,41 @@ assert.equal(near.id,110600);assert.equal(near.point.x,905);
 assert.equal(step({...shut,monsters:[mob('精英·提灯人',{x:600})]}).point.x,600);
 // 没有牛头、药炉的关，黄天令排在最后：风煞阵没放完不放，遣将阵先加厚，符能有富余、门口有怪才放。
 assert.equal(step({...door,...all,galeCasts:[60,90]}).reason,'遣将阵加厚');
-const rich = {books:[gale(111220),vortex],decoyCasts:[],elites:['精英·提灯人'],vortexCasts:[],monsters:[{...lamp,iceLeft:5}]};
+const rich = {books:[gale(111223),vortex],decoyCasts:[],elites:['精英·提灯人'],vortexCasts:[],monsters:[{...lamp,iceLeft:5}]};
 assert.notEqual(step({...rich,galeCasts:[]}).id,111700);
-assert.notEqual(step({...rich,galeCasts:[95],books:[{...gale(111220),ready:false,cd:20},vortex]}).id,111700,'风煞阵冷却时也不先放黄天令');
+assert.notEqual(step({...rich,galeCasts:[95],books:[{...gale(111223),ready:false,cd:20},vortex]}).id,111700,'风煞阵冷却时也不先放黄天令');
+// 风煞阵按觉醒档位放：两仪先 1 个，控不住补第 2 个，还漏补第 3 个；三合 2 个；1～7 级没有眩晕，不抢控制书。
+{
+  const at = (skill,x) => step({books:[{...feng,skill},qing],elites:['提灯人'],decoyCasts:[],energy:[60,60,60,60],...x});
+  const calm = {books:[{...feng,skill:111220},qing,book(111100,[10,10,10,10],{ready:false,cd:5})],monsters:[{...lamp,iceLeft:9}],galeCasts:[60]};
+  assert.equal(at(111220,{galeCasts:[]}).id,111200);
+  assert.notEqual(at(111220,calm).id,111200,'两仪：控得住、第一轮十绝没放完时不急着补');
+  assert.equal(at(111220,{...calm,galeCasts:[58],monsters:[lamp]}).id,111200,'两仪：有精英没控住就补第 2 个');
+  assert.equal(at(111220,{galeCasts:[60,66],monsters:[{...lamp,x:700,iceLeft:9}]}).id,111200,'两仪：还漏就补第 3 个');
+  assert.notEqual(at(111220,{galeCasts:[60,66],monsters:[{...lamp,uid:'d',name:'精英·稻草人',x:640,iceLeft:9}]}).id,111200);
+  assert.notEqual(at(111223,{galeCasts:[60,66],monsters:[{...lamp,x:700,iceLeft:9}]}).id,111200,'三合最多 2 个');
+  assert.equal(at(111206,{monsters:[lamp]}).id,110600,'没有眩晕时先放真能控的');
+  assert.equal(at(111206,{monsters:[]}).reason,'风煞阵推怪');
+  assert.equal(at(111206,{monsters:[lamp],placed:[{id:111200,x:905,nextIn:0.5}]}).id,110600,'没有眩晕的风煞阵不算接得上');
+}
 assert.equal(step({...rich,galeCasts:[60,90]}).reason,'富余输出');
-assert.notEqual(step({...rich,galeCasts:[60,90],books:[gale(111220),vortex,{...qing,ready:false,cd:2}],monsters:[]}).id,111700);
+assert.notEqual(step({...rich,galeCasts:[60,90],books:[gale(111223),vortex,{...qing,ready:false,cd:2}],monsters:[]}).id,111700);
 assert.equal(step({...rich,elites:['精英·牛头将军'],galeCasts:[]}).reason,'先铺黄天令','牛头关黄天令仍最先');
 // 怪控不住、第一个风煞阵还差符能时，冰冻书不抢它的水和风。
-const loose1 = {books:[gale(111220),shuang],monsters:[lamp],elites:['精英·提灯人'],decoyCasts:[]};
+const loose1 = {books:[gale(111223),shuang],monsters:[lamp],elites:['精英·提灯人'],decoyCasts:[]};
 assert.equal(step({...loose1,energy:[60,60,60,25]}).action,'wait');
 assert.equal(step({...loose1,energy:[60,60,60,30]}).id,111200);
 assert.equal(step({...shut,...all,decoyCasts:[4,12,20]}).reason,'遣将阵加厚');
-assert.equal(step({...shut,books:[gale(111220),vortex],decoyCasts:[4,12,20]}).action,'wait','门口没怪不放黄天令');
+assert.equal(step({...shut,books:[gale(111223),vortex],decoyCasts:[4,12,20]}).action,'wait','门口没怪不放黄天令');
 // 富余输出：用户截图的符能（火46 水0 土50 风33），缺水的书卡着时，黄天令和火焰山照样放；十绝阵只差一点时仍先留给它。
 {
   const fire = book(110500,[20,0,20,0]), late = {elites:['精英·提灯人'],decoyCasts:[4],galeCasts:[60,90],vortexCasts:[0,10,20,30],
     monsters:[{...lamp,iceLeft:5}],boostCasts:{111500:[50,60]}};
-  const books = [{...gale(111220),used:2},{...vortex,used:4},{...fire,used:4},shuang,{...book(111100,[10,10,10,10]),used:5}];
+  const books = [{...gale(111223),used:2},{...vortex,used:4},{...fire,used:4},shuang,{...book(111100,[10,10,10,10]),used:5}];
   assert.equal(step({...late,books,energy:[46,0,50,33]}).reason,'富余输出');
   assert.equal(step({...late,books,energy:[46,0,50,33],vortexCasts:Array(8).fill(0)}).id,110500,'黄天令够 8 个后换火焰山');
   assert.equal(step({...late,books:[{...vortex,used:4},{...book(111100,[10,10,10,10]),used:5}],energy:[15,8,25,15]}).action,'wait');
-  assert.notEqual(step({...late,galeCasts:[95],books:[{...gale(111220),ready:false,cd:20},fire],energy:[60,60,60,60]}).id,110500,'风煞阵没放完不放');
+  assert.notEqual(step({...late,galeCasts:[95],books:[{...gale(111223),ready:false,cd:20},fire],energy:[60,60,60,60]}).id,110500,'风煞阵没放完不放');
 }
 // 门口先控射程 1100 的。
 assert.equal(step({...shut,monsters:[mob('精英·提灯人',{x:960}),mob('精英·稻草人',{x:700})]}).target,'精英·稻草人');
@@ -151,7 +165,7 @@ assert.equal(step({...held,monsters:[]}).reason,'伤害轮放');
 assert.notEqual(step({...all,books:[{...decoy,ready:false,cd:5},damage],energy:[60,60,35,60],decoyCasts:[76]}).action,'book');
 
 // 十绝和增伤：控制链先立，再依次放傩戏铃、万尸瀑、十绝阵，铜钱鬼剑只用剩下的；万尸瀑、傩戏铃最多 2 个。
-function gale0() { return book(111200,[0,10,0,30],{skill:111220}); }
+function gale0() { return book(111200,[0,10,0,30],{skill:111223}); }
 const ten = book(111100,[10,10,10,10]), pool = book(111500,[0,20,10,10]), bell = book(111600,[0,10,0,30]), sword = book(110100,[20,0,0,0]);
 const boost = {books:[decoy,qing,pool,bell,ten,sword],monsters:[]};
 assert.equal(step(boost).id,111500);
