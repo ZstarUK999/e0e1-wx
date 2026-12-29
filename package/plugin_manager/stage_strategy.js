@@ -3,7 +3,7 @@
 // 数值来自微信 78 版配置的满级（8 级）数据，未实战核对。快照给了 book.control 时以快照为准。
 // hits：能打到的目标；width：命中宽度；lead：施放到首次命中的估计延迟。
 // 改规则时更新：写进每局记录，复盘时按版本对比胜率。
-const STAGE_RULES = '20261229.8';
+const STAGE_RULES = '20261229.9';
 const EARTH = 2; // 符能和费用的顺序：火、水、土、风
 const STAGE_CONTROL = {
   110600:{kind:'ice',time:6,every:18,width:250,lead:0.8,hits:'all'},     // 青女
@@ -34,6 +34,8 @@ const DECOY_CYCLE = 24, DECOY_LIFE = 8;
 // 黄天令：放下后每 40 秒起一次 10 秒的龙卷，把左右各 125 内的怪拉向中心，不看控制抗性，只有霸体挡得住起手。
 // 牛头将军越控抗性越高、吞生药炉抗性 60%，按用户实战经验只有黄天令控得住：4 个各差 10 秒，正好一直吸住。
 const VORTEX = 111700, VORTEX_CYCLE = 40, VORTEX_TIME = 10, VORTEX_COUNT = 4, VORTEX_REACH = 125;
+// 符能富余时黄天令和火焰山当输出书多放，各自的总数上限。
+const OUTPUT = [111700,110500], OUTPUT_MAX = 8;
 const VORTEX_ONLY = new Set(['牛头将军','吞生药炉']);
 // 风煞阵每 12 秒把全屏的怪推回去，两仪起的风刃还会击飞约 200、不看抗击退。带了它就在门口集中控制。
 // 两仪或更高最多放 2 个：3 个会把怪一直顶在 950 以右，真身和多数天书够不到。
@@ -247,8 +249,8 @@ function planStageStep(s) {
   if (due && usable(decoy,sum(first,(early || thick) && queue.find(soon)?.cost))) return cast(decoy,casts.length < 3 ? '遣将阵错相' : '遣将阵加厚');
 
   // 给马上要用的书留符能：缺的控制书，和 10 秒内要放的遣将阵。其余符能交给伤害书。
-  const keep = [0,0,0,0], held = [];
-  const hold = b => { held.push(b.id); b.cost.forEach((n,i) => { keep[i] += n; }); };
+  const keep = [0,0,0,0], held = [], heldCosts = [];
+  const hold = b => { held.push(b.id); heldCosts.push(b.cost); b.cost.forEach((n,i) => { keep[i] += n; }); };
   if (spinning) hold(vortex);
   if (blowing) hold(gale);
   queue.filter(soon).slice(0,2).forEach(hold);
@@ -285,9 +287,22 @@ function planStageStep(s) {
   // 土用不完时多放遣将阵，它每点符能的伤害在普通书里最高。火最紧，放完要留得下 20。
   if (decoy && casts.length >= goal && casts.length < DECOY_EXTRA && s.energy[EARTH] >= 60 && decoyWait(casts,now) <= near &&
       usable(decoy,keep.map((n,i) => i === 0 ? Math.max(n,20) : n))) return cast(decoy,'土富余');
-  // 没有牛头将军、吞生药炉的关，黄天令只用多出来的符能：风煞阵放完、门口吸得到怪时才放，最多 4 个。
-  if (vortex && !spinning && !blowing && spins.length < VORTEX_COUNT && usable(vortex,keep) && phaseWait(spins,now,VORTEX_CYCLE,VORTEX_TIME) <= near &&
-      monsters.some(m => m.inRange !== false && Math.abs(m.x - doorX(VORTEX)) <= VORTEX_REACH)) return cast(vortex,'黄天令聚怪');
+  // 黄天令、火焰山当输出书，只用富余的符能，风煞阵放完才放。留着符能的书如果卡在某一系（多半是水），
+  // 等那一系攒够时别的系也会涨差不多的量，所以按缺口少留一些（打七折），不让火土风干等着。
+  if (!spinning && !blowing) {
+    const idle = [0,0,0,0];
+    for (const cost of heldCosts) {
+      const short = Math.max(0,...cost.map((n,i) => n - s.energy[i])) * 0.7;
+      cost.forEach((n,i) => { idle[i] += Math.max(0,n - short); });
+    }
+    const count = b => b === vortex ? Math.max(spins.length,b.used || 0) : b.used || 0;
+    // 黄天令只有门口有怪时才有伤害；前 4 个各差 10 秒，之后不再等。
+    const works = b => b !== vortex || (spins.length >= VORTEX_COUNT || phaseWait(spins,now,VORTEX_CYCLE,VORTEX_TIME) <= near) &&
+      monsters.some(m => m.inRange !== false && Math.abs(m.x - doorX(VORTEX)) <= VORTEX_REACH);
+    const out = s.books.filter(b => OUTPUT.includes(b.id) && count(b) < OUTPUT_MAX && usable(b,idle) && works(b))
+      .sort((a,b) => count(a) - count(b))[0];
+    if (out) return cast(out,'富余输出');
+  }
   // 铜钱鬼剑、断佛手换符能。
   for (const b of s.books) {
     const e = REFUND[b.id];
@@ -296,8 +311,7 @@ function planStageStep(s) {
     if (usable(b,keep.map((n,i) => i === e ? Math.max(n,floor) : n))) return cast(b,'换符能');
   }
   // 控制书和遣将阵只由上面的规则施放。击退会把怪推离真身，也不进轮放。
-  // 黄天令铺满 4 个就一直吸得住，再放只会抢遣将阵的土。
-  const fill = s.books.filter(b => b.id !== DECOY && !TEN_BOOKS.includes(b.id) && !(b.id in REFUND) && b !== vortex && !(b.id === STAGE_SCROLL && controls.length) && !spec(b) && !STAGE_PUSH.includes(b.id));
+  const fill = s.books.filter(b => b.id !== DECOY && !TEN_BOOKS.includes(b.id) && !(b.id in REFUND) && !OUTPUT.includes(b.id) && !(b.id === STAGE_SCROLL && controls.length) && !spec(b) && !STAGE_PUSH.includes(b.id));
   // 留牌、合成、鬼仆沿用堵门规则：按扣掉预留后的符能算，缺的系自然会多留牌。
   const gateStep = typeof planGateStep === 'function' ? planGateStep : require('./pve_strategy.js').planGateStep;
   // need：留牌时按这些书缺的符能挑，否则只会照着铜钱鬼剑一类的书留火牌。

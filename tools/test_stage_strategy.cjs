@@ -121,7 +121,7 @@ assert.equal(step({...door,...all,galeCasts:[60,90]}).reason,'遣将阵加厚');
 const rich = {books:[gale(111220),vortex],decoyCasts:[],elites:['精英·提灯人'],vortexCasts:[],monsters:[{...lamp,iceLeft:5}]};
 assert.notEqual(step({...rich,galeCasts:[]}).id,111700);
 assert.notEqual(step({...rich,galeCasts:[95],books:[{...gale(111220),ready:false,cd:20},vortex]}).id,111700,'风煞阵冷却时也不先放黄天令');
-assert.equal(step({...rich,galeCasts:[60,90]}).reason,'黄天令聚怪');
+assert.equal(step({...rich,galeCasts:[60,90]}).reason,'富余输出');
 assert.notEqual(step({...rich,galeCasts:[60,90],books:[gale(111220),vortex,{...qing,ready:false,cd:2}],monsters:[]}).id,111700);
 assert.equal(step({...rich,elites:['精英·牛头将军'],galeCasts:[]}).reason,'先铺黄天令','牛头关黄天令仍最先');
 // 怪控不住、第一个风煞阵还差符能时，冰冻书不抢它的水和风。
@@ -129,7 +129,17 @@ const loose1 = {books:[gale(111220),shuang],monsters:[lamp],elites:['精英·提
 assert.equal(step({...loose1,energy:[60,60,60,25]}).action,'wait');
 assert.equal(step({...loose1,energy:[60,60,60,30]}).id,111200);
 assert.equal(step({...shut,...all,decoyCasts:[4,12,20]}).reason,'遣将阵加厚');
-assert.equal(step({...shut,books:[gale(111220),vortex],decoyCasts:[4,12,20]}).action,'wait','黄天令铺满后不再当伤害书放');
+assert.equal(step({...shut,books:[gale(111220),vortex],decoyCasts:[4,12,20]}).action,'wait','门口没怪不放黄天令');
+// 富余输出：用户截图的符能（火46 水0 土50 风33），缺水的书卡着时，黄天令和火焰山照样放；十绝阵只差一点时仍先留给它。
+{
+  const fire = book(110500,[20,0,20,0]), late = {elites:['精英·提灯人'],decoyCasts:[4],galeCasts:[60,90],vortexCasts:[0,10,20,30],
+    monsters:[{...lamp,iceLeft:5}],boostCasts:{111500:[50,60]}};
+  const books = [{...gale(111220),used:2},{...vortex,used:4},{...fire,used:4},shuang,{...book(111100,[10,10,10,10]),used:5}];
+  assert.equal(step({...late,books,energy:[46,0,50,33]}).reason,'富余输出');
+  assert.equal(step({...late,books,energy:[46,0,50,33],vortexCasts:Array(8).fill(0)}).id,110500,'黄天令够 8 个后换火焰山');
+  assert.equal(step({...late,books:[{...vortex,used:4},{...book(111100,[10,10,10,10]),used:5}],energy:[15,8,25,15]}).action,'wait');
+  assert.notEqual(step({...late,galeCasts:[95],books:[{...gale(111220),ready:false,cd:20},fire],energy:[60,60,60,60]}).id,110500,'风煞阵没放完不放');
+}
 // 门口先控射程 1100 的。
 assert.equal(step({...shut,monsters:[mob('精英·提灯人',{x:960}),mob('精英·稻草人',{x:700})]}).target,'精英·稻草人');
 
@@ -190,7 +200,7 @@ assert.equal(pull({}).action,'wait');
 const lured = pull({monsters:[{...lamp,x:300},{...lamp,uid:'b',x:960}]});
 assert.equal(lured.id,111700);assert.equal(lured.point.x,905);
 assert.equal(pull({monsters:[{...lamp,x:300}]}).action,'wait');
-assert.equal(pull({monsters:[{...lamp,x:960}],vortexCasts:[0,30,60,90]}).action,'wait');
+assert.equal(pull({monsters:[{...lamp,x:960}],vortexCasts:Array(8).fill(0)}).action,'wait');
 // 没带风煞阵也优先放门口；精英走过门口、够不着才补，尽量靠右，最多 2 本，走近主角例外。
 const loose = (x,placed=[]) => step({books:[shuang],monsters:[{...lamp,x}],placed});
 assert.equal(loose(960).point.x,905);assert.equal(loose(790).point.x,905);
