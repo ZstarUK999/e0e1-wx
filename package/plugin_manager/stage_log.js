@@ -167,7 +167,9 @@ function createStageLog(g,modules){
       settle(L,hero,L.lastMonsters||[]);
       const phase=w.options.stageConfig?.phase||[], cleared=phase.indexOf(w.statistics?.get?.('MaxWave',0))+1;
       push(L,'end',{win,quit:L.quit||undefined,why,wave:wave(w),cleared,waves:phase.length,hp:round(L.hp*100),casts:L.casts,small:L.small,
-        smallLeaks:L.leaks,smallHits:L.hits,taken:shares(L.takenAll),damage:damage(L),fullLoss:j.stats?.fullLoss,stopped:j.stopReason||undefined,
+        smallLeaks:L.leaks,smallHits:L.hits,taken:shares(L.takenAll),damage:damage(L),fullLoss:j.stats?.fullLoss,
+        // 抽牌预测：第 1～4 张各 [命中, 样本]；draws 比第 1 张样本多出来的，是当时没有预览的抽牌。
+        forecast:j.accuracy?.map(a=>[a.hits,a.n]),draws:j.timedDraws,stopped:j.stopReason||undefined,
         alive:front([...(L.lastMonsters||[])])});
     });
     L.ended=true;

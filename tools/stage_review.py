@@ -77,6 +77,9 @@ def timeline(path):
                                     sorted(end["damage"].items(), key=lambda kv: -kv[1]) if k != "总" and v))
             print("掉血来源（占最大血量）：" + ("、".join(f"{k} {v}%" for k, v in end.get("taken", {}).items()) or "无"))
         print(f"小鬼：{end['small']}，漏过：{end['smallLeaks']}，撞到主角：{end['smallHits']}，满手作废：{end.get('fullLoss')}")
+    if end and end.get("forecast"):
+        print("符咒预测命中：" + "、".join(f"第{i}张 {h}/{n}" + (f"（{h / n:.0%}）" if n else "")
+                                      for i, (h, n) in enumerate(end["forecast"], 1)) + f"；定时抽牌 {end.get('draws')} 次")
     for r in rows:
         text = describe(r)
         if text:

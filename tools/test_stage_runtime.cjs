@@ -172,6 +172,7 @@ function setup(books,{type=1,enemies=[],canUse=()=>true}={}){
   assert.deepEqual({...of('hurt')[0].from},{自损或其他:4,怪物10006:6});
   assert.deepEqual([of('end')[0].damage[110600],of('end')[0].damage.总,of('state')[0].damage.鬼仆],[300,1000,200]);
   assert.equal(of('deck')[0].attrs.ATK_V,500);assert.deepEqual(Object.keys(own),[],'解绑时撤掉主角监听');
+  assert.equal(of('end')[0].forecast.length,4);assert.equal(of('end')[0].draws,0);
   assert.equal(of('end').length,1);
   assert.deepEqual([of('end')[0].win,of('end')[0].hp,of('end')[0].smallHits['小鬼'],of('end')[0].alive[0][0]],[false,0,2,'鬼将·狱火马']);
   assert.ok(of('state').length>=1);
