@@ -119,6 +119,7 @@ assert.equal(step({...shut,monsters:[mob('精英·提灯人',{x:600})]}).point.x
 // 真身接上后补黄天令，补满再把遣将阵往 6 个加。
 assert.equal(step({...door,...all,galeCasts:[60,90]}).reason,'黄天令吸向真身');
 assert.equal(step({...shut,...all,decoyCasts:[4,12,20]}).reason,'遣将阵加厚');
+assert.equal(step({...shut,books:[gale(111220),vortex],decoyCasts:[4,12,20]}).action,'wait','黄天令铺满后不再当伤害书放');
 // 门口先控射程 1100 的。
 assert.equal(step({...shut,monsters:[mob('精英·提灯人',{x:960}),mob('精英·稻草人',{x:700})]}).target,'精英·稻草人');
 

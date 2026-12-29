@@ -189,7 +189,8 @@ function planStageStep(s) {
     if (held) return cast(scroll,'消寒图接控制',held);
   }
   // 控制书和遣将阵只由上面的规则施放。击退会把怪推离真身，也不进轮放。
-  const fill = s.books.filter(b => b.id !== DECOY && !(pulling && b === vortex) && !(b.id === STAGE_SCROLL && controls.length) && !spec(b) && !STAGE_PUSH.includes(b.id));
+  // 黄天令铺满 4 个就一直吸得住，再放只会抢遣将阵的土。
+  const fill = s.books.filter(b => b.id !== DECOY && !(vortexGoal && b === vortex) && !(b.id === STAGE_SCROLL && controls.length) && !spec(b) && !STAGE_PUSH.includes(b.id));
   // 留牌、合成、鬼仆沿用堵门规则：按扣掉预留后的符能算，缺的系自然会多留牌。
   const gateStep = typeof planGateStep === 'function' ? planGateStep : require('./pve_strategy.js').planGateStep;
   const step = gateStep({...s,books:fill,monsters:monsters.length,
