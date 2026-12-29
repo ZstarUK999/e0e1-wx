@@ -6,7 +6,7 @@ const point = {x:905,y:120};
 const book = (id,cost,x={}) => ({id,element:1,quality:4,cost,point,used:0,ready:true,...x});
 const decoy = book(111300,[10,0,0,30]), qing = book(110600,[0,40,0,0]), shuang = book(111400,[0,30,10,0]);
 const hand = book(110200,[0,0,0,20]), feng = book(111200,[0,10,30,0]), pipa = book(110400,[0,0,20,10]);
-const damage = book(111100,[10,10,10,10]);
+const damage = book(110300,[10,10,10,10]);
 const base = {type:1,mode:'stage',localPve:true,running:true,now:100,remaining:900,capacity:10,occupied:4,drawIn:5,
   actionSeconds:0.4,energy:[60,60,60,60],books:[decoy,qing,shuang,hand,pipa,damage],cards:[],monsters:[],
   elites:['精英·提灯人','鬼将·狱火马'],decoyCasts:[76,84,92]};
@@ -129,6 +129,29 @@ assert.notEqual(step(held).action,'book');
 assert.equal(step({...held,monsters:[]}).reason,'伤害轮放');
 // 遣将阵 10 秒内要放时留土。
 assert.notEqual(step({...all,books:[{...decoy,ready:false,cd:5},damage],energy:[60,60,60,35],decoyCasts:[76]}).action,'book');
+
+// 十绝和增伤：控制链先立，再依次放傩戏铃、万尸瀑、十绝阵，铜钱鬼剑只用剩下的；万尸瀑、傩戏铃最多 2 个。
+const ten = book(111100,[10,10,10,10]), pool = book(111500,[0,20,10,10]), bell = book(111600,[0,10,30,0]), sword = book(110300,[20,0,0,0]);
+const boost = {books:[decoy,qing,pool,bell,ten,sword],monsters:[]};
+assert.equal(step(boost).id,111600);
+assert.equal(step({...boost,books:[decoy,pool,{...bell,used:1},ten,sword]}).id,111500);
+assert.equal(step({...boost,books:[decoy,{...pool,used:1},{...bell,used:1},ten,sword]}).id,111100);
+assert.equal(step({...boost,books:[decoy,pool,{...bell,used:1},ten],energy:[60,60,60,35],decoyCasts:[97]}).action,'wait','遣将阵没铺好前不动它的土');
+assert.equal(step({...boost,monsters:[lamp]}).reason,'起控','控制优先');
+const second = {...boost,books:[decoy,{...pool,used:1},{...bell,used:1},{...ten,used:1},sword]};
+assert.equal(step({...second,boostCasts:{111500:[90],111600:[80]}}).id,111500,'错开半圈放第二个');
+assert.notEqual(step({...second,boostCasts:{111500:[80],111600:[80]}}).id,111500);
+const full = {...boost,books:[decoy,{...pool,used:2},{...bell,used:2},{...ten,used:3},sword]};
+assert.equal(step(full).reason,'十绝阵复放');
+assert.equal(step({...full,books:[decoy,{...pool,used:2},{...bell,used:2},{...ten,used:3,ready:false,cd:5},sword],energy:[25,60,60,60]}).action,'wait','火要留给十绝阵');
+assert.equal(step({...full,books:[decoy,{...pool,used:2},{...bell,used:2},{...ten,used:3,ready:false,cd:5},sword]}).id,110300);
+// 控制书：同一处放够一整圈不再加；已有 4 本时先让第一轮十绝用符能，漏进来的怪例外。
+const laid = n => Array(n).fill({id:110600,x:600,nextIn:15});
+assert.equal(step({books:[qing],monsters:[lamp],placed:laid(3)}).id,110600);
+assert.equal(step({books:[qing],monsters:[lamp],placed:laid(4)}).action,'wait');
+const crowded = {books:[decoy,qing,pool],energy:[60,45,60,60],placed:Array(4).fill({id:111400,x:600,nextIn:15})};
+assert.equal(step({...crowded,monsters:[lamp]}).id,111500);
+assert.equal(step({...crowded,monsters:[{...lamp,x:400}]}).id,110600);
 
 // 小模拟：青女和霜轮阵按间隔重复出手，看策略补放是否在缩短断控，且不会重复浪费。
 let now=0, frozen=0, free=0, casts=0; const placed=[], cd={};

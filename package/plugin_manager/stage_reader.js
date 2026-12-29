@@ -23,11 +23,12 @@ function createStageReader(modules){
   const alive=e=>!!e && e.isValid!==false && !e.compDead && !e.compWaitDead && !e.compDestroy;
   const num=x=>Number(x?.toNumber?x.toNumber():x)||0;
   function start(j){
-    j.stage={decoyCasts:[],vortexCasts:[],galeCasts:[],recent:[],control:new WeakMap(),seen:new Set()};
+    j.stage={decoyCasts:[],vortexCasts:[],galeCasts:[],boostCasts:{},recent:[],control:new WeakMap(),seen:new Set()};
   }
   // x 是本插件刚发出的落点；玩家手动放的读不到，等召唤物出现后再计入。
   function confirm(j,id,time,x){
     if(STAGE_CONTROL[id] && Number.isFinite(x))j.stage?.recent.push({id,x,at:time});
+    if(id===POOL || id===BELL)(j.stage.boostCasts[id]??=[]).push(time);
     if(id===GALE)j.stage?.galeCasts.push(time);
     if(id===VORTEX)j.stage?.vortexCasts.push(time);
     if(id===STAGE_DECOY)j.stage?.decoyCasts.push(time);
@@ -103,7 +104,7 @@ function createStageReader(modules){
   }
   function read(j,{w,ctx,hero,now}){
     const found=monsters(j,ctx,hero);
-    return {monsters:found,elites:elites(j,w),decoyCasts:j.stage.decoyCasts,vortexCasts:j.stage.vortexCasts,galeCasts:j.stage.galeCasts,...summons(j,ctx,now)};
+    return {monsters:found,elites:elites(j,w),decoyCasts:j.stage.decoyCasts,vortexCasts:j.stage.vortexCasts,galeCasts:j.stage.galeCasts,boostCasts:j.stage.boostCasts,...summons(j,ctx,now)};
   }
   return {start,confirm,read,monsters};
 }

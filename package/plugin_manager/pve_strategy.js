@@ -255,9 +255,11 @@ function planGateStep(s, wait) {
   // 下一批书的符能缺口给留牌加权：缺的系多留，宽裕系的散牌先打。
   const minUsed = books.length ? books[0].used : 0;
   const batch = books.filter(b => b.used === minUsed);
-  const demand = s.energy.map((_,i) => Math.max(5,batch.reduce((n,b) => n + b.cost[i],0)));
+  // need：推关额外预留的符能，已从 energy 里扣掉；算缺口时两边都加回。
+  const demand = s.energy.map((_,i) => Math.max(5,batch.reduce((n,b) => n + b.cost[i],0) + (s.need?.[i] || 0)));
+  const owned = s.owned || s.energy;
   const {merging,pair,cards} = rankPveHand(s,{free,lookahead:true,
-    tilt:e => Math.max(0.3,(2*demand[e-1] - s.energy[e-1])/demand[e-1])});
+    tilt:e => Math.max(0.3,(2*demand[e-1] - owned[e-1])/demand[e-1])});
   // 鬼仆：更鬼（阵眼或连携）会加速抽牌，放之前按连抽留格。玄冥寒羽同种羽毛会替换，未结束不重放。
   const pet = s.lead;
   const featherBusy = pet?.id === 412 && pet.coldFeatherLeft > near;
