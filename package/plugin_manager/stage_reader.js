@@ -95,13 +95,19 @@ function createStageReader(modules){
       const lead=STAGE_CONTROL[id].lead, flying=recipe.executing || recipe.cd>0 && recipe.cdTimer<lead+0.5;
       placed.push({id,x,nextIn:flying?0:Math.max(0,recipe.cd-recipe.cdTimer)+lead});
     }
+    // 第一个万尸瀑放下后多久开始走 20 秒一轮：第二个要按这个延迟对准。
+    const pool=j.stage.boostCasts[POOL];
+    if(j.stage.poolLag===undefined && pool?.length===1 && pools.length===1 && now-pool[0]>3 && now-pool[0]<20){
+      const lag=(now-pool[0]+pools[0])%20;
+      j.stage.poolLag=lag<=3?lag:null;
+    }
     j.stage.recent=j.stage.recent.filter(r=>now-r.at<=STAGE_CONTROL[r.id].lead+0.5);
     for(const r of j.stage.recent)placed.push({id:r.id,x:r.x,nextIn:0});
     const decoyIn=Math.min(Infinity,...j.stage.decoyCasts.map(t=>{
       const dt=now-t-DECOY_FIRST;
       return dt<=0?-dt:(DECOY_EVERY-dt%DECOY_EVERY)%DECOY_EVERY;
     }));
-    return {placed,scrolls,vortexes,pools,decoyLeft:Math.max(0,decoyLeft),decoyIn};
+    return {placed,scrolls,vortexes,pools,poolLag:j.stage.poolLag??undefined,decoyLeft:Math.max(0,decoyLeft),decoyIn};
   }
   function read(j,{w,ctx,hero,now}){
     const found=monsters(j,ctx,hero);

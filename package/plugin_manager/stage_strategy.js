@@ -3,7 +3,7 @@
 // 数值来自微信 78 版配置的满级（8 级）数据，未实战核对。快照给了 book.control 时以快照为准。
 // hits：能打到的目标；width：命中宽度；lead：施放到首次命中的估计延迟。
 // 改规则时更新：写进每局记录，复盘时按版本对比胜率。
-const STAGE_RULES = '20261229.5';
+const STAGE_RULES = '20261229.6';
 const EARTH = 2; // 符能和费用的顺序：火、水、土、风
 const STAGE_CONTROL = {
   110600:{kind:'ice',time:6,every:18,width:250,lead:0.8,hits:'all'},     // 青女
@@ -21,13 +21,15 @@ const TEN = 111100, POOL = 111500, BELL = 111600, TEN_BOOKS = [TEN,POOL,BELL], B
 // 傩戏铃要 30 风，跟风煞阵抢，排在后面，免得卡住便宜的两本。
 const TEN_FIRST = [[POOL,1],[TEN,1],[BELL,1]], TEN_NEXT = [[POOL,2],[TEN,2],[BELL,2],[TEN,3]];
 const CHAIN_READY = 5; // 门口已有这么多控制书，就先让十绝和增伤用符能
-// 两个万尸瀑要正好差半圈。第二局实测放下约 1.1 秒后开始走 20 秒一轮，所以第一个的倒计时剩 11.1 秒时放第二个；错过就等下一圈。
-const POOL_LAG = 1.1, POOL_AT = BOOST_CYCLE/2 + POOL_LAG, POOL_EARLY = 0.03, POOL_SLIP = 0.1;
+// 两个万尸瀑要正好差半圈。放下后要过一小会才开始走 20 秒一轮（实测 1.1～1.4 秒，随倍速变），第一个的倒计时剩 10 秒加这段延迟时放第二个；
+// 延迟由 stage_reader.js 按第一个现场量，量不到用下面的默认值；错过就等下一圈。
+const POOL_LAG = 1.3, POOL_EARLY = 0.03, POOL_SLIP = 0.1;
 // 铜钱鬼剑、断佛手：自身不补符能，靠痴尸核心“放书随机返 8 点”把多余的一系换成别的系，一本净亏 12 点。
 // 所以只用多出来的：放完本系至少还剩 FLOOR；第一本剩 10 就放，火、土开局闲着。
 const REFUND = {110100:0,110200:EARTH}, REFUND_FLOOR = 30;
 const STAGE_PUSH = [110400,110900]; // 风沙琵琶、业火幡：击退，用来打断提灯人
 const DECOY = 111300;               // 遣将阵
+const DECOY_EXTRA = 5;              // 土富余时最多叠到几个
 const DECOY_CYCLE = 24, DECOY_LIFE = 8;
 // 黄天令：放下后每 40 秒起一次 10 秒的龙卷，把左右各 125 内的怪拉向中心，不看控制抗性，只有霸体挡得住起手。
 // 牛头将军越控抗性越高、吞生药炉抗性 60%，按用户实战经验只有黄天令控得住：4 个各差 10 秒，正好一直吸住。
@@ -121,9 +123,10 @@ function planStageStep(s) {
   const plan = steps => steps.map(([id,n]) => s.books.find(b => b.id === id && (b.used || 0) < n)).filter((b,i,all) => b && all.indexOf(b) === i);
   const round1 = plan(TEN_FIRST), round2 = round1.length ? [] : plan(TEN_NEXT);
   // 第一个万尸瀑离下次出手还有几秒；读不到就按施放时间推。
+  const poolLag = s.poolLag ?? POOL_LAG, POOL_AT = BOOST_CYCLE/2 + poolLag;
   const poolCasts = (s.boostCasts || {})[POOL] || [];
   const poolLeft = Number.isFinite(s.pools?.[0]) ? s.pools[0] :
-    poolCasts.length ? BOOST_CYCLE - ((now - poolCasts[0] - POOL_LAG) % BOOST_CYCLE + BOOST_CYCLE) % BOOST_CYCLE : null;
+    poolCasts.length ? BOOST_CYCLE - ((now - poolCasts[0] - poolLag) % BOOST_CYCLE + BOOST_CYCLE) % BOOST_CYCLE : null;
   // 离对准还有几秒；晚一点点也算赶上。
   const poolWait = () => {
     if (poolLeft == null) return 0;
@@ -183,14 +186,14 @@ function planStageStep(s) {
   const wind = blowing && laidControls > 0 ? gale.cost : null;
   const reserve = (b,m) => sum(b.cost[EARTH] > 0 && base ? base.cost : first, !(gales.length && urgent(m)) && wind, laidControls >= CHAIN_READY && !urgent(m) && early?.cost);
   // 同一处的控制书合起来够盖一整圈就不再加（按目标实际被控的时长算，没抗性时青女 3 本、霜轮阵 4 本）；
-  // 有两个风煞阵帮着晕，盖到九成就够，除非这一系的符能很多。
+  // 有两个风煞阵帮着晕，放 2 本就够：省下的水给十绝阵和万尸瀑，实战两局 2 本时断控都在 1% 左右。
   const full = (b,m) => {
-    const rich = b.cost.every((n,i) => !n || s.energy[i] >= n*3);
     const near = (s.placed || []).filter(p => p.id !== GALE && Math.abs(p.x - aim(b,m)) <= spec(b).width/2 && holds(spec(p),m) >= 1);
+    if (gales.length > 1) return near.length >= 2;
     const held = near.reduce((n,p) => n + holds(spec(p),m)/spec(p).every,0);
     // 青女 18 秒一轮、霜轮阵 20 秒一轮，混着放会越走越叠，要多留一本的余量。
     const mixed = new Set([b,...near].map(p => spec(p).every)).size > 1 ? 0.3 : 0;
-    return held >= mixed + (gales.length > 1 && !rich ? 0.89 : 0.99);
+    return held >= mixed + 0.99;
   };
   // 同一本要错开放：离已放下的某本出手太近就等一等，马上会被那本控到；怪漏了例外。
   const crowded = (b,m) => !urgent(m) && (s.placed || []).some(p => {
@@ -276,6 +279,9 @@ function planStageStep(s) {
   // 水和风一直用不完时，再放傩戏铃打伤害；它的增伤不叠加，不抢别的书。
   const bell = s.books.find(b => b.id === BELL);
   if (bell && !queue.includes(bell) && usable(bell,keep.map((n,i) => Math.max(n,[0,50,0,50][i])))) return cast(bell,'水风富余');
+  // 土用不完时多放遣将阵，它每点符能的伤害在普通书里最高。火最紧，放完要留得下 20。
+  if (decoy && casts.length >= goal && casts.length < DECOY_EXTRA && s.energy[EARTH] >= 60 && decoyWait(casts,now) <= near &&
+      usable(decoy,keep.map((n,i) => i === 0 ? Math.max(n,20) : n))) return cast(decoy,'土富余');
   // 铜钱鬼剑、断佛手换符能。
   for (const b of s.books) {
     const e = REFUND[b.id];

@@ -112,8 +112,12 @@ function setup(books,{type=1,enemies=[],canUse=()=>true}={}){
 {
   const t=setup([111500]);
   t.tick();assert.equal(t.casts.length,1);
-  for(const [timer,n] of [[2,1],[8,1],[8.9,2],[8.9,2]]){
-    t.ctx.pickupSummons=[summon(9,111500,880,{active:{cd:20,cdTimer:timer}})];t.tick();assert.equal(t.casts.length,n,'计时 '+timer);
+  const at=t.world.battleTime.battleTime;
+  for(const dt of [5,8,9,9.98,10.5]){
+    // 真实延迟 1.4 秒：现场量出来，正好在放下后 10 秒放第二个。
+    t.world.battleTime.battleTime=at+dt;time+=200;
+    t.ctx.pickupSummons=[summon(9,111500,880,{active:{cd:20,cdTimer:dt-1.4}})];t.api.tick(t.b);
+    assert.equal(t.casts.length,dt<9.98?1:2,'放下后 '+dt+' 秒');
   }
 }
 // 刚放出、还没命中时不对同一只怪再补一本；命中落空（被抵抗）后才补。没控成功的 Buff 不算剩余时间。

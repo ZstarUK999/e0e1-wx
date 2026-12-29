@@ -32,8 +32,8 @@ const all = {elites:['精英·狱火马','鬼将·穿山甲']};
 assert.equal(step({decoyCasts:[],elites:['提灯人']}).id,111300);
 assert.equal(step({...all,decoyCasts:[4,12,20]}).reason,'遣将阵加厚');
 assert.notEqual(step({...all,decoyCasts:[4,12,20,28,36,44]}).id,111300);
-assert.notEqual(step({decoyCasts:[4,12,20]}).id,111300);
-assert.notEqual(step({elites:['提灯人'],decoyCasts:[4]}).id,111300);
+assert.notEqual(step({decoyCasts:[4,12,20],energy:[60,60,50,60]}).id,111300);
+assert.notEqual(step({elites:['提灯人'],decoyCasts:[4],energy:[60,60,50,60]}).id,111300);
 
 // 起控落在目标身上；真身在场时能吃的怪不控，真身不在才控。
 const start = step({monsters:[lamp]});
@@ -145,14 +145,15 @@ assert.notEqual(step({...second,boostCasts:{111500:[80],111600:[80]}}).id,111500
 const full = {...boost,books:[decoy,{...pool,used:2},{...bell,used:2},{...ten,used:3},sword]};
 assert.equal(step(full).reason,'十绝阵复放');
 assert.equal(step({...full,books:[decoy,{...pool,used:2},{...bell,used:2},{...ten,used:3,ready:false,cd:5},sword],energy:[25,60,60,60]}).action,'wait','火要留给十绝阵');
-assert.equal(step({...full,books:[decoy,{...pool,used:2},{...bell,used:2},{...ten,used:3,ready:false,cd:5},sword]}).id,110100);
+assert.equal(step({...full,books:[decoy,{...pool,used:2},{...bell,used:2},{...ten,used:3,ready:false,cd:5},sword],energy:[60,60,50,60]}).id,110100);
 // 两个万尸瀑正好差 10 秒：第一个倒计时剩 11.1 秒时放第二个，早了等，错过等下一圈。
 const align = left => step({...second,pools:[left]});
-assert.equal(align(11.12).id,111500);assert.equal(align(11.05).id,111500);
+assert.equal(align(11.32).id,111500);assert.equal(align(11.25).id,111500);
 assert.equal(align(11.5).reason,'等万尸瀑对准');assert.equal(align(11.5).fine,true);
 const cooling = (cd,left) => step({...second,books:second.books.map(b => b.id === 111500 ? {...b,ready:false,cd} : b),pools:[left]}).fine;
-assert.equal(cooling(0.5,11.6),true);assert.equal(cooling(0.5,13),undefined);assert.equal(cooling(5,16.1),undefined);
-for (const left of [3,8.5,10.9,11.2,13,19]) assert.notEqual(align(left).id,111500,'剩 '+left+' 秒');
+assert.equal(cooling(0.5,11.8),true);assert.equal(cooling(0.5,13),undefined);assert.equal(cooling(5,16.1),undefined);
+for (const left of [3,8.5,11.1,11.4,13,19]) assert.notEqual(align(left).id,111500,'剩 '+left+' 秒');
+assert.equal(step({...second,pools:[11.1],poolLag:1.1}).id,111500,'延迟按现场量的算');
 // 铜钱鬼剑、断佛手只换多余的符能：放完本系还剩 30；十绝阵冷却中也给它留火。
 const trade = (used,fire) => step({books:[{...sword,used}],energy:[fire,60,60,60]}).id;
 assert.equal(trade(0,31),110100);assert.equal(trade(1,45),undefined);assert.equal(trade(1,51),110100);
@@ -166,6 +167,13 @@ const wind = {books:[decoy,shuang,gale0()],decoyCasts:[97],energy:[60,60,60,35]}
 assert.equal(step({...wind,monsters:[lamp]}).id,111200);
 assert.equal(step({...wind,books:[decoy,shuang,{...gale0(),ready:false,cd:5}],monsters:[{...lamp,x:905}]}).id,111400,'先放得起 1 本控制书');
 assert.equal(step({...wind,books:[decoy,shuang,{...gale0(),ready:false,cd:5}],monsters:[{...lamp,x:905}],placed:[{id:111400,x:905,nextIn:10}]}).action,'wait');
+// 有两个风煞阵时控制书 2 本就够，水再多也不加；土富余时遣将阵多叠到 5 个，火留 20。
+const twin = {books:[shuang,{...gale0(),used:2}],galeCasts:[60,90],energy:[60,200,60,60],monsters:[{...lamp,x:905}]};
+assert.equal(step({...twin,placed:[{id:111400,x:905,nextIn:8}]}).id,111400);
+assert.equal(step({...twin,placed:[{id:111400,x:905,nextIn:8},{id:111400,x:905,nextIn:15}]}).action,'wait');
+const spare = (n,energy) => step({books:[decoy],elites:['提灯人'],decoyCasts:Array(n).fill(92),energy}).reason;
+assert.equal(spare(1,[40,60,70,60]),'土富余');assert.equal(spare(4,[40,60,70,60]),'土富余');
+assert.notEqual(spare(5,[40,60,70,60]),'土富余');assert.notEqual(spare(1,[25,60,70,60]),'土富余');assert.notEqual(spare(1,[40,60,50,60]),'土富余');
 // 控制书：同一处放够一整圈不再加；已有 4 本时先让第一轮十绝用符能，漏进来的怪例外。
 const laid = n => Array(n).fill({id:110600,x:600,nextIn:15});
 assert.equal(step({books:[qing],monsters:[lamp],placed:laid(2)}).id,110600);

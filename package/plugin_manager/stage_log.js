@@ -75,7 +75,7 @@ function createStageLog(g,modules){
   function damage(L){
     const st=L.world.statistics, get=k=>Number(st?.get?.(k,0))||0, out={};
     for(const b of L.snap?.books||[])out[b.id]=Math.round(get('SpecialCardDamage'+b.id));
-    for(const [k,name] of [['TotalDamage','总'],['CardDamage','符咒'],['PetDamage','鬼仆'],['AttackDamage','普攻'],['CardDamageEpic','法器']])out[name]=Math.round(get(k));
+    for(const [k,name] of [['TotalDamage','总'],['CardDamage','符咒'],['PetDamage','鬼仆'],['AttackDamage','普攻'],['CardDamageEpic','法器'],['BaseDamage','基地'],['FashionDamage','时装'],['DesireDamage','三尸'],['FlagDamage','战旗'],['StoreDamage','蓄伤']])out[name]=Math.round(get(k));
     return out;
   }
   // 主角属性和鬼仆，用来确认两局实力是否一样。
