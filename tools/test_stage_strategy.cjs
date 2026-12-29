@@ -162,7 +162,8 @@ assert.equal(step({...full,books:[qing,{...ten,used:3}],energy:[60,25,60,60],mon
 // 风煞阵没放完前，不让别的书动它的风；怪漏了例外。
 const wind = {books:[decoy,shuang,gale0()],decoyCasts:[97],energy:[60,60,60,35]};
 assert.equal(step({...wind,monsters:[lamp]}).id,111200);
-assert.equal(step({...wind,books:[decoy,shuang,{...gale0(),ready:false,cd:5}],monsters:[{...lamp,x:905}]}).action,'wait');
+assert.equal(step({...wind,books:[decoy,shuang,{...gale0(),ready:false,cd:5}],monsters:[{...lamp,x:905}]}).id,111400,'先放得起 1 本控制书');
+assert.equal(step({...wind,books:[decoy,shuang,{...gale0(),ready:false,cd:5}],monsters:[{...lamp,x:905}],placed:[{id:111400,x:905,nextIn:10}]}).action,'wait');
 // 控制书：同一处放够一整圈不再加；已有 4 本时先让第一轮十绝用符能，漏进来的怪例外。
 const laid = n => Array(n).fill({id:110600,x:600,nextIn:15});
 assert.equal(step({books:[qing],monsters:[lamp],placed:laid(2)}).id,110600);

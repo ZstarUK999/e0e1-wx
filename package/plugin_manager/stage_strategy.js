@@ -175,8 +175,8 @@ function planStageStep(s) {
   const urgent = m => m.x < (gale ? 700 : 500) || threat(m) >= 5;
   // 有了第一个遣将阵和两个风煞阵就能站住，第一轮十绝和增伤排在其余遣将阵、黄天令之前。
   const early = !spinning && !blowing && (!goal || casts.length > 0) ? round1.find(b => (b.cd || 0) <= 10) : null;
-  // 第一局实战：第二个风煞阵放下后就不再漏怪。第一个之前谁都不动它的风，第二个之前最多先放 1 本控制书。
-  const wind = blowing && (!gales.length || laidControls > 0) ? gale.cost : null;
+  // 第一局实战：第二个风煞阵放下后就不再漏怪。放完之前最多先放 1 本控制书（首只精英约 43 秒就到），其余的书不动它的风。
+  const wind = blowing && laidControls > 0 ? gale.cost : null;
   const reserve = (b,m) => sum(b.cost[EARTH] > 0 && base ? base.cost : first, !(gales.length && urgent(m)) && wind, laidControls >= CHAIN_READY && !urgent(m) && early?.cost);
   // 同一处的控制书合起来够盖一整圈就不再加（按目标实际被控的时长算，没抗性时青女 3 本、霜轮阵 4 本）；
   // 有两个风煞阵帮着晕，盖到九成就够，除非这一系的符能很多。
