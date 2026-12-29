@@ -3,7 +3,7 @@
 // 数值来自微信 78 版配置的满级（8 级）数据，未实战核对。快照给了 book.control 时以快照为准。
 // hits：能打到的目标；width：命中宽度；lead：施放到首次命中的估计延迟。
 // 改规则时更新：写进每局记录，复盘时按版本对比胜率。
-const STAGE_RULES = '20261229.7';
+const STAGE_RULES = '20261229.8';
 const EARTH = 2; // 符能和费用的顺序：火、水、土、风
 const STAGE_CONTROL = {
   110600:{kind:'ice',time:6,every:18,width:250,lead:0.8,hits:'all'},     // 青女
@@ -41,7 +41,9 @@ const GALE = 111200, GALE_CYCLE = 12, GALE_AWAKENED = 111220;
 // 门口落点，按各书允许的最右位置取，不超过控制中心 905。真身半宽 75，盖住 775～925，黄天令把怪吸到 905 就会撞上。
 const DOOR_X = 905, DOOR = {111300:850,110200:880,110500:872,111600:850,111500:880}; // 万尸瀑左右各约 90，放 880 才够得到 745～1000
 const doorX = id => DOOR[id] ?? DOOR_X;
-const OPEN_X = 500; // 没带风煞阵时，遣将阵和黄天令放半场
+// 天书放下后不会动，怪却会被挡回门口，所以一律优先放门口。没带风煞阵时，精英走过门口、门口的书够不着才在它那里补控制书，
+// 并尽量靠右，让退回来的怪也还打得到；离主角还远时最多补 2 本。
+const RESCUE_MARGIN = 50, RESCUE_MAX = 2;
 // 近身怪撞上遣将阵的真身会自毁，不用打。其余精英和首领只能控住再打。
 const STAGE_EATABLE = new Set(['牛头狱使','狸猫妖','玄伞魑','狱火马','刀锋蛛','冰甲蛛','血蕊树妖','赤晶石魈',
   '幽影蛇娘','幽影驹','画皮鬼','黄大仙','穿山甲']);
@@ -83,13 +85,14 @@ function planStageStep(s) {
 
   const gale = s.books.find(b => b.id === GALE); // 带了风煞阵就堵门
   const usable = (b,keep) => !!b?.ready && !!b.point && b.cost.every((n,i) => !n || n + (keep?.[i] || 0) <= s.energy[i]);
-  // 堵门时控制书都放在门口；只有目标漏到门口范围外才跟着目标放。
+  // 都放在门口；只有目标漏到门口范围外才跟着目标放。
   const aim = (b,m) => {
     const reach = (b.control || STAGE_CONTROL[b.id])?.width/2 || SCROLL_REACH;
-    return gale && Math.abs(m.x - doorX(b.id)) <= reach ? doorX(b.id) : m.x;
+    if (Math.abs(m.x - doorX(b.id)) <= reach) return doorX(b.id);
+    return gale || m.x > doorX(b.id) ? m.x : Math.min(doorX(b.id), m.x + Math.max(0,reach - RESCUE_MARGIN));
   };
   const cast = (b,reason,target) => ({action:'book', id:b.id, reason,
-    point:target ? {x:aim(b,target), y:b.point.y} : gale ? {x:doorX(b.id), y:b.point.y} : b.point, ...(target && {target:target.uid})});
+    point:target ? {x:aim(b,target), y:b.point.y} : {x:doorX(b.id), y:b.point.y}, ...(target && {target:target.uid})});
   const decoy = s.books.find(b => b.id === DECOY);
   const casts = s.decoyCasts || [];
   const monsters = s.monsters || [];
@@ -115,8 +118,6 @@ function planStageStep(s) {
   const gales = s.galeCasts || [];
   const galeGoal = !gale ? 0 : gale.skill >= GALE_AWAKENED ? 2 : 3;
   const blowing = gales.length < galeGoal;
-  const vortexGoal = !vortex ? 0 : gale || elites.some(stubborn) ? VORTEX_COUNT : 0;
-  const pulling = spins.length < vortexGoal;
   const spec = b => b.control || STAGE_CONTROL[b.id];
   // 接下来要放的十绝和增伤书，按先后排。全能吃的关先叠够遣将阵，第二轮往后排。
   const thick = casts.length >= Math.min(goal,3);
@@ -175,15 +176,16 @@ function planStageStep(s) {
     s.vortexes.every(x => m.x < x - VORTEX_REACH));
   if (stray && spins.length < VORTEX_COUNT + 2 && usable(vortex)) return cast(vortex,'补黄天令',stray);
 
-  // 前 3 个遣将阵和 4 个黄天令是堵门的底子，都吃土。没铺好之前，断佛手、石敢当这类耗土的书不能动用下一个的符能。
-  const base = spinning ? vortex : missing && casts.length < Math.min(goal,3) ? decoy : pulling ? vortex : null;
+  // 前 3 个遣将阵（牛头、药炉关还有 4 个黄天令）是堵门的底子，都吃土。没铺好之前，断佛手、石敢当这类耗土的书不能动用下一个的符能。
+  const base = spinning ? vortex : missing && casts.length < Math.min(goal,3) ? decoy : null;
   // 控制链立起来之后，再补控制书也不能挤掉第一轮十绝和增伤；怪漏了或还能在门口出手时例外。
   const laidControls = (s.placed || []).filter(p => p.id !== GALE).length;
   const urgent = m => m.x < (gale ? 700 : 500) || threat(m) >= 5;
-  // 有了第一个遣将阵和两个风煞阵就能站住，第一轮十绝和增伤排在其余遣将阵、黄天令之前。
+  // 有了第一个遣将阵和两个风煞阵就能站住，第一轮十绝和增伤排在其余遣将阵之前。
   const early = !spinning && !blowing && (!goal || casts.length > 0) ? round1.find(b => (b.cd || 0) <= 10) : null;
-  // 第一局实战：第二个风煞阵放下后就不再漏怪。放完之前最多先放 1 本控制书（首只精英约 43 秒就到），其余的书不动它的风。
-  const wind = blowing && laidControls > 0 ? gale.cost : null;
+  // 控不住时先放风煞阵：第一个没放之前，别的书都不动它的符能；第二个没放之前，最多先放 1 本控制书。
+  // 第一局实战：第二个风煞阵放下后就不再漏怪。
+  const wind = blowing && (!gales.length || laidControls > 0) ? gale.cost : null;
   const reserve = (b,m) => sum(b.cost[EARTH] > 0 && base ? base.cost : first, !(gales.length && urgent(m)) && wind, laidControls >= CHAIN_READY && !urgent(m) && early?.cost);
   // 同一处的控制书合起来够盖一整圈就不再加（按目标实际被控的时长算，没抗性时青女 3 本、霜轮阵 4 本）；
   // 有两个风煞阵帮着晕，放 2 本就够：省下的水给十绝阵和万尸瀑，实战两局 2 本时断控都在 1% 左右。
@@ -201,12 +203,15 @@ function planStageStep(s) {
     const every = spec(b).every, gap = (((p.nextIn - spec(b).lead) % every) + every) % every;
     return Math.min(gap,every - gap) < every/5;
   });
+  // 没带风煞阵：门口够不着的怪最多补 RESCUE_MAX 本，走近主角了例外。
+  const strays = (s.placed || []).filter(p => STAGE_CONTROL[p.id] && Math.abs(p.x - doorX(p.id)) > 1 && p.x < DOOR_X - 80).length;
+  const spent = (b,m) => !gale && m.x >= 500 && aim(b,m) < doorX(b.id) && strays >= RESCUE_MAX;
   let best = null, saving = null;
   for (const m of threats) {
     for (const b of controls) {
       const c = spec(b), gap = left(m) - c.lead - near;
       // 太早放会和现有控制重叠，浪费时长。允许 0.5 秒重叠换稳定接上；断控不到 1 秒就能接上时也不补。
-      if (gap > 0.5 || full(b,m) || crowded(b,m) || relayed(m,Math.max(left(m),c.lead + near) + 1)) continue;
+      if (gap > 0.5 || full(b,m) || spent(b,m) || crowded(b,m) || relayed(m,Math.max(left(m),c.lead + near) + 1)) continue;
       const time = holds(c,m);
       if (time < 1) continue;
       // 同一次出手能顺带控住的其他目标也计入收益。
@@ -227,9 +232,6 @@ function planStageStep(s) {
   if (missing && !casts.length && usable(decoy,first)) return cast(decoy,'第一个遣将阵');
   if (blowing && usable(gale,first) && phaseWait(gales,now,GALE_CYCLE,GALE_CYCLE/galeGoal) <= near) return cast(gale,'风煞堵门');
   if (best) return cast(best.b,left(best.m) > 0 ? '续控' : '起控',best.m);
-  // 真身能接上之后先补满黄天令，把怪吸到真身上；遣将阵再往 6 个加。
-  if (pulling && !spinning && thick && usable(vortex,sum(early?.cost, wind)) && phaseWait(spins,now,VORTEX_CYCLE,VORTEX_TIME) <= near)
-    return cast(vortex,'黄天令吸向真身');
   // 十绝和增伤：不动用控制链底子的符能；排在前面、马上能放的，后面的也不能抢它的。
   // 正缺控制时先把符能让给控制书；控制书已经够多时反过来。
   const rescue = saving && laidControls < CHAIN_READY && saving.b.cost;
@@ -241,17 +243,17 @@ function planStageStep(s) {
       return cast(b,b.id === TEN ? '十绝阵' : (b.used ? '增伤错相' : '增伤天书'));
     if (soon(b)) ahead = sum(ahead,b.cost);
   }
-  const due = missing && phaseIn <= near && !(thick && pulling);
+  const due = missing && phaseIn <= near;
   if (due && usable(decoy,sum(first,(early || thick) && queue.find(soon)?.cost))) return cast(decoy,casts.length < 3 ? '遣将阵错相' : '遣将阵加厚');
 
   // 给马上要用的书留符能：缺的控制书，和 10 秒内要放的遣将阵。其余符能交给伤害书。
   const keep = [0,0,0,0], held = [];
   const hold = b => { held.push(b.id); b.cost.forEach((n,i) => { keep[i] += n; }); };
-  if (spinning || pulling && thick) hold(vortex);
+  if (spinning) hold(vortex);
   if (blowing) hold(gale);
   queue.filter(soon).slice(0,2).forEach(hold);
   if (rescue) hold(saving.b);
-  if (missing && !(thick && pulling) && Math.max(decoy.cd || 0,phaseIn) <= 10) hold(decoy);
+  if (missing && Math.max(decoy.cd || 0,phaseIn) <= 10) hold(decoy);
   // 三本都到位后，十绝阵冷却好就继续放，不等下面给续控留的符能。
   const ten = s.books.find(b => b.id === TEN);
   if (ten && !queue.includes(ten)) {
@@ -262,7 +264,7 @@ function planStageStep(s) {
   else if (!saving && threats.length) {
     // 场上有要控的怪时，始终留得起一本最便宜的可用控制书续控。
     const total = b => b.cost.reduce((n,v) => n + v,0);
-    const next = controls.filter(b => !(b.cost[EARTH] > 0 && base) && (b.cd || 0) <= 5 && threats.some(m => !full(b,m) && holds(spec(b),m) >= 1))
+    const next = controls.filter(b => !(b.cost[EARTH] > 0 && base) && (b.cd || 0) <= 5 && threats.some(m => !full(b,m) && !spent(b,m) && holds(spec(b),m) >= 1))
       .sort((a,b) => total(a) - total(b))[0];
     if (next) hold(next);
   }
@@ -272,7 +274,8 @@ function planStageStep(s) {
     const laid = s.scrolls || [];
     // 第二张等第一张走到半圈再放，两轮易伤正好接上。
     const apart = p => !(p.nextIn >= 0) || Math.abs(p.nextIn - SCROLL_CYCLE/2) <= 4;
-    const under = laid.length < SCROLL_COUNT && threats.filter(m => left(m) > 0 &&
+    // 不追走远的怪，只等被控在门口的。
+    const under = laid.length < SCROLL_COUNT && threats.filter(m => left(m) > 0 && Math.abs(m.x - DOOR_X) <= SCROLL_REACH &&
       laid.every(p => Math.abs(p.x - m.x) > SCROLL_REACH || apart(p))).sort((a,b) => threat(b) - threat(a))[0];
     if (under) return cast(scroll,'消寒图接控制',under);
   }
@@ -282,14 +285,9 @@ function planStageStep(s) {
   // 土用不完时多放遣将阵，它每点符能的伤害在普通书里最高。火最紧，放完要留得下 20。
   if (decoy && casts.length >= goal && casts.length < DECOY_EXTRA && s.energy[EARTH] >= 60 && decoyWait(casts,now) <= near &&
       usable(decoy,keep.map((n,i) => i === 0 ? Math.max(n,20) : n))) return cast(decoy,'土富余');
-  // 没带风煞阵的普通关，黄天令只在吸得到怪时放：带了遣将阵就放真身旁边，否则放在精英最多的地方，同一处最多 4 个。
-  if (vortex && !vortexGoal && usable(vortex,keep)) {
-    const near = x => monsters.filter(m => m.inRange !== false && Math.abs(m.x - x) <= VORTEX_REACH);
-    const spot = decoy ? {x:OPEN_X} : monsters.filter(m => m.elite && m.inRange !== false)
-      .sort((a,b) => near(b.x).filter(m => m.elite).length - near(a.x).filter(m => m.elite).length)[0];
-    if (spot && near(spot.x).length && (s.vortexes || []).filter(x => Math.abs(x - spot.x) <= VORTEX_REACH).length < VORTEX_COUNT)
-      return cast(vortex,'黄天令聚怪',decoy ? undefined : spot);
-  }
+  // 没有牛头将军、吞生药炉的关，黄天令只用多出来的符能：风煞阵放完、门口吸得到怪时才放，最多 4 个。
+  if (vortex && !spinning && !blowing && spins.length < VORTEX_COUNT && usable(vortex,keep) && phaseWait(spins,now,VORTEX_CYCLE,VORTEX_TIME) <= near &&
+      monsters.some(m => m.inRange !== false && Math.abs(m.x - doorX(VORTEX)) <= VORTEX_REACH)) return cast(vortex,'黄天令聚怪');
   // 铜钱鬼剑、断佛手换符能。
   for (const b of s.books) {
     const e = REFUND[b.id];

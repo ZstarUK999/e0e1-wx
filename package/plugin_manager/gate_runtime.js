@@ -154,18 +154,10 @@ function createGateRuntime(g,modules,cc,lineType){
     }
     decide(j,comp,logic,now);
   }
-  // 推关落点：控制书跟目标；遣将阵和黄天令放同一处，被吸住的近身怪才撞得到真身；
-  // 伤害书先对准吞生药炉（会给别的怪回血），再放在最靠前的怪身上。
-  function stagePoint(action,snap){
-    const clamp=x=>({x:Math.max(30,Math.min(1000,x)),y:120});
-    if(action.target!=null)return clamp(action.point.x);
-    if(action.id===STAGE_DECOY || action.id===VORTEX)return clamp(snap.door?doorX(action.id):OPEN_X);
-    // 带了风煞阵时怪都堵在门口，常驻的伤害书也集中放门口。
-    if(snap.door)return clamp(doorX(action.id));
-    // 没带风煞阵时怪后期也大多被控在门口。万尸瀑常驻又最吃位置，不跟着某一只怪放。
-    if(action.id===POOL)return clamp(doorX(POOL));
-    const front=snap.monsters.filter(m=>m.inRange).sort((a,b)=>/吞生药炉$/.test(b.name)-/吞生药炉$/.test(a.name) || (b.elite-a.elite) || a.x-b.x)[0];
-    return front?clamp(front.x):null;
+  // 推关落点：一律门口；只有策略指定了目标（控制书救漏怪等）才用策略给的位置。
+  function stagePoint(action){
+    const x=action.target!=null?action.point.x:doorX(action.id);
+    return {x:Math.max(30,Math.min(1000,x)),y:120};
   }
   function decide(j,comp,logic,now){
     const w=j.world, type=j.type, {helper}=modules, data=modules.cfg;
@@ -212,9 +204,9 @@ function createGateRuntime(g,modules,cc,lineType){
     if(j.stage)Object.assign(snap,{mode:'stage',now,door:books.some(b=>b.id===GALE)},stage.read(j,{w,ctx,hero,now}));
     const action=j.stage?planStageStep(snap):planPveStep(snap);
     if(j.stage && action.action==='book'){
-      const b=books.find(x=>x.id===action.id), p=stagePoint(action,snap);
+      const b=books.find(x=>x.id===action.id), p=stagePoint(action);
       // 目标脚下放不了就用出怪口的默认落点，不空等。
-      if(p && logic.canUseSpecialCard(b.id,b.skill,fix(b.skill,p)))b.point=p;
+      if(logic.canUseSpecialCard(b.id,b.skill,fix(b.skill,p)))b.point=p;
       action.point=b.point;
       j.stage.aim=b.point?.x;
     }
