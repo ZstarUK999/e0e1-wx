@@ -25,10 +25,12 @@ function createStageLog(g){
     const L=j.log={id:Date.now()+'-'+(Number(stage?.id)||0),world:w,units:new Map(),count:0,small:{},leaks:{},hits:{},killer:new Map(),
       dead:[],casts:{},hp:null,hpSaid:null,lastSample:-Infinity,off:[]};
     guard(L,()=>{
-      const on=(key,fn)=>{const s=w.battleSignal?.[key];if(s?.on){const h=(...a)=>guard(L,()=>fn(...a));s.on(h,L);L.off.push(()=>s.off?.(h,L));}};
-      on('$dead',(e,_,why)=>{if(e?.compMonster && !L.dead.some(d=>d.e===e))L.dead.push({e,x:e.transform?.position?.x,strike:why===2 || e.compDead?.strike===true});});
+      const on=(key,fn,first)=>{const s=w.battleSignal?.[key];if(s?.on){const h=(...a)=>guard(L,()=>fn(...a));s.on(h,L,first);L.off.push(()=>s.off?.(h,L));}};
+      // 小鬼自爆后马上销毁，名字和编号要当场存下。
+      on('$dead',(e,_,why)=>{if(e?.compMonster && !L.dead.some(d=>d.uid===e.uuid))L.dead.push({uid:e.uuid,name:name(e),elite:strong(e),x:e.transform?.position?.x,strike:why===2 || e.compDead?.strike===true});});
       on('$killBySkill',(a,b,skill,ctx,at,target)=>{if(target?.compMonster)L.killer.set(target.uuid,skill);});
-      on('battleQuitSignal',()=>{L.quit=true;});
+      // 游戏自己的退出处理会当场发结算，要排在它前面。
+      on('battleQuitSignal',()=>{L.quit=true;},1);
       push(L,'open',{wall:Date.now(),rules:STAGE_RULES,stage:stage?.id,name:stage?.stageName,waves:stage?.phase?.length,hard:o.hardLevel});
     });
   }
@@ -40,6 +42,23 @@ function createStageLog(g){
     });
   }
   function wave(w){return (w.statistics?.get?.('PassedPhaseIndex',0)||0)+1;}
+  // 阵亡和掉血。结算前也要补一次，否则撞死主角的最后一击记不到。
+  function settle(L,hero,monsters){
+    for(const d of L.dead.splice(0)){
+      const u=L.units.get(d.uid)||{}, how=!d.strike?'打死':d.x<=HERO_NEAR?'撞主角':'撞真身';
+      if(d.elite)push(L,'dead',{n:u.n,name:d.name,x:round(d.x,0),how,skill:d.strike?undefined:L.killer.get(d.uid),min:round(u.min,0)});
+      else{L.small[how]=(L.small[how]||0)+1;if(how==='撞主角')L.hits[d.name]=(L.hits[d.name]||0)+1;}
+      L.units.delete(d.uid);L.killer.delete(d.uid);
+    }
+    const hp=hero?.compLife?.current, max=hero?.compLife?.max;
+    if(!Number.isFinite(hp) || !(max>0))return;
+    L.hp=hp/max;
+    if(L.hpSaid==null || L.hp>L.hpSaid)L.hpSaid=L.hp;
+    // 每掉 2% 记一次，附最靠前的几只怪。
+    if(L.hpSaid-L.hp>=0.02 || hp<=0 && L.hpSaid>0){
+      push(L,'hurt',{hp:round(L.hp*100),loss:round((L.hpSaid-L.hp)*100),front:front(monsters)});L.hpSaid=L.hp;
+    }
+  }
   // 每次轮询：精英出场、控制接续、漏怪、掉血、阵亡。
   function watch(j,now,ctx,hero,read){
     const L=j.log;
@@ -76,21 +95,7 @@ function createStageLog(g){
           }
         }
       }
-      for(const d of L.dead.splice(0)){
-        const u=L.units.get(d.e.uuid)||{}, how=!d.strike?'打死':d.x<=HERO_NEAR?'撞主角':'撞真身';
-        if(strong(d.e))push(L,'dead',{n:u.n,name:name(d.e),x:round(d.x,0),how,skill:d.strike?undefined:L.killer.get(d.e.uuid),min:round(u.min,0)});
-        else{L.small[how]=(L.small[how]||0)+1;if(how==='撞主角')L.hits[name(d.e)]=(L.hits[name(d.e)]||0)+1;}
-        L.units.delete(d.e.uuid);L.killer.delete(d.e.uuid);
-      }
-      const hp=hero?.compLife?.current, max=hero?.compLife?.max;
-      if(Number.isFinite(hp) && max>0){
-        L.hp=hp/max;
-        if(L.hpSaid==null || L.hp>L.hpSaid)L.hpSaid=L.hp;
-        // 每掉 2% 记一次，附最靠前的几只怪。
-        if(L.hpSaid-L.hp>=0.02 || hp<=0 && L.hpSaid>0){
-          push(L,'hurt',{hp:round(L.hp*100),loss:round((L.hpSaid-L.hp)*100),front:front(monsters)});L.hpSaid=L.hp;
-        }
-      }
+      settle(L,hero,monsters);
       if(L.snap && now-L.lastSample>=STAGE_LOG_EVERY){
         L.lastSample=now;
         const s=L.snap;
@@ -127,10 +132,10 @@ function createStageLog(g){
     const L=j.log;
     if(!L || L.ended)return;
     guard(L,()=>{
-      const w=L.world, phase=w.options.stageConfig?.phase||[], cleared=phase.indexOf(w.statistics?.get?.('MaxWave',0))+1;
-      // 结算可能早于最后一次轮询，血量现读。
-      const life=w.getHeroByHeroIndex?.(j.hero)?.compLife, hp=life?.max>0?life.current/life.max:L.hp;
-      push(L,'end',{win,quit:L.quit||undefined,why,wave:wave(w),cleared,waves:phase.length,hp:round(hp*100),casts:L.casts,small:L.small,
+      const w=L.world, hero=w.getHeroByHeroIndex?.(j.hero);
+      settle(L,hero,L.lastMonsters||[]);
+      const phase=w.options.stageConfig?.phase||[], cleared=phase.indexOf(w.statistics?.get?.('MaxWave',0))+1;
+      push(L,'end',{win,quit:L.quit||undefined,why,wave:wave(w),cleared,waves:phase.length,hp:round(L.hp*100),casts:L.casts,small:L.small,
         smallLeaks:L.leaks,smallHits:L.hits,fullLoss:j.stats?.fullLoss,stopped:j.stopReason||undefined,
         alive:front([...(L.lastMonsters||[])])});
     });

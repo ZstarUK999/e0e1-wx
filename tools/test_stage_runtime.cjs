@@ -139,6 +139,8 @@ function setup(books,{type=1,enemies=[],canUse=()=>true}={}){
   lamp.compBuffTags.isFrozen=true;lamp.compBuffAssistant.buffs=[{cfg:{tag:1},time:1,endCond:[{time:4}]}];t.tick();
   handlers.$dead(imp,imp,2);handlers.$dead(lamp,lamp,1);handlers.$killBySkill(null,null,111100,null,null,lamp);
   t.ctx.pickupMonsters=[horse];t.tick();t.tick();
+  // 最后一击：小鬼撞死主角后立即销毁，结算紧跟着到，中间没有轮询。
+  const last={...imp,uuid:78,compMonster:{config:{type:0,name:'小鬼'}}};handlers.$dead(last,last,2);last.compMonster=undefined;last.uuid='';
   life.current=0;handlers.battleResultSignal(t.world,{isWin:false});
   t.api.close(t.b,'解绑');
   const rows=t.g.__e0e1StageLog.items, of=e=>rows.filter(r=>r.e===e);
@@ -150,12 +152,16 @@ function setup(books,{type=1,enemies=[],canUse=()=>true}={}){
   assert.ok(of('free').some(r=>r.name==='精英·提灯人' && r.books.length===2));
   assert.equal(of('held')[0].by,'冰冻');
   assert.deepEqual([of('leak')[0].name,of('leak')[0].x],['鬼将·狱火马',250]);
-  assert.equal(of('hurt')[0].loss,10);
+  assert.deepEqual([...of('hurt').map(r=>r.loss)],[10,90]);
   assert.deepEqual([of('dead')[0].how,of('dead')[0].skill],['打死',111100]);
   assert.equal(of('end').length,1);
-  assert.deepEqual([of('end')[0].win,of('end')[0].hp,of('end')[0].smallHits['小鬼'],of('end')[0].alive[0][0]],[false,0,1,'鬼将·狱火马']);
+  assert.deepEqual([of('end')[0].win,of('end')[0].hp,of('end')[0].smallHits['小鬼'],of('end')[0].alive[0][0]],[false,0,2,'鬼将·狱火马']);
   assert.ok(of('state').length>=1);
   if(process.env.STAGE_LOG_OUT)fs.writeFileSync(process.env.STAGE_LOG_OUT,JSON.stringify(rows));
+  const q=setup([110600]);let order=[];
+  q.world.battleSignal.battleQuitSignal={on(f,o,first){order.push(first);q.quit=()=>f.call(o);},off(){}};
+  q.tick();q.quit();q.api.close(q.b,'解绑');
+  assert.deepEqual(order,[1]);assert.equal(q.g.__e0e1StageLog.items.at(-1).quit,true);
   const bad=setup([110600],{enemies:[monster(2003,640)]});
   bad.world.getHeroByHeroIndex=()=>({compAttributes:new Map(),get compLife(){throw Error('x');}});
   bad.tick();bad.tick();assert.equal(bad.casts.length>0,true);
