@@ -165,7 +165,7 @@ function setup(books,{type=1,enemies=[],canUse=()=>true}={}){
   assert.deepEqual([of('leak')[0].name,of('leak')[0].x],['鬼将·狱火马',250]);
   assert.deepEqual([...of('hurt').map(r=>r.loss)],[10,90]);
   assert.deepEqual([of('dead')[0].how,of('dead')[0].skill],['打死',111100]);
-  assert.deepEqual({...of('hurt')[0].from},{自损:4,怪物10006:6});
+  assert.deepEqual({...of('hurt')[0].from},{自损或其他:4,怪物10006:6});
   assert.deepEqual([of('end')[0].damage[110600],of('end')[0].damage.总,of('state')[0].damage.鬼仆],[300,1000,200]);
   assert.equal(of('deck')[0].attrs.ATK_V,500);assert.deepEqual(Object.keys(own),[],'解绑时撤掉主角监听');
   assert.equal(of('end').length,1);

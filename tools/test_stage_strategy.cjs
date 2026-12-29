@@ -150,6 +150,8 @@ assert.equal(step({...full,books:[decoy,{...pool,used:2},{...bell,used:2},{...te
 const align = left => step({...second,pools:[left]});
 assert.equal(align(11.12).id,111500);assert.equal(align(11.05).id,111500);
 assert.equal(align(11.5).reason,'等万尸瀑对准');assert.equal(align(11.5).fine,true);
+const cooling = (cd,left) => step({...second,books:second.books.map(b => b.id === 111500 ? {...b,ready:false,cd} : b),pools:[left]}).fine;
+assert.equal(cooling(0.5,11.6),true);assert.equal(cooling(0.5,13),undefined);assert.equal(cooling(5,16.1),undefined);
 for (const left of [3,8.5,10.9,11.2,13,19]) assert.notEqual(align(left).id,111500,'剩 '+left+' 秒');
 // 铜钱鬼剑、断佛手只换多余的符能：放完本系还剩 30；十绝阵冷却中也给它留火。
 const trade = (used,fire) => step({books:[{...sword,used}],energy:[fire,60,60,60]}).id;

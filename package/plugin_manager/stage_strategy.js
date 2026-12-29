@@ -157,6 +157,9 @@ function planStageStep(s) {
   const sum = (...costs) => [0,1,2,3].map(i => costs.reduce((n,c) => n + (c?.[i] || 0),0));
   // 第二个万尸瀑：对准的那一刻最优先，前 1.2 秒不做别的动作，免得错过。
   const second = !round1.length && round2.find(b => b.id === POOL);
+  // 它冷却 30 秒，最早一次对准正好也是放下后 30 秒：冷却的最后 1.2 秒就开始逐帧等，否则常常错过、多等一圈。
+  if (second && second.cd > 0 && second.cd <= 1.2 && second.cost.every((n,i) => n + (blowing ? gale.cost[i] : 0) <= s.energy[i]) &&
+      Math.abs((poolLeft ?? Infinity) - POOL_AT - second.cd) <= POOL_SLIP) return {...wait('等万尸瀑对准'),fine:true};
   if (second && usable(second,sum(blowing && gale.cost)) && !(second.cd > 0)) {
     if (poolWait() <= POOL_EARLY) return cast(second,'万尸瀑错开半圈');
     // fine：这段时间每个逻辑帧都判断，不受 130 毫秒间隔限制。

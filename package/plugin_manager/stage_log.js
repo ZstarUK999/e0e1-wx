@@ -67,8 +67,8 @@ function createStageLog(g,modules){
     let last=null;
     const add=(from,n)=>{for(const box of [L.taken,L.takenAll])box[from]=(box[from]||0)+n;};
     const on=(key,fn)=>{const s=sig[key];if(s?.on){const h=(...a)=>guard(L,()=>fn(...a));s.on(h,L);L.off.push(()=>s.off?.(h,L));}};
-    on('$charHpChange',(delta,now,max)=>{last=null;if(delta<0 && max>0){last=-delta/max*100;add('自损',last);}});
-    on('$SkillDamageBear',id=>{if(last!=null){add('自损',-last);add('怪物'+id,last);last=null;}});
+    on('$charHpChange',(delta,now,max)=>{last=null;if(delta<0 && max>0){last=-delta/max*100;add('自损或其他',last);}});
+    on('$SkillDamageBear',id=>{if(last!=null){add('自损或其他',-last);add('怪物'+id,last);last=null;}});
   }
   const shares=box=>Object.fromEntries(Object.entries(box).map(([k,n])=>[k,round(n)]).filter(([,n])=>n>0));
   // 游戏自己按书累计的实际扣血，不含溢出和护盾；增伤书给别人加的伤害算在别的书上。
