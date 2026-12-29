@@ -11,7 +11,7 @@ const base = {type:1,mode:'stage',localPve:true,running:true,now:100,remaining:9
   actionSeconds:0.4,energy:[60,60,60,60],books:[decoy,qing,shuang,hand,pipa,damage],cards:[],monsters:[],
   elites:['精英·提灯人','鬼将·狱火马'],decoyCasts:[76,84,92]};
 const step = patch => plan({...base,...patch});
-const mob = (name,x={}) => ({uid:name,name,elite:true,x:600,...x});
+const mob = (name,x={}) => ({uid:name,name,elite:true,x:905,...x});
 const lamp = mob('精英·提灯人'), horse = mob('精英·狱火马');
 
 // 范围与让出控制。
@@ -37,7 +37,7 @@ assert.notEqual(step({elites:['提灯人'],decoyCasts:[4],energy:[60,60,50,60]})
 
 // 起控落在目标身上；真身在场时能吃的怪不控，真身不在才控。
 const start = step({monsters:[lamp]});
-assert.equal(start.reason,'起控');assert.equal(start.target,'精英·提灯人');assert.equal(start.point.x,600);
+assert.equal(start.reason,'起控');assert.equal(start.target,'精英·提灯人');assert.equal(start.point.x,905);
 assert.notEqual(step({monsters:[horse],decoyLeft:5}).reason,'起控');
 assert.equal(step({monsters:[horse]}).reason,'起控');
 // 首领不能吃，真身在场也要控。
@@ -46,7 +46,7 @@ assert.equal(step({monsters:[mob('守坟将军',{boss:true})],decoyLeft:5}).reas
 // 续控：剩余时间长不放，快断了才放；已放下的书接得上就不再放。
 assert.notEqual(step({monsters:[{...lamp,iceLeft:4}]}).reason,'续控');
 assert.equal(step({monsters:[{...lamp,iceLeft:1.5}]}).reason,'续控');
-const relay = {id:110600,x:600,nextIn:1};
+const relay = {id:110600,x:905,nextIn:1};
 assert.notEqual(step({monsters:[{...lamp,iceLeft:1.5}],placed:[relay]}).reason,'续控');
 assert.equal(step({monsters:[{...lamp,iceLeft:1.5}],placed:[{...relay,nextIn:9}]}).reason,'续控');
 assert.equal(step({monsters:[{...lamp,iceLeft:1.5}],placed:[{...relay,x:100}]}).reason,'续控');
@@ -82,7 +82,7 @@ const two = {books:[shuang,{...hand,cost:[0,0,40,0],control:{kind:'stun',time:6,
 const bull = mob('牛头将军');
 assert.equal(step({...two,monsters:[{...bull,lastControl:'ice'}]}).id,110200);
 assert.equal(step({...two,monsters:[{...bull,lastControl:'stun'}]}).id,111400);
-assert.equal(step({...two,monsters:[lamp,{...horse,x:620}],decoyLeft:5}).id,110200);
+assert.equal(step({...two,monsters:[lamp,{...horse,x:900}],decoyLeft:5}).id,110200);
 
 // 提灯人放技能时击退打断；威胁高的先控。
 assert.equal(step({monsters:[{...lamp,casting:true}]}).id,110400);
@@ -93,33 +93,68 @@ const scroll = book(111800,[20,20,0,0]);
 const chill = {books:[qing,scroll],monsters:[{...lamp,iceLeft:4}]};
 assert.equal(step({...chill,monsters:[{...lamp,immuneIce:true}]}).action,'wait');
 const under = step(chill);
-assert.equal(under.reason,'消寒图接控制');assert.equal(under.point.x,600);
+assert.equal(under.reason,'消寒图接控制');assert.equal(under.point.x,905);
 // 最多 2 张；同一处的第二张等第一张走到半圈再放。
-assert.equal(step({...chill,scrolls:[{x:650,nextIn:28}]}).action,'wait');
-assert.equal(step({...chill,scrolls:[{x:650,nextIn:15}]}).id,111800);
+assert.equal(step({...chill,scrolls:[{x:905,nextIn:28}]}).action,'wait');
+assert.equal(step({...chill,scrolls:[{x:905,nextIn:15}]}).id,111800);
 assert.equal(step({...chill,scrolls:[{x:300,nextIn:28}]}).id,111800);
-assert.equal(step({...chill,scrolls:[{x:650,nextIn:15},{x:650,nextIn:1}]}).action,'wait');
+assert.equal(step({...chill,scrolls:[{x:905,nextIn:15},{x:905,nextIn:1}]}).action,'wait');
 assert.equal(step({...chill,energy:[60,50,60,60]}).action,'wait');
 // 石敢当打不到空中。
 assert.equal(step({books:[book(110800,[10,0,20,10])],monsters:[mob('飞尸',{air:true})]}).action,'wait');
 
 // 风煞堵门：两仪或更高只放 2 个、错开 6 秒，更低放 3 个；控制书集中在门口，漏进来的才跟着放。
 const gale = skill => ({...feng,skill});
-const door = {books:[decoy,gale(111220),qing,vortex,damage],decoyCasts:[76,84,92],galeCasts:[],vortexCasts:[],elites:['精英·提灯人','精英·狱火马']};
+const door = {books:[decoy,gale(111223),qing,vortex,damage],decoyCasts:[76,84,92],galeCasts:[],vortexCasts:[],elites:['精英·提灯人','精英·狱火马']};
 assert.equal(step(door).reason,'风煞堵门');
 assert.equal(step({...door,galeCasts:[70]}).id,111200,'30 秒后相位差 6 秒，直接放');
 assert.notEqual(step({...door,galeCasts:[88]}).id,111200,'同相位先等');
-assert.notEqual(step({...door,galeCasts:[60,90]}).id,111200,'两仪最多 2 个');
+assert.notEqual(step({...door,galeCasts:[60,90]}).id,111200,'三合最多 2 个');
 assert.equal(step({...door,books:[gale(111207)],galeCasts:[56,60]}).id,111200,'没到两仪放 3 个');
 assert.notEqual(step({...door,books:[gale(111207)],galeCasts:[60,64,68]}).id,111200);
 const shut = {...door,galeCasts:[60,90],vortexCasts:[0,30,60,90],vortexes:[905]};
 const near = step({...shut,monsters:[mob('精英·提灯人',{x:960})]});
 assert.equal(near.id,110600);assert.equal(near.point.x,905);
 assert.equal(step({...shut,monsters:[mob('精英·提灯人',{x:600})]}).point.x,600);
-// 真身接上后补黄天令，补满再把遣将阵往 6 个加。
-assert.equal(step({...door,...all,galeCasts:[60,90]}).reason,'黄天令吸向真身');
+// 没有牛头、药炉的关，黄天令排在最后：风煞阵没放完不放，遣将阵先加厚，符能有富余、门口有怪才放。
+assert.equal(step({...door,...all,galeCasts:[60,90]}).reason,'遣将阵加厚');
+const rich = {books:[gale(111223),vortex],decoyCasts:[],elites:['精英·提灯人'],vortexCasts:[],monsters:[{...lamp,iceLeft:5}]};
+assert.notEqual(step({...rich,galeCasts:[]}).id,111700);
+assert.notEqual(step({...rich,galeCasts:[95],books:[{...gale(111223),ready:false,cd:20},vortex]}).id,111700,'风煞阵冷却时也不先放黄天令');
+// 风煞阵按觉醒档位放：两仪先 2 个，还漏补第 3 个；三合 2 个；1～7 级没有眩晕，放下第一本控制书后再铺 3 个。
+{
+  const at = (skill,x) => step({books:[{...feng,skill},qing],elites:['提灯人'],decoyCasts:[],energy:[60,60,60,60],...x});
+  const calm = {books:[{...feng,skill:111220},qing,book(111100,[10,10,10,10],{ready:false,cd:5})],monsters:[{...lamp,iceLeft:9}],galeCasts:[60]};
+  assert.equal(at(111220,{galeCasts:[]}).id,111200);
+  assert.equal(at(111220,{...calm,galeCasts:[58]}).id,111200,'两仪：第 2 个不等漏怪');
+  assert.equal(at(111220,{galeCasts:[60,66],monsters:[{...lamp,x:700,iceLeft:9}]}).id,111200,'两仪：还漏就补第 3 个');
+  assert.notEqual(at(111220,{galeCasts:[60,66],monsters:[{...lamp,uid:'d',name:'精英·稻草人',x:640,iceLeft:9}]}).id,111200);
+  assert.notEqual(at(111223,{galeCasts:[60,66],monsters:[{...lamp,x:700,iceLeft:9}]}).id,111200,'三合最多 2 个');
+  assert.equal(at(111206,{monsters:[lamp]}).id,110600,'没有眩晕时先放真能控的');
+  const weak = {monsters:[{...lamp,iceLeft:9}],placed:[{id:110600,x:905,nextIn:5}]};
+  assert.equal(at(111206,{...weak,galeCasts:[]}).id,111200);
+  assert.notEqual(at(111206,{...weak,galeCasts:[60,64,68]}).id,111200,'最多 3 个');
+  assert.equal(at(111206,{monsters:[lamp],placed:[{id:111200,x:905,nextIn:0.5}]}).id,110600,'没有眩晕的风煞阵不算接得上');
+}
+assert.equal(step({...rich,galeCasts:[60,90]}).reason,'富余输出');
+assert.notEqual(step({...rich,galeCasts:[60,90],books:[gale(111223),vortex,{...qing,ready:false,cd:2}],monsters:[]}).id,111700);
+assert.equal(step({...rich,elites:['精英·牛头将军'],galeCasts:[]}).reason,'先铺黄天令','牛头关黄天令仍最先');
+// 怪控不住、第一个风煞阵还差符能时，冰冻书不抢它的水和风。
+const loose1 = {books:[gale(111223),shuang],monsters:[lamp],elites:['精英·提灯人'],decoyCasts:[]};
+assert.equal(step({...loose1,energy:[60,60,60,25]}).action,'wait');
+assert.equal(step({...loose1,energy:[60,60,60,30]}).id,111200);
 assert.equal(step({...shut,...all,decoyCasts:[4,12,20]}).reason,'遣将阵加厚');
-assert.equal(step({...shut,books:[gale(111220),vortex],decoyCasts:[4,12,20]}).action,'wait','黄天令铺满后不再当伤害书放');
+assert.equal(step({...shut,books:[gale(111223),vortex],decoyCasts:[4,12,20]}).action,'wait','门口没怪不放黄天令');
+// 富余输出：用户截图的符能（火46 水0 土50 风33），缺水的书卡着时，黄天令和火焰山照样放；十绝阵只差一点时仍先留给它。
+{
+  const fire = book(110500,[20,0,20,0]), late = {elites:['精英·提灯人'],decoyCasts:[4],galeCasts:[60,90],vortexCasts:[0,10,20,30],
+    monsters:[{...lamp,iceLeft:5}],boostCasts:{111500:[50,60]}};
+  const books = [{...gale(111223),used:2},{...vortex,used:4},{...fire,used:4},shuang,{...book(111100,[10,10,10,10]),used:5}];
+  assert.equal(step({...late,books,energy:[46,0,50,33]}).reason,'富余输出');
+  assert.equal(step({...late,books,energy:[46,0,50,33],vortexCasts:Array(8).fill(0)}).id,110500,'黄天令够 8 个后换火焰山');
+  assert.equal(step({...late,books:[{...vortex,used:4},{...book(111100,[10,10,10,10]),used:5}],energy:[15,8,25,15]}).action,'wait');
+  assert.notEqual(step({...late,galeCasts:[95],books:[{...gale(111223),ready:false,cd:20},fire],energy:[60,60,60,60]}).id,110500,'风煞阵没放完不放');
+}
 // 门口先控射程 1100 的。
 assert.equal(step({...shut,monsters:[mob('精英·提灯人',{x:960}),mob('精英·稻草人',{x:700})]}).target,'精英·稻草人');
 
@@ -131,7 +166,7 @@ assert.equal(step({...held,monsters:[]}).reason,'伤害轮放');
 assert.notEqual(step({...all,books:[{...decoy,ready:false,cd:5},damage],energy:[60,60,35,60],decoyCasts:[76]}).action,'book');
 
 // 十绝和增伤：控制链先立，再依次放傩戏铃、万尸瀑、十绝阵，铜钱鬼剑只用剩下的；万尸瀑、傩戏铃最多 2 个。
-function gale0() { return book(111200,[0,10,0,30],{skill:111220}); }
+function gale0() { return book(111200,[0,10,0,30],{skill:111223}); }
 const ten = book(111100,[10,10,10,10]), pool = book(111500,[0,20,10,10]), bell = book(111600,[0,10,0,30]), sword = book(110100,[20,0,0,0]);
 const boost = {books:[decoy,qing,pool,bell,ten,sword],monsters:[]};
 assert.equal(step(boost).id,111500);
@@ -165,8 +200,8 @@ assert.equal(step({...full,books:[qing,{...ten,used:3}],energy:[60,25,60,60],mon
 // 风煞阵没放完前，不让别的书动它的风；怪漏了例外。
 const wind = {books:[decoy,shuang,gale0()],decoyCasts:[97],energy:[60,60,60,35]};
 assert.equal(step({...wind,monsters:[lamp]}).id,111200);
-assert.equal(step({...wind,books:[decoy,shuang,{...gale0(),ready:false,cd:5}],monsters:[{...lamp,x:905}]}).id,111400,'先放得起 1 本控制书');
-assert.equal(step({...wind,books:[decoy,shuang,{...gale0(),ready:false,cd:5}],monsters:[{...lamp,x:905}],placed:[{id:111400,x:905,nextIn:10}]}).action,'wait');
+assert.equal(step({...wind,galeCasts:[95],books:[decoy,shuang,{...gale0(),ready:false,cd:5}],monsters:[{...lamp,x:905}]}).id,111400,'先放得起 1 本控制书');
+assert.equal(step({...wind,galeCasts:[95],books:[decoy,shuang,{...gale0(),ready:false,cd:5}],monsters:[{...lamp,x:905}],placed:[{id:111400,x:905,nextIn:10}]}).action,'wait');
 // 有两个风煞阵时控制书 2 本就够，水再多也不加；土富余时遣将阵多叠到 5 个，火留 20。
 const twin = {books:[shuang,{...gale0(),used:2}],galeCasts:[60,90],energy:[60,200,60,60],monsters:[{...lamp,x:905}]};
 assert.equal(step({...twin,placed:[{id:111400,x:905,nextIn:8}]}).id,111400);
@@ -177,16 +212,48 @@ assert.notEqual(spare(5,[40,60,70,60]),'土富余');assert.notEqual(spare(1,[25,
 // 没带风煞阵：黄天令只放在吸得到怪的地方，同一处最多 4 个；没怪不放。
 const pull = x => step({books:[vortex],elites:['提灯人'],decoyCasts:[],...x});
 assert.equal(pull({}).action,'wait');
-const lured = pull({monsters:[{...lamp,x:300},{...lamp,uid:'b',x:960},{...lamp,uid:'c',x:940}]});
-assert.equal(lured.id,111700);assert.ok(lured.point.x >= 940);
-assert.equal(pull({monsters:[{...lamp,x:960}],vortexes:[950,950,950,950]}).action,'wait');
+const lured = pull({monsters:[{...lamp,x:300},{...lamp,uid:'b',x:960}]});
+assert.equal(lured.id,111700);assert.equal(lured.point.x,905);
+assert.equal(pull({monsters:[{...lamp,x:300}]}).action,'wait');
+assert.equal(pull({monsters:[{...lamp,x:960}],vortexCasts:Array(8).fill(0)}).action,'wait');
+// 没带风煞阵也优先放门口；精英走过门口、够不着才补，尽量靠右，最多 3 本，走近主角例外。
+const loose = (x,placed=[]) => step({books:[shuang],monsters:[{...lamp,x}],placed});
+assert.equal(loose(960).point.x,905);assert.equal(loose(790).point.x,905);
+assert.equal(loose(760).point.x,835);assert.equal(loose(600).point.x,675);
+const mid = [{id:111400,x:700,nextIn:3},{id:111400,x:700,nextIn:9},{id:111400,x:700,nextIn:15}];
+assert.equal(loose(600,mid).action,'wait');assert.equal(loose(450,mid).point.x,525);assert.equal(loose(905,mid).point.x,905);
 const beside = x => step({books:[{...decoy,ready:false,cd:20},vortex],elites:['提灯人'],decoyCasts:[92],monsters:[{...lamp,x,iceLeft:5}]}).id;
-assert.equal(beside(520),111700);assert.notEqual(beside(900),111700);
+assert.equal(beside(900),111700);assert.equal(beside(520),111700,'没带控制书：跟到精英最密处');assert.notEqual(beside(450),111700,'不追 500 以内');
+// 稻草人停在门口里面：控制书放它脚下，不占补控名额；没带风煞阵时伤害书跟到精英最密处。带眩晕的风煞阵时伤害书仍放门口。
+{
+  const straw = {...mob('精英·稻草人'),x:640};
+  assert.equal(step({books:[shuang],monsters:[straw],placed:mid.map(p => ({...p,x:790}))}).point.x,640);
+  const hit = (books,monsters) => step({books,elites:['精英·稻草人'],decoyCasts:[],galeCasts:[60,90],energy:[60,60,60,60],monsters}).point.x;
+  const ten = book(111100,[10,10,10,10]), cold = {...shuang,ready:false,cd:20};
+  assert.equal(hit([ten,cold],[{...straw,iceLeft:9},{...straw,uid:'e',x:660,iceLeft:9}]),660);
+  assert.equal(hit([ten,cold],[{...lamp,x:960,iceLeft:9}]),905);
+  assert.equal(hit([ten,cold,gale(111223)],[{...straw,iceLeft:9}]),905);
+}
+// 十绝阵多留符能：带眩晕风煞阵时，冷却剩 10 秒内留 2 本、30 秒内留 1 本，富余输出不能动；没带风煞阵不多留。
+{
+  const fire = {...book(110500,[20,0,20,0]),used:1}, lag = cd => ({...book(111100,[10,10,10,10]),used:5,ready:false,cd});
+  const bank = (cd,energy,extra=[{...gale(111223),used:2}]) => step({books:[fire,lag(cd),...extra],elites:['提灯人'],decoyCasts:[],galeCasts:[60,90],energy}).id;
+  assert.notEqual(bank(5,[35,60,35,60]),110500);assert.equal(bank(5,[40,60,40,60]),110500);
+  assert.equal(bank(20,[35,60,35,60]),110500);assert.notEqual(bank(20,[25,60,25,60]),110500);
+  assert.equal(bank(5,[35,60,35,60],[]),110500);
+}
+// 没有眩晕的风煞阵：第一本控制书和风煞阵之后先铺黄天令，不等富余。
+assert.equal(step({books:[{...feng,skill:111206},vortex,qing],elites:['提灯人'],decoyCasts:[],galeCasts:[60,64,68],vortexCasts:[],monsters:[{...lamp,iceLeft:9}],placed:[{id:110600,x:905,nextIn:5}]}).reason,'黄天令吸向真身');
+// 没满级的控制书按真实时长算：8 级青女冻 6 秒，3 本就够一整圈；5 级只冻 3 秒，还要补。
+{
+  const at = skill => step({books:[{...qing,skill}],monsters:[{...lamp,iceLeft:0.5}],placed:Array(3).fill({id:110600,x:905,nextIn:9})}).action;
+  assert.equal(at(110607),'wait');assert.equal(at(110604),'book');
+}
 // 控制书：同一处放够一整圈不再加；已有 4 本时先让第一轮十绝用符能，漏进来的怪例外。
-const laid = n => Array(n).fill({id:110600,x:600,nextIn:15});
+const laid = n => Array(n).fill({id:110600,x:905,nextIn:15});
 assert.equal(step({books:[qing],monsters:[lamp],placed:laid(2)}).id,110600);
 assert.equal(step({books:[qing],monsters:[lamp],placed:laid(3)}).action,'wait');
-const crowded = {books:[decoy,qing,pool],energy:[60,45,60,60],placed:Array(5).fill({id:111400,x:600,nextIn:15})};
+const crowded = {books:[decoy,qing,pool],energy:[60,45,60,60],placed:Array(5).fill({id:111400,x:905,nextIn:15})};
 assert.equal(step({...crowded,monsters:[lamp]}).id,111500);
 assert.equal(step({...crowded,monsters:[{...lamp,x:400}]}).id,110600);
 
@@ -204,7 +271,7 @@ for (; now<120; now+=0.5) {
   for (const p of placed) if (p.next<=now) { frozen=Math.max(frozen,now+6); p.next+=p.every; }
   const books=[qing,shuang].map(b=>({...b,cd:Math.max(0,(cd[b.id]||0)-now),ready:(cd[b.id]||0)<=now}));
   const r=plan({...base,now,books,elites:['提灯人'],energy:[99,99,99,99],
-    monsters:[{...lamp,iceLeft:Math.max(0,frozen-now)}],placed:placed.map(p=>({id:p.id,x:600,nextIn:p.next-now}))});
+    monsters:[{...lamp,iceLeft:Math.max(0,frozen-now)}],placed:placed.map(p=>({id:p.id,x:905,nextIn:p.next-now}))});
   if (r.action==='book') { casts++; cd[r.id]=now+30; placed.push({id:r.id,next:now+1,every:plan.STAGE_CONTROL[r.id].every}); }
   if (now>=60 && frozen<=now) free+=0.5;
 }

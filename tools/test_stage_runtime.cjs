@@ -48,13 +48,13 @@ function setup(books,{type=1,enemies=[],canUse=()=>true}={}){
   return {casts,logs,logic,world,b,ctx,api,tick,modules,cc,g};
 }
 
-// 第一个遣将阵先放在半场，提灯人随后在自己脚下起控；读得到整关精英。
+// 第一个遣将阵先放在门口，提灯人随后起控；读得到整关精英。
 {
-  const t=setup([111300,110600,111100],{enemies:[monster(2003,640)]});
+  const t=setup([111300,110600,111100],{enemies:[monster(2003,905)]});
   t.tick();
-  assert.deepEqual(t.casts[0],[111300,500]);
+  assert.deepEqual(t.casts[0],[111300,850]);
   t.logic.specialCardList[0].cd=30;t.tick();
-  assert.deepEqual(t.casts[1],[110600,640]);
+  assert.deepEqual(t.casts[1],[110600,905]);
   const sample=t.logs.find(x=>x.stage==='gate-sample');
   assert.deepEqual(sample.push.elites,['精英·提灯人','鬼将·狱火马']);
 }
@@ -67,8 +67,8 @@ function setup(books,{type=1,enemies=[],canUse=()=>true}={}){
     t.world.battleTime.battleTime=at;t.logic.specialCardList[1].cd=0;t.tick();
     t.logic.specialCardList[1].cd=29;t.tick();
   }
-  assert.deepEqual(t.casts.slice(0,4),Array(4).fill([111700,500]));
-  assert.deepEqual(t.casts[4],[111300,500]);
+  assert.deepEqual(t.casts.slice(0,4),Array(4).fill([111700,905]));
+  assert.deepEqual(t.casts[4],[111300,850]);
 }
 // 带风煞阵时，遣将阵、风煞阵、黄天令都放门口，黄天令中心落在真身范围内。
 {
@@ -76,41 +76,42 @@ function setup(books,{type=1,enemies=[],canUse=()=>true}={}){
   for(let i=0;i<4;i++){t.tick();for(const c of t.logic.specialCardList)if(c.cardId===t.casts.at(-1)[0])c.cd=30;}
   assert.deepEqual(t.casts.slice(0,2),[[111300,850],[111200,905]]);
   for(const c of t.logic.specialCardList)c.cd=c.cardId===111700?0:30;
-  t.b.gate.stage.decoyCasts.push(9,17);t.tick();
+  t.b.gate.stage.decoyCasts.push(9,17);t.b.gate.stage.galeCasts.push(9,13);
+  t.ctx.pickupMonsters=[monster(2003,905,{frozen:4})];t.tick();
   assert.deepEqual(t.casts.at(-1),[111700,905]);
 }
 // 目标还冻着：不重复起控，消寒图铺到它脚下；脚下已有画卷就不再铺。
 {
-  const t=setup([110600,111800],{enemies:[monster(2003,640,{frozen:4})]});
+  const t=setup([110600,111800],{enemies:[monster(2003,905,{frozen:4})]});
   t.tick();
-  assert.deepEqual(t.casts,[[111800,640]]);
-  t.ctx.pickupSummons=[summon(1,111800,650,{active:{cd:30,cdTimer:1}})];t.tick();
+  assert.deepEqual(t.casts,[[111800,905]]);
+  t.ctx.pickupSummons=[summon(1,111800,905,{active:{cd:30,cdTimer:1}})];t.tick();
   assert.equal(t.casts.length,1);
 }
 // 真身在场（按召唤物 id 认）时狱火马放过来撞；真身快消失就控。首领始终要控。
 {
-  const t=setup([110600],{enemies:[monster(2006,640)]});
+  const t=setup([110600],{enemies:[monster(2006,905)]});
   t.ctx.pickupSummons=[summon(111343,1,500,{end:{cd:8,cdTimer:2}})];
   t.tick();assert.deepEqual(t.casts,[]);
   t.ctx.pickupSummons=[summon(111343,1,500,{end:{cd:8,cdTimer:7.99}})];
   t.tick();assert.equal(t.casts.length,1);
   t.ctx.pickupSummons=[summon(1113964,1,500)];t.ctx.pickupMonsters=[monster(3001,700)];
-  t.tick(2);assert.deepEqual(t.casts.at(-1),[110600,700]);
+  t.tick(2);assert.deepEqual(t.casts.at(-1),[110600,775]);
 }
 // 免疫冰冻、霸体不浪费青女；已放下的青女马上能接上时不重复放。
 {
   for(const tags of [[15],[7]]){
-    const t=setup([110600],{enemies:[monster(2003,640,{tags})]});t.tick();assert.deepEqual(t.casts,[]);
+    const t=setup([110600],{enemies:[monster(2003,905,{tags})]});t.tick();assert.deepEqual(t.casts,[]);
   }
-  const t=setup([110600],{enemies:[monster(2003,640,{frozen:1})]});
-  t.ctx.pickupSummons=[summon(9,110600,640,{active:{cd:18,cdTimer:17}})];
+  const t=setup([110600],{enemies:[monster(2003,905,{frozen:1})]});
+  t.ctx.pickupSummons=[summon(9,110600,905,{active:{cd:18,cdTimer:17}})];
   t.tick();assert.deepEqual(t.casts,[]);
-  t.ctx.pickupSummons=[summon(9,110600,640,{active:{cd:18,cdTimer:9}})];
+  t.ctx.pickupSummons=[summon(9,110600,905,{active:{cd:18,cdTimer:9}})];
   t.tick();assert.equal(t.casts.length,1);
 }
 // 没带风煞阵时万尸瀑也固定放门口，不跟怪。
 {
-  const t=setup([111500],{enemies:[monster(2003,640)]});t.tick();assert.deepEqual(t.casts,[[111500,880]]);
+  const t=setup([111500],{enemies:[monster(2003,905)]});t.tick();assert.deepEqual(t.casts,[[111500,880]]);
 }
 // 第二个万尸瀑按场上第一个的倒计时对准。
 {
@@ -126,18 +127,18 @@ function setup(books,{type=1,enemies=[],canUse=()=>true}={}){
 }
 // 刚放出、还没命中时不对同一只怪再补一本；命中落空（被抵抗）后才补。没控成功的 Buff 不算剩余时间。
 {
-  const t=setup([110600,111400],{enemies:[monster(2003,640)]});
+  const t=setup([110600,111400],{enemies:[monster(2003,905)]});
   t.tick(0.2);t.tick(0.2);t.tick(0.2);assert.equal(t.casts.length,1);
   t.tick(1.5);assert.equal(t.casts.length,2);
-  const f=setup([110600],{enemies:[monster(2003,640)]});
-  f.ctx.pickupSummons=[summon(9,110600,640,{active:{cd:18,cdTimer:0.4}})];
+  const f=setup([110600],{enemies:[monster(2003,905)]});
+  f.ctx.pickupSummons=[summon(9,110600,905,{active:{cd:18,cdTimer:0.4}})];
   f.tick();assert.deepEqual(f.casts,[]);
-  const m=monster(2003,640,{frozen:4});m.compBuffAssistant.buffs[0].tagSetSuccess=false;
+  const m=monster(2003,905,{frozen:4});m.compBuffAssistant.buffs[0].tagSetSuccess=false;
   const r=setup([110600],{enemies:[m]});r.tick();assert.equal(r.casts.length,1);
 }
 // 目标脚下不合法时退回出怪口落点。
 {
-  const t=setup([110600],{enemies:[monster(2003,640)],canUse:(id,end)=>end.x>900});
+  const t=setup([110600],{enemies:[monster(2003,905)],canUse:(id,end)=>end.x>950});
   t.tick();assert.deepEqual(t.casts,[[110600,990]]);
 }
 // 复盘记录：开局、施放理由、断控、漏怪、掉血、阵亡方式、结算都在；读数出错只停记录，不停出牌。
@@ -149,7 +150,7 @@ function setup(books,{type=1,enemies=[],canUse=()=>true}={}){
   t.world.getHeroByHeroIndex=()=>hero;t.modules.cfg.BattleAttributeKey.ATK_V=1;
   t.world.statistics.get=(k,d)=>({SpecialCardDamage110600:300,TotalDamage:1000,PetDamage:200})[k]??d;
   t.world.options.stageConfig={id:10105,stageName:'第5章',phase:[1]};
-  const lamp=monster(2003,640), horse=monster(2006,300), imp=monster(2006,60);
+  const lamp=monster(2003,905), horse=monster(2006,300), imp=monster(2006,60);
   imp.uuid=77;imp.compMonster.config={type:0,name:'小鬼'};
   t.ctx.pickupMonsters=[lamp,horse,imp];
   for(let i=0;i<3;i++)t.tick();
@@ -185,7 +186,7 @@ function setup(books,{type=1,enemies=[],canUse=()=>true}={}){
   q.world.battleSignal.battleQuitSignal={on(f,o,first){order.push(first);q.quit=()=>f.call(o);},off(){}};
   q.tick();q.quit();q.api.close(q.b,'解绑');
   assert.deepEqual(order,[1]);assert.equal(q.g.__e0e1StageLog.items.at(-1).quit,true);
-  const bad=setup([110600],{enemies:[monster(2003,640)]});
+  const bad=setup([110600],{enemies:[monster(2003,905)]});
   bad.world.getHeroByHeroIndex=()=>({compAttributes:new Map(),get compLife(){throw Error('x');}});
   bad.tick();bad.tick();assert.equal(bad.casts.length>0,true);
   assert.equal(bad.g.__e0e1StageLog.items.filter(r=>r.e==='broken').length,1);
@@ -193,7 +194,7 @@ function setup(books,{type=1,enemies=[],canUse=()=>true}={}){
 // 开关：默认关闭；只开推关时接管主线，不接管鬼门关；关掉立即停手。
 (async()=>{
   const run=async(type,config)=>{
-    const t=setup([110600],{type,enemies:[monster(2003,640)]});
+    const t=setup([110600],{type,enemies:[monster(2003,905)]});
     const {modules}=t;
     const system={onTick(){},...t.logic};system.specialCardList=t.logic.specialCardList;system.useSpecialCardNum=0;
     const comp=Object.values(t.g.UIManager.ins.viewParams)[0]?.ui.view.cardComp;comp.cardLogic=system;
