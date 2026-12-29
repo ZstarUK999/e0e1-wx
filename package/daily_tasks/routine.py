@@ -58,13 +58,15 @@ def seconds_until(server_now: float, at: time) -> float:
 class RoutineTask:
     """按节点顺序执行小项；节点内全部完成或跳过后，节点标记为全部完成。"""
 
-    def __init__(self, game, node: str, progress_path, params=None, extra_params=None):
+    def __init__(self, game, node: str, progress_path, params=None, extra_params=None, contrib_recorder=None):
         if node not in NODE_NAMES:
             raise ValueError(f"未知日常节点：{node}")
         self.game, self.node, self.progress_path = game, node, progress_path
         self.params = params or {}
         # 别的任务面板里保存的参数（巅峰斗法设置在「定时斗法」面板），执行时现取。
         self.extra_params = extra_params
+        # 打开本阴司并把成员贡献记到本地，返回记到的人数；没有阴司透视页面时为 None。
+        self.contrib_recorder = contrib_recorder
 
     def _items(self, progress: DailyProgress, ctx: TaskContext) -> list[tuple[str, callable]]:
         from .routine_items import item_runners

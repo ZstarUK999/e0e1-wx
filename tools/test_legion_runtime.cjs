@@ -35,5 +35,10 @@ const context={};vm.createContext(context);vm.runInContext(fs.readFileSync(__dir
  const refreshed=await context.readLegionPerspective(g,'own');
  assert.equal(waits,2);assert.equal(refreshed.members.length,2);assert.equal(opens,2);
  assert.equal(requests,0);
+ // 游戏日按服务器时间换算成北京日期。
+ assert.equal(refreshed.serverDay,undefined);
+ const load=g.System.import;
+ g.System.import=async uri=>uri.endsWith('/date-util.ts')?{default:{serverTime:Date.UTC(2026,11,28,16,1)}}:load(uri);
+ assert.equal((await context.readLegionPerspective(g,'own')).serverDay,'2026-12-29');
  console.log('PASS own legion UI only');
 })().catch(e=>{console.error(e);process.exitCode=1;});

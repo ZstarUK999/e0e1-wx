@@ -68,7 +68,8 @@ class AutomationScheduler:
             'routine_market': lambda: RoutineTask(game, 'market', progress_path),
             'routine_fixed': lambda: RoutineTask(game, 'fixed', progress_path),
             # 巅峰斗法的设置保存在「定时斗法」面板，阴司日常执行时现取。
-            'routine_legion': lambda: RoutineTask(game, 'legion', progress_path, extra_params=self._arena_params),
+            'routine_legion': lambda: RoutineTask(game, 'legion', progress_path, extra_params=self._arena_params,
+                                                  contrib_recorder=self._contrib_recorder()),
             'offline_reward': lambda: OfflineRewardTask(game),
             'arena': lambda: ArenaTask(game),
             'free_summon': lambda: FreeSummonTask(game),
@@ -163,6 +164,22 @@ class AutomationScheduler:
             self.view.set_operation_running(False)
 
     # ── 选择 ──
+
+    def _contrib_recorder(self):
+        """阴司日常每天记一次成员贡献，存到阴司透视的「每日贡献」。"""
+        panel = getattr(self.view, 'pages', {}).get('legion')
+        if panel is None or not hasattr(self.transport, 'legion_read'):
+            return None
+
+        async def record() -> int:
+            session = self.state.installed
+            data = await self.transport.legion_read('own')
+            if not data or self.state.closing or session != self.state.installed:
+                return 0
+            platform = getattr(self.transport, 'platform_name', None) or getattr(self.transport, 'channel', None) or 'wechat'
+            panel.accept(dict(data, roster_platform=platform), show=panel.selected in (None, str(data['id'])))
+            return panel.contrib.store.record(data)
+        return record
 
     def _arena_params(self) -> dict:
         """「定时斗法」面板里保存的巅峰斗法参数；只取巅峰相关的键。"""

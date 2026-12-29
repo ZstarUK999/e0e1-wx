@@ -29,6 +29,12 @@ async function readLegionPerspective(g, id) {
     ['module-manager.ts','base-module.ts','ui-common-cfg.ts'].map(n=>g.System.import('chunks:///_virtual/'+n)));
   const opened=()=>ui?.findOpen?.(c.LegionMainUI) || ui?.findOpen?.(c.LegionUI) || visible();
   const module=GET_MODULE(ModuleLocalType.LEGION);
+  // 每日贡献按游戏日记账：用服务器时间换算北京日期，不受电脑时钟影响。
+  let serverDay;
+  try{
+    const now=Number((await g.System.import('chunks:///_virtual/date-util.ts')).default.serverTime);
+    if(now>0)serverDay=new Date(now+8*3600000).toISOString().slice(0,10);
+  }catch(e){}
   // 打开大厅会异步刷新 legionInfo，不能把上次打开时留下的对象当作本次结果。
   const opening=id==='own' && !opened();
   const previous=opening && typeof module?.refreshMyLegionInfo==='function' ? module.legionInfo : null;
@@ -38,7 +44,7 @@ async function readLegionPerspective(g, id) {
     const info=module?.legionInfo;
     if(opened() && info!==previous && Number(info?.id)===own && info.members?.size &&
         (info.memberNum==null || Number(info.memberNum)===info.members.size)){
-      return {...pack(info),own:true};
+      return {...pack(info),own:true,...(serverDay?{serverDay}:{})};
     }
     if(id==='own')await new Promise(resolve=>setTimeout(resolve,100));
   }
