@@ -155,7 +155,9 @@ function createStageLog(g,modules){
       if(book)L.casts[id]=(L.casts[id]||0)+1;
       push(L,book?'cast':'card',{id,why:a?a.reason:'手动',x:book?round(a?.point?.x,0)??undefined:undefined,
         n:m?L.units.get(m.uid)?.n:undefined,target:m?m.name:undefined,left:m?round(Math.max(m.iceLeft,m.stunLeft)):undefined,
-        energy:book?L.snap?.energy.map(n=>round(n,0)):undefined,hand:L.snap?.occupied});
+        energy:L.snap?.energy.map(n=>round(n,0)),hand:L.snap?.occupied,
+        // 出牌前手里的牌（含打出的这张；还在入场或合成动画里的不算），用来复盘留牌。
+        cards:book?undefined:L.snap?.cards?.map(c=>c.id)});
     });
   }
   const note=(j,e,data)=>guard(j.log,()=>push(j.log,e,data));

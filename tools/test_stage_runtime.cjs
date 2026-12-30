@@ -182,6 +182,15 @@ function setup(books,{type=1,enemies=[],canUse=()=>true}={}){
   assert.deepEqual([of('end')[0].win,of('end')[0].hp,of('end')[0].smallHits['小鬼'],of('end')[0].alive[0][0]],[false,0,2,'鬼将·狱火马']);
   assert.ok(of('state').length>=1);
   if(process.env.STAGE_LOG_OUT)fs.writeFileSync(process.env.STAGE_LOG_OUT,JSON.stringify(rows));
+  // 出牌前的手牌和符能要记下，复盘才看得出为什么打这张。
+  const h=setup([]), book=h.modules.cfg.SkillBookCfg.getById;
+  h.modules.cfg.SkillBookCfg.getById=id=>id<100000?{type:1,quality:Math.floor(id/1000)%10,elementalType:Math.floor(id/10000)-1}:book(id);
+  h.logic.cardCountForLimit=10;h.logic.curCardCountDown=0.1;
+  h.g.UIManager.ins.viewParams.battle.ui.view.cardComp.cardList=[22100,31100].map((cardId,i)=>({skillId:cardId,cardData:{uid:i+1,cardId,cardState:1}}));
+  h.logic.cardList=[22100,31100].map((cardId,i)=>({uid:i+1,cardId}));
+  h.tick();
+  const played=h.g.__e0e1StageLog.items.find(r=>r.e==='card');
+  assert.deepEqual([played.id,[...played.cards],[...played.energy]],[22100,[22100,31100],[99,99,99,99]]);
   const q=setup([110600]);let order=[];
   q.world.battleSignal.battleQuitSignal={on(f,o,first){order.push(first);q.quit=()=>f.call(o);},off(){}};
   q.tick();q.quit();q.api.close(q.b,'解绑');

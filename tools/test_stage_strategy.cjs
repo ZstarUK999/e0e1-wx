@@ -278,3 +278,25 @@ for (; now<120; now+=0.5) {
 assert.ok(free<=6,'放满后 60 秒内断控不超过 6 秒，实际 '+free);
 assert.ok(casts<=8,'两本书 120 秒最多放 8 次，实际 '+casts);
 console.log('通过：范围、错相、叠阵数量、起控续控、免疫霸体、换控、打断、留费；模拟后 60 秒断控 '+free+' 秒，施放 '+casts+' 次');
+
+// 富余系的牌：水够用 2.5 份、火不够时，水的单张在手牌只剩两格时先打，不等满手；马上能凑齐三张的对子留着。
+{
+  const card=(uid,id,element,quality)=>({uid,id,element,quality,ready:true,point,mergeable:true,extraDraws:0});
+  const cards=[card(1,22100,1,2),card(2,22100,1,2),card(3,32100,2,2),card(4,21200,1,1)];
+  const s={...base,books:[book(110100,[20,0,0,0],{ready:false,used:1}),book(111400,[0,30,0,10],{cd:20,ready:false,used:2})],
+    decoyCasts:[],cards,energy:[5,249,61,64],occupied:8,preview:0};
+  assert.equal(plan(s).uid,3);assert.equal(plan(s).reason,'富余系先打');
+  assert.equal(plan({...s,occupied:7}).action,'wait');
+  // 按“上限减 2”算，不写死 8 张。
+  for(const capacity of [8,12]){
+    assert.equal(plan({...s,capacity,occupied:capacity-2}).reason,'富余系先打');
+    assert.equal(plan({...s,capacity,occupied:capacity-3}).action,'wait');
+  }
+  // 堵门不传整套耗能，行为不变。
+  assert.equal(require('../package/plugin_manager/pve_strategy.js')({...s,mode:'gate',type:27,books:[]}).action,'wait');
+  assert.equal(plan({...s,energy:[60,249,61,64],books:[]}).action,'wait'); // 没有缺的系，照旧留着
+  const twin=[...cards,card(5,32100,2,2)];
+  assert.equal(plan({...s,cards:twin}).action,'wait');
+  assert.equal(plan({...s,cards:twin,occupied:10,drawIn:0.1}).uid,3); // 满手时富余系的对子先拆
+  assert.notEqual(plan({...s,cards:twin,occupied:10,drawIn:0.1,preview:32100}).uid,3);
+}
