@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtWidgets import QApplication
-from package.plugin_manager.duel_editor import SlotEditor, summarize, tier
+from package.plugin_manager.duel_editor import SlotEditor, summarize, summarize_streak, tier
 from package.plugin_manager.friend_simulation import FriendSimulationPanel, replay_check, replay_frame_lag
 
 RULES = [800, 1.03, 100, 60]
@@ -265,6 +265,53 @@ class TestDuel(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls[0]['seed'],calls[1]['seed'])
         self.assertTrue(all(not x['mirror'] and x['right']=={} for x in calls))
         self.assertEqual(panel.results.count(),2)
+
+    async def test_streak(self):
+        panel = self.panel
+        panel.role = '1'
+        panel.friends.addItem('甲', '2')
+        panel.state = SimpleNamespace(installed='session', closing=False)
+        panel.mode.setCurrentIndex(panel.mode.findData('arena'))
+        self.assertTrue(panel.streak.isHidden())
+        panel.streak.setChecked(True)
+        self.assertFalse(panel.streak_active())
+        panel.mode.setCurrentIndex(panel.mode.findData('season'))
+        self.assertFalse(panel.streak.isHidden() or panel.streak_costs.isHidden())
+        self.assertEqual(panel.count.suffix(), ' 轮')
+        panel.costs[1].setValue(6)
+        panel.count.setValue(2)
+        def fight(index, win, energy, start):
+            return dict(result(1200 if win else 400, 20), set=index, energy=energy, start=start,
+                        max=[10*e for e in energy], hp=[1,1])
+        rounds = [fight(0, True, [100,100], [1000,1000]), fight(0, True, [95,100], [475,1000]),
+                  fight(0, False, [90,100], [90,1000]),
+                  fight(1, False, [100,100], [1000,1000]), fight(1, True, [100,94], [1000,470])]
+        calls = []
+        async def rpc(op, **kw):
+            if op == 'simulate':
+                calls.append(kw)
+                return {}
+            return dict(done=True, message='完成', rules=RULES, rounds=rounds if kw['id']==calls[-1]['id'] and calls[-1].get('streak')
+                        else rounds[:2])
+        with TemporaryDirectory() as folder:
+            panel.snapshot_dir = Path(folder)
+            panel.opponent.setCurrentIndex(1)
+            await panel.simulate_plans(rpc, '2', 'session', False)
+            self.assertEqual(calls[0]['streak'], {'cost':[5,6]})
+            self.assertIn('A 先胜 1 轮，平均连胜 2.0 场', panel.message.text())
+            stats = summarize_streak(rounds)
+            self.assertEqual((stats['sets'],stats['fights'],stats['unfinished']), (2,5,0))
+            self.assertEqual([[b['count'] for b in s['bouts']] for s in stats['sides']], [[2,1,1],[2,1]])
+            self.assertEqual(stats['sides'][0]['bouts'][1]['hp'], 50)
+            self.assertEqual(panel.streak_table.rowCount(), 5)
+            self.assertEqual(panel.streak_table.item(1,6).text(), '50%')
+            panel.output.setCurrentWidget(panel.history)
+            self.assertIn('连战 2轮', panel.history.item(0).text())
+            # Switched off, requests are exactly what they were before.
+            panel.streak.setChecked(False)
+            await panel.simulate_plans(rpc, '2', 'session', False)
+            self.assertNotIn('streak', calls[1])
+        self.assertEqual(summarize_streak(rounds[:2])['unfinished'], 1)
 
 
 class TestFriendListAndProfiles(unittest.IsolatedAsyncioTestCase):

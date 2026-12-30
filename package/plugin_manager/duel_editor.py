@@ -37,6 +37,41 @@ def summarize(rounds, rules):
                 fastest=fastest, ties=ties, early=early, count=len(rounds))
 
 
+def summarize_streak(rounds):
+    """血月连战按轮汇总。每轮打到双方都输过为止，首局胜者就是这一轮的连战方。"""
+    sets = {}
+    for row in rounds:
+        sets.setdefault(row['set'], []).append(row)
+    sides = []
+    for index in (0, 1):
+        streaks, bouts = [], {}
+        for fights in sets.values():
+            wins = [row['win'] == (index == 0) for row in fights]
+            if wins[0]:
+                streaks.append(sum(wins))
+            # 首局双方都是新上场；之后只有首局胜者在连战。
+            for number, (row, won) in enumerate(zip(fights, wins), 1):
+                if number == 1 or wins[0]:
+                    bouts.setdefault(number, []).append(
+                        (won, row['energy'][index], 100*row['start'][index]/row['max'][index]))
+        sides.append(dict(
+            first=len(streaks), average=fmean(streaks) if streaks else 0, best=max(streaks, default=0),
+            bouts=[dict(number=number, count=len(rows), rate=100*fmean(r[0] for r in rows),
+                        energy=fmean(r[1] for r in rows), hp=fmean(r[2] for r in rows))
+                   for number, rows in sorted(bouts.items())]))
+    return dict(sets=len(sets), fights=len(rounds), sides=sides,
+                unfinished=sum(fights[0]['win'] == fights[-1]['win'] for fights in sets.values()))
+
+
+def streak_text(stats):
+    parts = [f"{label} 先胜 {side['first']} 轮，平均连胜 {side['average']:.1f} 场，最高 {side['best']} 场"
+             for label, side in zip('AB', stats['sides'])]
+    text = f"{stats['sets']} 轮共 {stats['fights']} 场 · " + ' · '.join(parts)
+    if stats['unfinished']:
+        text += f" · {stats['unfinished']} 轮打满上限未分出结果"
+    return text
+
+
 def button(layout, text, slot):
     widget = QPushButton(text)
     widget.clicked.connect(slot)

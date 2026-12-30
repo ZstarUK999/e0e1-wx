@@ -651,34 +651,97 @@ function createFriendSimulation(g) {
     return data;
   }
 
+  // A blood moon set ends once both sides have lost, i.e. when the first winner falls.
+  // Healing teams could keep winning at 1 stamina, so a set is also capped.
+  const STREAK_LIMIT = 30;
+
+  function streakCosts(streak) {
+    if (!Array.isArray(streak?.cost) || streak.cost.length !== 2) throw Error('血月连战缺少耐力消耗设置');
+    return streak.cost.map(value => bounded(value, 99));
+  }
+
+  // Match recordings show both sides pay stamina after every fight, down to 1. The winner
+  // keeps its remaining HP as an absolute value. The loser revives with full HP and stamina.
+  function nextFighters(fighters, costs, result) {
+    return fighters.map((fighter, index) => result.win === !index ?
+      {energy:Math.max(1, fighter.energy - costs[index]), hp:Math.max(1, Math.floor(result.hp[index]))} :
+      {energy:100, hp:null});
+  }
+
+  function heroLife(world) {
+    const life = world?.getFightHero?.()?.compLife;
+    const read = value => value == null ? NaN : Number(value.toNumber ? value.toNumber() : value);
+    const current = read(life?.current), max = read(life?.max);
+    if (!Number.isFinite(current) || !(max > 0)) throw Error('无法读取主角生命值，血月连战不可用');
+    return {current:Math.max(0, current), max};
+  }
+
+  // Each fight reads stamina from args and inherited HP from the native team option.
+  async function streakSet(run, first, args, costs, defs, fight, index) {
+    const key = defs.EBattleTeamOpType.seasonHp;
+    if (key == null) throw Error('当前版本不支持血月生命继承');
+    let fighters = [args.left, args.right].map(side => ({energy:side?.energy ?? 100, hp:null}));
+    let firstWin;
+    for (let bout = 0; bout < STREAK_LIMIT; bout++) {
+      const [left, right] = fighters;
+      const round = {...args, left:{...args.left, energy:left.energy}, right:{...args.right, energy:right.energy}};
+      const result = await fight(round, roundSeed(first, index * STREAK_LIMIT + bout), data => {
+        [data.leftTeam, data.rightTeam].forEach((team, i) => {
+          if (fighters[i].hp) team.options.set(key, fighters[i].hp);
+          else team.options.delete(key);
+        });
+      }, fighters);
+      if (!result) return;
+      Object.assign(result, {set:index, energy:[left.energy, right.energy]});
+      run.rounds.push(result);
+      firstWin ??= result.win;
+      if (result.win !== firstWin) return;
+      fighters = nextFighters(fighters, costs, result);
+    }
+  }
+
   async function batch(run, defs, helper, cfg, args, ui, manager) {
     run.rounds = [];
     run.timing = {rounds:0, prepare:0, load:0, build:0, ready:0, forward:0, cleanup:0, idle:0, slowest:0};
     let wins = 0;
     const firstSeed = args.seed ?? Math.floor(Math.random() * 2147483646);
-    for (let i = 0; i < args.count; i++) {
+    const costs = args.streak ? streakCosts(args.streak) : null;
+    let label = '';
+    async function fight(options, seed, adjust, fighters) {
       const started = Date.now();
       await new Promise(resolve => setTimeout(resolve, 0));
-      let at = lap(run, 'idle', started);
+      const at = lap(run, 'idle', started);
       if (run.done) return;
       if (manager.inBattle() || Date.now() >= run.expires) throw Error('已进入战斗或模拟超时');
-      run.message = '正在快速模拟 ' + (i + 1) + '/' + args.count + '，已胜 ' + wins + ' 局';
-      const data = prepare(args, defs, cfg);
-      if (!args.replaySeed) data.randomSeed = roundSeed(firstSeed, i);
+      run.message = '正在快速模拟 ' + label + '，已胜 ' + wins + ' 局';
+      const data = prepare(options, defs, cfg);
+      if (seed != null) data.randomSeed = seed;
+      adjust?.(data);
       lap(run, 'prepare', at);
-      const result = await simulate(run, data, defs, helper, cfg, args, ui, manager);
-      run.rounds.push(result);
+      const result = await simulate(run, data, defs, helper, cfg, options, ui, manager, fighters);
       run.timing.rounds++;
       run.timing.slowest = Math.max(run.timing.slowest, Date.now() - started);
       if (result.win) wins++;
+      return result;
     }
-    finish(run, args.count + ' 局完成，' + wins + ' 胜 ' + (args.count - wins) +
-      ' 负，胜率 ' + (100 * wins / args.count).toFixed(1) + '%');
+    for (let i = 0; i < args.count; i++) {
+      label = (i + 1) + '/' + args.count + (costs ? ' 轮' : '');
+      if (costs) {
+        await streakSet(run, firstSeed, args, costs, defs, fight, i);
+      } else {
+        const result = await fight(args, args.replaySeed ? null : roundSeed(firstSeed, i));
+        if (result) run.rounds.push(result);
+      }
+      if (run.done) return;
+    }
+    const total = run.rounds.length;
+    finish(run, (costs ? args.count + ' 轮连战共 ' : '') + total + ' 局完成，' + wins + ' 胜 ' + (total - wins) +
+      ' 负，胜率 ' + (100 * wins / total).toFixed(1) + '%');
   }
 
   // Mount only the native world layers. Never enter start(), which clears the
   // lobby, plays music and opens the transition and battle screens.
-  async function fastRound(run, battle, data, type, stageId, view, manager, result) {
+  async function fastRound(run, battle, data, type, stageId, view, manager, result, fighters) {
     let at = Date.now();
     const root = battle._nodeRoot = await view.viewHelper.createArenaBattleWorld();
     root.active = false;
@@ -687,11 +750,12 @@ function createFriendSimulation(g) {
     }
     check();
     if (manager.inBattle()) throw Error('游戏已进入战斗');
-    let outcome;
+    let outcome, life;
     battle.endFight = win => {
       if (!battle.fightIng) return;
       battle.fightIng = false;
       outcome = win;
+      if (fighters) life = [battle.selfBattleWorld, battle.otherBattleWorld].map(heroLife);
     };
     battle.mountBattles(data, type, stageId, root.getChildByName('mine_battle_world1'),
       root.getChildByName('mine_battle_world2'));
@@ -711,14 +775,26 @@ function createFriendSimulation(g) {
       await new Promise(resolve => setTimeout(resolve, 16));
     }
     check();
+    const initial = fighters && worlds.map(heroLife);
+    initial?.forEach((state, i) => {
+      // Full HP despite a clearly lower inherited value means the client ignored the option.
+      if (fighters[i].hp && fighters[i].hp < state.max * 0.98 && state.current >= state.max * 0.999)
+        throw Error('游戏未应用继承的生命值，连战结果无效');
+    });
     at = lap(run, 'ready', at);
     advanceWorlds(battle, manager, worlds, run.frameLag || 0, run.rules[3]);
     lap(run, 'forward', at);
     if (typeof outcome !== 'boolean') throw Error('快进未产生胜负');
-    return result(outcome);
+    const summary = result(outcome);
+    if (fighters) {
+      summary.start = initial.map(state => Math.round(state.current));
+      summary.max = initial.map(state => Math.round(state.max));
+      summary.hp = life.map(state => Math.round(state.current));
+    }
+    return summary;
   }
 
-  async function simulate(run, data, defs, helper, cfg, args, ui, manager) {
+  async function simulate(run, data, defs, helper, cfg, args, ui, manager, fighters) {
     const loading = Date.now();
     const [dual, view, cards, uiModule] = await Promise.all([
       load('dual-score-pvp-battle-manager'), load('view-helper'), load('system-mine-special-card-logic'),
@@ -839,7 +915,7 @@ function createFriendSimulation(g) {
     }
     if (manager) {
       try {
-        return await fastRound(run, battle, data, type, stageId, view, manager, result);
+        return await fastRound(run, battle, data, type, stageId, view, manager, result, fighters);
       } finally {
         const cleaning = Date.now();
         manager.detachBattleWorlds([battle.selfBattleWorld, battle.otherBattleWorld]);
@@ -1001,14 +1077,18 @@ function createFriendSimulation(g) {
       }
       const count = args.count ?? 1;
       bounded(count,500,1);
+      if (args.streak) {
+        if ((args.mode||'season')!=='season' || args.replaySeed) throw Error('连战仅支持血月规则');
+        streakCosts(args.streak);
+      }
       const rule=battleHelper.getPvpCfg(defs.EBattleType[args.mode||'season']);
       if (!rule) throw Error('当前版本无此规则');
       run.rules=[rule.PVPInitScore,rule.PVPInitVariable,rule.PVPBaseBonus,rule.PVPLimitTime];
       job = run;
       run.message = '本地模拟进行中';
-      if (count > 1 || args.fast) {
+      if (count > 1 || args.fast || args.streak) {
         run.batch=true;
-        run.expires+=count*10000;
+        run.expires+=count*10000*(args.streak ? STREAK_LIMIT : 1);
         batch(run,defs,battleHelper,cfg,args,ui,BattleManager.ins).catch(error =>
           finish(run, '已完成 ' + run.rounds.length + '/' + count + '，模拟中止：' + error));
       } else {

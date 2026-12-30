@@ -15,13 +15,13 @@ from pathlib import Path
 from PySide6.QtCore import QIODevice, QSaveFile, Qt, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
-    QComboBox, QGroupBox, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QInputDialog, QMessageBox, QPushButton,
+    QCheckBox, QComboBox, QGroupBox, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QInputDialog, QMessageBox, QPushButton,
     QSpinBox, QVBoxLayout, QWidget, QTabWidget, QTableWidget, QTableWidgetItem, QHeaderView, QAbstractItemView,
     QDialog, QPlainTextEdit,
 )
 
 
-from .duel_editor import Side, button, summarize
+from .duel_editor import Side, button, spin, streak_text, summarize, summarize_streak
 from .transport import CommandPending
 
 
@@ -221,6 +221,23 @@ class FriendSimulationPanel(QWidget):
         self.preset.activated.connect(lambda i:self.count.setValue(int(self.preset.itemText(i))) if i else None)
         self.preset.activated.connect(lambda:self.preset.setCurrentIndex(0))
         actions.addWidget(self.preset)
+        self.streak = QCheckBox('血月连战')
+        self.streak.setToolTip('双方反复对打，打到两方都输过算一轮。\n'
+                               '胜者带着剩余生命和下降后的耐力打下一场，败者满血、100 耐力复活。\n'
+                               '上方的血月耐力只用于每轮第一场。')
+        self.streak.toggled.connect(self.show_energy)
+        actions.addWidget(self.streak)
+        self.streak_costs = QWidget()
+        cost_row = QHBoxLayout(self.streak_costs)
+        cost_row.setContentsMargins(0,0,0,0)
+        self.costs = []
+        for label in 'AB':
+            cost = spin(5, 20)
+            cost.setPrefix(f'{label} 每场耐力 -')
+            cost.setToolTip('每打一场扣多少耐力。血月录制中一般扣 5，对手带火魂幡时一般扣 6。')
+            cost_row.addWidget(cost)
+            self.costs.append(cost)
+        actions.addWidget(self.streak_costs)
         actions.addStretch()
         self.damage = None
         self.damage_path = None
@@ -250,6 +267,16 @@ class FriendSimulationPanel(QWidget):
         self.output = QTabWidget()
         self.output.addTab(self.summary, '模拟结果')
         self.output.addTab(self.results, '对局记录')
+        self.streak_table = QTableWidget(0, 7)
+        self.streak_table.setHorizontalHeaderLabels(['方案与对手', '连战方', '第几场', '场数', '胜率', '开局耐力', '开局生命'])
+        self.streak_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.streak_table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.streak_table.setAlternatingRowColors(True)
+        self.streak_table.verticalHeader().hide()
+        streak_header = self.streak_table.horizontalHeader()
+        streak_header.setSectionResizeMode(QHeaderView.ResizeToContents)
+        streak_header.setSectionResizeMode(0, QHeaderView.Stretch)
+        self.output.addTab(self.streak_table, '连战统计')
         self.history = QListWidget()
         self.history.setHorizontalScrollMode(QListWidget.ScrollPerPixel)
         self.history.itemDoubleClicked.connect(self.history_detail)
@@ -310,9 +337,10 @@ class FriendSimulationPanel(QWidget):
             configs.append(dict(id=ids[i],name=names[i],saved=record.get('saved'),pets=pets,plan=plan,
                                 books=[side.catalog['books'].get(k,{}).get('name',str(k)) for k in plan.get('banned',[])]))
         title = (f"{stamp}  {name}  {' vs '.join(descriptions)}  {len(rounds)}局  "
+                 f"{'连战 ' + str(len({r['set'] for r in rounds})) + '轮  ' if params.get('streak') else ''}"
                  f"胜率 {stats['rate']:.1f}%  净胜 {stats['margin']:+.1f}  优势 {stats['grade']:+.1f}")
         detail = dict(sides=configs,mode=params['mode'],seed=params.get('seed'),rules=rules,summary=stats,
-                      rounds=rounds,replay=replay,damageReport=params.get('damageReport'))
+                      rounds=rounds,replay=replay,streak=params.get('streak'),damageReport=params.get('damageReport'))
         with closing(self.history_db()) as db, db:
             db.execute('INSERT INTO duels(pair,title,detail) VALUES(?,?,?)',
                        ('/'.join(sorted(ids)),title,json.dumps(detail,ensure_ascii=False)))
@@ -357,10 +385,14 @@ class FriendSimulationPanel(QWidget):
             lines.append('封禁  '+('、'.join(s['books']) or '按游戏规则'))
             if s['plan']:
                 lines.append('修改项  '+json.dumps(s['plan'],ensure_ascii=False))
+        if data.get('streak'):
+            costs = data['streak']['cost']
+            lines += ['', f'血月连战  每场耐力 A -{costs[0]} / B -{costs[1]}', streak_text(summarize_streak(data['rounds']))]
         lines += ['', '逐局比分    A / B']
         for i,r in enumerate(data['rounds'],1):
             a,b = r['scores']
-            lines.append(f"第 {i} 局    {a:.1f} / {b:.1f}    {r['seconds']:.2f} 秒")
+            line = f"第 {i} 局    {a:.1f} / {b:.1f}    {r['seconds']:.2f} 秒"
+            lines.append(line + (self.streak_round(r) if data.get('streak') else ''))
         dialog = QDialog(self)
         dialog.setWindowTitle('斗法历史详情')
         dialog.resize(800,580)
@@ -371,6 +403,12 @@ class FriendSimulationPanel(QWidget):
         if data.get('damageReport'):
             button(layout,'打开本局 PVP 伤害分析',lambda:self.open_damage_report(data['damageReport']))
         dialog.exec()
+
+    @staticmethod
+    def streak_round(row):
+        sides = [f"{label} 耐力 {energy} 生命 {100*start/full:.0f}%" for label, energy, start, full in
+                 zip('AB', row['energy'], row['start'], row['max'])]
+        return f"    第 {row['set']+1} 轮    " + ' / '.join(sides)
 
     def open_damage_report(self, filename):
         from .features.damage import REPORT_DIR
@@ -492,12 +530,34 @@ class FriendSimulationPanel(QWidget):
         self.open_damage.hide()
         self.results.clear()
         self.summary.setRowCount(0)
+        self.streak_table.setRowCount(0)
         self.output.setCurrentIndex(0)
 
     def show_energy(self):
         for key,side in self.inputs.items():
             side.energy.setVisible(self.mode.currentData()=='season')
             self.bars[key].setVisible(not side.readonly)
+        season = self.mode.currentData()=='season'
+        self.streak.setVisible(season)
+        self.streak_costs.setVisible(season and self.streak.isChecked())
+        self.count.setSuffix(' 轮' if self.streak_active() else ' 次')
+
+    def streak_active(self):
+        return self.mode.currentData()=='season' and self.streak.isChecked()
+
+    def report_streak(self, name, stats):
+        rows = [(label, bout) for label, side in zip('AB', stats['sides']) for bout in side['bouts']]
+        for position, (label, bout) in enumerate(rows):
+            self.streak_table.insertRow(position)
+            values = [name, label, f"第 {bout['number']} 场", str(bout['count']), f"{bout['rate']:.1f}%",
+                      f"{bout['energy']:.0f}", f"{bout['hp']:.0f}%"]
+            for column, value in enumerate(values):
+                cell = QTableWidgetItem(value)
+                if column:
+                    cell.setTextAlignment(Qt.AlignCenter)
+                self.streak_table.setItem(position, column, cell)
+        self.streak_table.scrollToTop()
+        self.output.setCurrentWidget(self.streak_table)
 
     def refresh_plans(self):
         self.saved.clear()
@@ -623,7 +683,8 @@ class FriendSimulationPanel(QWidget):
         if self.is_pair():
             ready = not busy and len(self.pair_records)==2 and all(
                 self.pair_records[key]['target']==picker.currentData() for key,picker in self.pickers.items())
-        for widget in [*self.inputs.values(),*self.bars.values(),self.simulate,self.mode,self.count,self.preset,self.saved]:
+        for widget in [*self.inputs.values(),*self.bars.values(),self.simulate,self.mode,self.count,self.preset,self.saved,
+                       self.streak,self.streak_costs]:
             widget.setEnabled(ready)
         self.replay.setEnabled(ready and not self.is_pair())
         self.compare.setEnabled(ready and bool(self.plans))
@@ -739,7 +800,10 @@ class FriendSimulationPanel(QWidget):
             count = 1
             plans = [('实战复现', {})]
         self.stop_requested=False
-        self.stop.setEnabled(compare or count>1)
+        streak = {'cost': [cost.value() for cost in self.costs]} if self.streak_active() and not replay else None
+        # 与游戏内 STREAK_LIMIT 一致：一轮最多 30 场。
+        fights = count*30 if streak else count
+        self.stop.setEnabled(compare or count>1 or bool(streak))
         if compare:
             self.clear_results()
         skipped = []
@@ -762,10 +826,12 @@ class FriendSimulationPanel(QWidget):
                 params.update(mode='goodFriend', mirror=False, right={}, fast=True, replaySeed=True,
                               frameLag=replay_frame_lag(self.record.get('rows') or []))
                 params.pop('seed')
+            if streak:
+                params['streak'] = streak
             self.open_damage.hide()
             async def play():
                 await rpc('simulate',**params)
-                limit=time.monotonic()+360+10*count
+                limit=time.monotonic()+360+10*fights
                 strikes=[0]
                 while True:
                     await asyncio.sleep(0.5)
@@ -783,7 +849,7 @@ class FriendSimulationPanel(QWidget):
                         return info
 
             notice = ''
-            if count==1 and not compare and not replay and self.damage:
+            if count==1 and not compare and not replay and not streak and self.damage:
                 info, path, notice = await self.damage.trace_simulation(token, play)
                 if path:
                     self.damage_path = params['damageReport'] = path.name
@@ -796,24 +862,29 @@ class FriendSimulationPanel(QWidget):
             if notice:
                 self.message.setText(self.message.text()+' · '+notice)
             rounds=info.get('rounds',[info] if 'scores' in info else [])
-            if len(rounds)!=count:
+            if (len({r['set'] for r in rounds}) if streak else len(rounds))!=count:
                 raise ValueError(info['message'])
             if not compare:
                 for i,r in enumerate(rounds,1):
                     a,b=r['scores']
-                    self.results.insertItem(0,f"第{i}局  {'胜' if r['win'] else '负'}  {a:.1f} 比 {b:.1f}  {r['seconds']:.2f}s")
+                    self.results.insertItem(0,f"第{i}局  {'胜' if r['win'] else '负'}  {a:.1f} 比 {b:.1f}  {r['seconds']:.2f}s"
+                                            + (self.streak_round(r) if streak else ''))
             if replay:
                 self.message.setText(replay_check(self.record, rounds[0]))
                 self.report('好友切磋 · 实战复现', rounds, info['rules'])
             else:
-                self.report(self.mode.currentText()+' · '+name,rounds,info['rules'],params)
+                self.report(self.mode.currentText()+(' 连战' if streak else '')+' · '+name,rounds,info['rules'],params)
+            if streak:
+                stats = summarize_streak(rounds)
+                self.report_streak(self.summary.item(0,0).text(), stats)
+                self.message.setText(name+' · '+streak_text(stats))
             timing = timing_text(info.get('timing'))
             if timing:
                 LOG.info('斗法批量模拟耗时：%s · %s 局 · %s · 原始=%s', name, count, timing,
                          json.dumps(info['timing'], ensure_ascii=False))
                 self.message.setText(self.message.text() + ' · ' + timing)
             try:
-                self.save_history('实战复现' if replay else self.mode.currentText()+' · '+name,rounds,info['rules'],params)
+                self.save_history('实战复现' if replay else self.mode.currentText()+(' 连战' if streak else '')+' · '+name,rounds,info['rules'],params)
             except (OSError,sqlite3.Error,ValueError,TypeError) as exc:
                 self.message.setText(f'模拟完成，历史保存失败：{exc}')
 
