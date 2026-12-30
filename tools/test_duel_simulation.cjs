@@ -16,6 +16,7 @@ const cfg = {
 class Team {
   setValue(raw) {
     this.roleId=raw.roleId;
+    this.options=new Map();
     this.team=new Map([[1,{equipSkills:new Map(raw.books),skillLevel:new Map(raw.books),
       epicAwakening:new Map(),attribute:new Map([[1,100],[2,100],[3,0]]),
       pet:{id:1,cfgId:10,level:100,quality:8,passiveSkill:[[404,10],[205,10]]},linkedPet:new Map()}]]);
@@ -30,6 +31,8 @@ class Battle {
     }
     this.type=raw.type;
     this.version=raw.version;
+    this.id=raw.id;
+    this.randomSeed=raw.randomSeed;
     this.extData=new Map([[3,{attack:1}],[7,{attack:2}],[9,[2]]]);
   }
 }
@@ -37,7 +40,7 @@ const defs={BattleTeam:Team,BattleData:Battle,EBattleType:{goodFriend:26},
   EBattleExtType:{attrTemp:3,attrTempTarget:7,leftBookSkill:8,rightBookSkill:9}};
 const role={id:1,skill:{epicSkillLevel:new Map([[11,1]]),epicAwakening:new Map()}};
 const {prepare,petStats}=create({ROLE:role,env:{BATTLE_VERSION:'v1'}});
-const snapshot=JSON.stringify({type:26,version:'v1',leftTeam:{roleId:1,books:[[11,1],[12,1]]},
+const snapshot=JSON.stringify({type:26,version:'v1',id:555,randomSeed:777,leftTeam:{roleId:1,books:[[11,1],[12,1]]},
   rightTeam:{roleId:2,books:[[12,1]]}});
 const edit={books:{0:{id:11,level:2}}};
 const opts={snapshot,target:'2',mirror:true,left:edit,right:{}};
@@ -152,4 +155,103 @@ for (const lag of [0, 1, 3, -2]) {
   assert.equal(battle.updateScore,old);
   assert.deepEqual(rows,[[1,800,800,100,50,31,31-lag],[2,800,800,100,50,63,63-lag]]);
 }
-console.log('Duel snapshot, seed, clock, isolation and attribute tests passed');
+
+// Blood moon sets through the real command: only the game modules are replaced.
+// `script` lists [A wins, A HP left, B HP left] for each fight.
+async function streakRun(script, args={}, {ignoreHp=false, noHp=false, entryMs=0}={}) {
+  const starts=[], ids=[];
+  const ops={seasonEnergy:2, ...(noHp ? {} : {seasonHp:3})};
+  const world=(team, isSelf, battle)=>{
+    const energy=team.options.get(2), max=10*energy, inherited=team.options.get(3);
+    const life={max, current:inherited && !ignoreHp ? Math.min(max,inherited) : max};
+    return {isQuitted:false,timeManager:{tickInterval:1/32},battleTime:{battleTick:0},life,getFightHero:()=>({compLife:life}),
+      systemManager:{getSystem:()=>null},quitBattle(){this.isQuitted=true;},
+      update(time){
+        if(time<entryMs)return;
+        if(!battle._battleStartTriggered){battle.tryTriggerPvpBattleStart();return;}
+        if(!isSelf || !battle.fightIng)return;
+        const [win,a,b]=script[starts.length-1];
+        battle.selfBattleWorld.life.current=a;battle.otherBattleWorld.life.current=b;
+        battle.endFight(win);
+      }};
+  };
+  class Manager {
+    constructor(){this._deferSelf={resolve(){}};this._deferOther={resolve(){}};this.selfScoreInfo={score:900};this.otherScoreInfo={score:700};this.curFightTime=9;}
+    mountBattles(data){
+      ids.push(data.id);
+      starts.push({seed:data.randomSeed,energy:[data.leftTeam,data.rightTeam].map(t=>t.options.get(2)),
+        hp:[data.leftTeam,data.rightTeam].map(t=>t.options.get(3)??null)});
+      this.selfBattleWorld=world(data.leftTeam,true,this);this.otherBattleWorld=world(data.rightTeam,false,this);
+      this._startStateTriggered=true;
+    }
+    tryTriggerPvpBattleStart(){this._battleStartTriggered=true;}
+    disableBattleViewSystems(){} setTimeScale(){} configureSkipLogicClock(){}
+  }
+  const root=()=>({isValid:true,getChildByName:()=>({}),destroy(){}});
+  const modules={
+    'module-manager':{GET_MODULE:()=>({getFriendListCache:()=>[{id:2}]})}, 'base-module':{ModuleLocalType:{FRIEND:1}},
+    'define-index':{...defs,EBattleType:{goodFriend:26,season:20},EBattleTeamOpType:ops},
+    'battle-helper':{battleHelper:{getPvpCfg:()=>({PVPStageId:5,PVPInitScore:800,PVPInitVariable:1.03,PVPBaseBonus:100,PVPLimitTime:60})}},
+    'configs':{...cfg,StagePointCfg:table([{id:5}])},
+    'battle-manager':{BattleManager:{ins:{timestamp:0,inBattle:()=>false,detachBattleWorlds(){}}}},
+    'dual-score-pvp-battle-manager':{DualScorePvpBattleManager:Manager}, 'view-helper':{viewHelper:{createArenaBattleWorld:async()=>root()}},
+    'system-mine-special-card-logic':{}, 'ui-manager':{}
+  };
+  const command=Function(source+'\nreturn createFriendSimulation;')()({ROLE:role,env:{BATTLE_VERSION:'v1'},
+    CommonUICfgId:{MainUI:1,FriendUI:2,FriendCompetitionDeployUI:3,FriendCompetitionBattleResultUI:4},
+    UIManager:{ins:{findOpen:id=>id===1}},
+    System:{import:async name=>modules[name.replace('chunks:///_virtual/','').replace('.ts','')]}});
+  await command({op:'simulate',role:'1',id:'x',snapshot,target:'2',mirror:true,left:{},right:{},mode:'season',
+    seed:7,count:1,streak:{cost:[5,6]},...args});
+  let info;
+  do {
+    await new Promise(resolve=>setTimeout(resolve,2));
+    info=await command({op:'status',role:'1',id:'x'});
+  } while(!info.done);
+  return {info,starts,ids};
+}
+(async()=>{
+  // A wins twice and then falls: stamina and HP follow the winner, B always revives fresh.
+  let {info,starts,ids}=await streakRun([[true,600.7,0],[true,450,0],[false,0,300]]);
+  assert.equal(info.rounds.length,3,info.message);
+  // Each fight has its own battle id, so the game's own rule can seal different books; same seed, same ids.
+  assert.equal(new Set(ids).size,3);
+  assert.deepEqual(ids,starts.map(x=>x.seed));
+  const again=await streakRun([[true,600.7,0],[true,450,0],[false,0,300]]);
+  assert.deepEqual(again.ids,ids);
+  const plain=await streakRun([[true,900,0],[false,0,900]],{streak:undefined,count:2});
+  assert.equal(new Set(plain.ids).size,2);
+  // An actual replay keeps the captured battle id and seed.
+  const replay=await streakRun([[true,900,0]],{streak:undefined,replaySeed:true,seed:undefined});
+  assert.deepEqual([replay.ids[0],replay.starts[0].seed],[555,777]);
+  // The slowest base skin takes 5 seconds to enter; a stuck entry still fails.
+  assert.equal((await streakRun([[false,0,900],[true,900,0]],{},{entryMs:5100})).info.rounds.length,2);
+  assert.match((await streakRun([[true,900,0]],{},{entryMs:60000})).info.message,/未完成入场/);
+  assert.deepEqual(starts.map(x=>x.energy),[[100,100],[95,100],[90,100]]);
+  assert.deepEqual(starts.map(x=>x.hp),[[null,null],[601,null],[450,null]]);
+  assert.deepEqual(info.rounds.map(x=>x.start),[[1000,1000],[601,1000],[450,1000]]);
+  assert.deepEqual(info.rounds.map(x=>x.set),[0,0,0]);
+  assert.equal(new Set(starts.map(x=>x.seed)).size,3);
+  // B wins first, each side pays its own cost, and the configured stamina only applies to the first fight.
+  ({info,starts}=await streakRun([[false,0,500],[true,200,0],[true,100,0],[false,0,1]],
+    {count:2,left:{energy:80},right:{energy:70}}));
+  assert.deepEqual(starts.map(x=>x.energy),[[80,70],[100,64],[80,70],[75,100]]);
+  assert.deepEqual(starts.map(x=>x.hp),[[null,null],[null,500],[null,null],[100,null]]);
+  assert.deepEqual(info.rounds.map(x=>x.set),[0,0,1,1]);
+  assert.match(info.message,/2 轮连战共 4 局/);
+  // Endless winners stop at the cap, with stamina held at 1.
+  ({info,starts}=await streakRun(Array(40).fill([true,5,0])));
+  assert.equal(info.rounds.length,30);
+  assert.equal(starts.at(-1).energy[0],1);
+  // Never report results when the client drops the inherited HP.
+  ({info}=await streakRun([[true,300,0],[false,0,1]],{},{ignoreHp:true}));
+  assert.match(info.message,/未应用继承/);
+  ({info}=await streakRun([[true,300,0]],{},{noHp:true}));
+  assert.match(info.message,/不支持血月生命继承/);
+  await assert.rejects(streakRun([],{mode:'goodFriend'}),/仅支持血月/);
+  // Without the switch every round is still independent.
+  ({info,starts}=await streakRun([[true,600,0],[true,600,0]],{count:2,streak:undefined}));
+  assert.deepEqual(starts,[7,7+104729].map(seed=>({seed,energy:[100,100],hp:[null,null]})));
+  assert.deepEqual(Object.keys(info.rounds[0]).sort(),['rows','scores','seconds','seed','win']);
+  console.log('Duel snapshot, seed, clock, isolation, attribute and streak tests passed');
+})().catch(error=>{console.error(error);process.exit(1);});
