@@ -257,6 +257,14 @@ const crowded = {books:[decoy,qing,pool],energy:[60,45,60,60],placed:Array(5).fi
 assert.equal(step({...crowded,monsters:[lamp]}).id,111500);
 assert.equal(step({...crowded,monsters:[{...lamp,x:400}]}).id,110600);
 
+// 彼岸花：推关里也是到手就放，不等满手；怪在主角附近先留着。
+{
+  const flower={uid:9,id:61000,quality:4,element:0,ready:true,flower:true,point:{x:0,y:0},mergeable:false,extraDraws:0};
+  const s={...base,books:[],monsters:[],cards:[flower],occupied:1,capacity:10,drawIn:5,nearest:900};
+  assert.equal(plan(s).uid,9);
+  assert.equal(plan({...s,nearest:150}).action,'wait');
+}
+
 // 小模拟：青女和霜轮阵按间隔重复出手，看策略补放是否在缩短断控，且不会重复浪费。
 let now=0, frozen=0, free=0, casts=0; const placed=[], cd={};
 for (; now<120; now+=0.5) {

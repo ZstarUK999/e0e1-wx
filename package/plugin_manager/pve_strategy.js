@@ -237,6 +237,7 @@ const GATE_ORDER = [111300,111700,110500,110300,111500,110100,111000,111100,
   111600,111200,110600,111400,110200,110800,110400,110900,111800];
 // 已知可持续占住出怪口的书在前；不在表里的新书排在表后，同样会轮到。
 const gateRank = id => { const i = GATE_ORDER.indexOf(id); return i < 0 ? GATE_ORDER.length : i; };
+const FLOWER_CLEAR = 300; // 最近的怪进到这条线以内，彼岸花先不放
 function planGateStep(s, wait) {
   const free = s.capacity - s.occupied;
   const near = s.actionSeconds;
@@ -244,6 +245,10 @@ function planGateStep(s, wait) {
   const usable = b => b?.ready && b.point && b.cost.every((n,i) => n <= s.energy[i]);
   const cast = (b,reason) => ({action:'book', id:b.id, point:b.point, reason});
   const play = (c,reason) => ({action:'card', uid:c.uid, point:c.point, reason});
+  // 彼岸花只有 1 点生命，活着才一直产符能：到手就放，不等满手。怪已漏到主角附近时先留着，
+  // 只有满手要腾位时才会按下面的规则打出。
+  const flower = s.cards.find(c => c.flower && c.ready && c.point);
+  if (flower && !(s.nearest < FLOWER_CLEAR)) return play(flower,'彼岸花到手就放');
   // 轮放优先级：确认施放少的先放；同次数按出怪口覆盖顺序；再按书号稳定排序。
   const priority = (a,b) => a.used-b.used || gateRank(a.id)-gateRank(b.id) || a.id-b.id;
   const books = [...new Map(s.books.map(b => [b.id,b])).values()].sort(priority);

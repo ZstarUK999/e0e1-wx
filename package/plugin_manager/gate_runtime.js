@@ -16,6 +16,8 @@ function gateSnapshot(w){
     boostAddition:o.boostAddition,stage:o.stageConfig?.id,hardLevel:o.hardLevel,seasonStageId:o.seasonStageId,
     savedAt:Date.now()};
 }
+// 彼岸花：放在主角身前。游戏会把落点收到允许的最左位置（约 80）。
+const FLOWERS=new Set([61000,61100,61200]), FLOWER_POINT={x:0,y:0};
 function createGateRuntime(g,modules,cc,lineType){
   const active=x=>!!x && (x.node||x).activeInHierarchy!==false;
   const ui=createPveUi(), hand=createPveHand();
@@ -171,6 +173,7 @@ function createGateRuntime(g,modules,cc,lineType){
       Array.from(e?.compPassiveAssistant?.passiveEffects?.values?.()||[]).some(effect=>
         effect.skillContext?.shareData?.skillCfg?.id===id || effect.cfg?.id===id));
     const {books,cards}=ui.read(j,comp,modules,data,point,fix,null,attached);
+    for(const c of cards)if(FLOWERS.has(c.id)){c.flower=true;c.point=FLOWER_POINT;}
     const energy=[1,2,3,4].map(e=>logic.cardScore.get(e)||0);
     const affordable=b=>b.cost.every((n,i)=>n<=energy[i]);
     // 出怪口落点不合法时只在入口附近换几个候选点，不跟漏怪满场移动。
@@ -188,14 +191,16 @@ function createGateRuntime(g,modules,cc,lineType){
       b.waiting=j.waitSince.has(b.id)?now-j.waitSince.get(b.id):0;
     }
     const ctx=modules.context && w.sceneEntity?.getComponent?.(modules.context.CompBattleContext);
-    const monsters=ctx?.pickupMonsters?ctx.pickupMonsters.filter(e=>!e.compDead && !e.compWaitDead).length:undefined;
+    const living=ctx?.pickupMonsters?.filter(e=>!e.compDead && !e.compWaitDead);
+    const monsters=living?.length;
+    const nearest=Math.min(...(living||[]).map(e=>e.transform?.position?.x).filter(Number.isFinite));
     const {lead,energy:petEnergy}=hand.pet(j,{w,comp,logic,data,energyType:modules.energy,hero,now,minTime:2});
     const mergeStalled=hand.merge(j,comp,now,modules.types,helper);
     const prediction=hand.forecast(j,logic,data,helper);
     const depth=hand.depth(j,prediction,j.drill);
     const near=hand.near(j,w.battleTime.timeScale);
     const step=0.1*(w.battleTime.timeScale||1);
-    const snap={type,mode:'gate',localPve:true,running:true,targetable:true,monsters,
+    const snap={type,mode:'gate',localPve:true,running:true,targetable:true,monsters,nearest,
       books,cards:cards.filter(c=>!c.artifact),energy,occupied:logic.cardCountForLimit,capacity:logic.cardMaxCount,
       drawIn:logic.curCardCountDown,preview:logic.cardDrawRuntime?.forceCardId?.[0],
       lookahead:depth>1?prediction.slice(0,depth):undefined,mergeStalled,

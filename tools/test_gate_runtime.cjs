@@ -43,7 +43,7 @@ function setup(type,{books=[{cardId:111100},{cardId:111500}],hand=[],pet=null,ca
   const g={UIManager:{ins:manager},console:{info:(tag,text)=>logs.push(JSON.parse(text))}};
   const api=make(g,modules,cc);
   const tick=(dt=1)=>{world.battleTime.battleTime+=dt;time+=200;api.tick(b);};
-  return {actions,logs,kicks,logic,world,b,comp,line,manager,api,tick,g,stats};
+  return {actions,logs,kicks,logic,world,b,comp,line,manager,api,tick,g,stats,modules};
 }
 
 // 非目标战斗零动作；鬼门关、深渊按轮放把两本书都放出。
@@ -177,5 +177,30 @@ for(const type of [6,27,10,11]){
   t.tick();
   t.logic.curCardCountDown=7;t.tick();
   assert.equal(t.b.gate.stats.fullLoss,1);
+}
+// 彼岸花：到手就放在主角身前，先于天书；怪漏到主角附近时先留着，走开或满手快抽牌时才放；普通符咒落点不变。
+{
+  const flower=(type,x,extra=[],book=true)=>{
+    const t=setup(type,{books:book?[{cardId:111100}]:[],hand:[[7,61200],...extra]}), ends=[];
+    const emit=t.world.battleSignal.useSkill.emit;
+    t.world.battleSignal.useSkill.emit=(...a)=>{ends.push([a[6]||a[5],a[3].x]);emit(...a);};
+    const foe={transform:{position:{x}}};
+    t.world.sceneEntity={getComponent:()=>({pickupMonsters:[foe]})};
+    t.modules.context={CompBattleContext:{}};
+    return {...t,ends,foe};
+  };
+  for(const type of [6,27,10]){
+    const t=flower(type,900,[[1,21100]]);t.tick();
+    assert.deepEqual(t.ends,[[7,0]],'手牌没满也立刻放，落点最左');
+  }
+  const near=flower(27,150,[],false);near.tick();
+  assert.deepEqual(near.ends,[],'怪在主角附近先留着');
+  near.foe.compDead=true;near.tick();
+  assert.deepEqual(near.ends,[[7,0]],'怪清掉就放');
+  const full=flower(27,150,[[1,21100]],false);full.logic.cardMaxCount=2;full.logic.curCardCountDown=0.1;full.tick();
+  assert.deepEqual(full.ends,[[7,0]],'满手快抽牌时放，仍在最左');
+  const other=flower(27,900,[],false);other.comp.cardList[0].cardData.cardId=21100;other.logic.cardList[0].cardId=21100;
+  other.logic.cardMaxCount=1;other.logic.curCardCountDown=0.1;other.tick();
+  assert.deepEqual(other.ends,[[7,990]],'普通符咒仍打出怪口');
 }
 console.log('通过：非目标零动作、轮放、让出控制、回执超时、换场清理、斩杀线每目标一次、合成催办、鬼仆回执、落点候选、满手损失、单开堵门');
