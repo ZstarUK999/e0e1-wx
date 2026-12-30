@@ -47,6 +47,25 @@ function fixture(options={}){
     module.getComposeContext=()=>artifact.getPutInGems().some(v=>v>0)?artifact:module;
   }
   const context=()=>module.getComposeContext?.() || module;
+  // 照官方实现：未锁定、未镶嵌的材料里品质最低、同品质种类编号最大的一组，凑够 n 件就放。
+  const sortDesire=(a,b)=>ITEMS[b.cfgId].quality-ITEMS[a.cfgId].quality||ITEMS[a.cfgId].type-ITEMS[b.cfgId].type||b.cfgId-a.cfgId;
+  const canPutIn=source=>n=>{
+    const groups=new Map();
+    source.forEach((v,uuid)=>{ if(v.locked||v.planInfo?.size>0)return;
+      const {type,quality}=ITEMS[v.cfgId],key=type+':'+quality;
+      if(!groups.has(key))groups.set(key,[]);
+      for(let i=0;i<(v.num||1);i++)groups.get(key).push({uuid,cfgId:v.cfgId}); });
+    const enough=[...groups.values()].filter(list=>list.length>=n).sort((a,b)=>-sortDesire(a[0],b[0]));
+    return enough.length?enough[0].slice(0,n):null;
+  };
+  if (options.direct) {
+    module.sortDesire=sortDesire;
+    module.getGemsCanPutIn=canPutIn(bag);
+    if (options.modern) {
+      artifact.getGemsCanPutIn=canPutIn(ROLE.artifactDesire.bag);
+      module.getAvailableContexts=()=>options.lockedArtifact?[module]:[module,artifact];
+    }
+  }
   const button=(name,fn)=>({name,node:{active:true,activeInHierarchy:true},run:fn});
   // 与 onComposeClick 同判据：放入的任一三尸品质 >= 4 就先弹确认框，点确认后才真正合成。
   const needsConfirm=()=>context().getPutInGems().filter(v=>v>0).some(id=>(ITEMS[id]||{}).quality>=4);
@@ -57,6 +76,18 @@ function fixture(options={}){
     Object.defineProperty(composePage,'module',{get:context});
     Object.assign(composePage,composePage.view,{btn_compose_all:button('compose-all',()=>assert.fail('不能点击一键合成'))});
     delete composePage.view;
+  }
+  if (options.direct) {
+    composePage.desirePutInCount=options.putInCount||2;
+    composePage.btn_reduce=button('reduce',()=>{composePage.desirePutInCount--;});
+    composePage.btn_putInDirectly=button('put-in-directly',()=>{
+      const contexts=module.getAvailableContexts?.()||[module];
+      const picks=contexts.map(c=>c.getGemsCanPutIn(composePage.desirePutInCount)).filter(Boolean).sort((a,b)=>-sortDesire(a[0],b[0]));
+      contexts.forEach(c=>c.clearPutInGems());
+      const list=options.wrongPick||picks[0];
+      const target=ITEMS[list[0].cfgId].type>=7?artifact:module;
+      list.forEach(item=>target.putInGem(item));
+    });
   }
   const toggles=Array.from({length:options.modern?7:4},(_,i)=>({isChecked:i===0}));
   const bagView={updatebag(){events.push('updatebag');},
@@ -241,4 +272,51 @@ test('compose never re-navigates: a closed page is reported instead of going hom
   f.closePage();
   await assert.rejects(f.api.dispatch('desire_compose_once',{type:1,quality:1}),/三尸合成页未打开/);
   assert.ok(!f.events.includes('home'),'批次内不能为了打开页面而先回主界面');
+});
+
+test('一键放入：统计给出游戏会放的那一组，合成点官方按钮且不限种类',async()=>{
+  const f=fixture({direct:true});
+  const stats=await f.api.dispatch('desire_bag_stats');
+  assert.equal(JSON.stringify(stats.direct),'{"type":1,"quality":1}');
+  // 请求写的是贪·凡(4)，但凡只有一件，游戏放进去的是贪·心(1)，以实际为准。
+  const out=await f.api.dispatch('desire_compose_once',{type:4,quality:1,direct:true});
+  assert.equal(out.confirmed,true);
+  assert.equal(out.type,1);
+  assert.equal(JSON.stringify(out.itemIds),'[101,101]');
+  assert.ok(f.events.indexOf('put-in-directly')<f.events.indexOf('compose'));
+});
+
+test('一键放入：同品质先用法器，回执走法器合成',async()=>{
+  const f=fixture({direct:true,modern:true});
+  await f.api.dispatch('desire_compose_open',{kind:1});
+  f.useCompose2();
+  const out=await f.api.dispatch('desire_compose_once',{type:1,quality:1,direct:true});
+  assert.equal(out.type,7);
+  assert.ok(f.module.getPutInGems().every(v=>v===0));
+});
+
+test('一键放入：界面数量被调过时先减回两件',async()=>{
+  const f=fixture({direct:true,putInCount:4});
+  await f.api.dispatch('desire_compose_once',{type:1,quality:1,direct:true});
+  assert.equal(f.events.filter(e=>e==='reduce').length,2);
+});
+
+test('一键放入：游戏会用到别的品质时不点',async()=>{
+  const f=fixture({direct:true});
+  await assert.rejects(f.api.dispatch('desire_compose_once',{type:1,quality:2,direct:true}),
+    e=>e.status==='rejected' && /其他品质/.test(e.message));
+  assert.ok(!f.events.includes('put-in-directly') && !f.events.includes('compose'));
+});
+
+test('一键放入：放进去的和预期不符就清空，不合成',async()=>{
+  const f=fixture({direct:true,wrongPick:[{uuid:'o1',cfgId:401},{uuid:'o2',cfgId:401}]});
+  await assert.rejects(f.api.dispatch('desire_compose_once',{type:1,quality:1,direct:true}),
+    e=>e.status==='rejected' && /已清空合成槽/.test(e.message));
+  assert.ok(f.module.getPutInGems().every(v=>v===0));
+  assert.ok(!f.events.includes('compose'));
+});
+
+test('旧版没有一键放入接口时统计返回空，按原方式放入',async()=>{
+  const f=fixture();
+  assert.equal((await f.api.dispatch('desire_bag_stats')).direct,null);
 });

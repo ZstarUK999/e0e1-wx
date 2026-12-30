@@ -53,6 +53,12 @@ class Transport:
         self.raises = []
         self.on_compose = None
         self.feature = None
+        self.one_click = False
+
+    def direct(self):
+        """照游戏的一键放入：品质最低优先，同品质种类编号大的优先。"""
+        ready = [(q, -t) for (t, q), c in self.counts.items() if c >= 2]
+        return {'type': -min(ready)[1], 'quality': min(ready)[0]} if self.one_click and ready else None
 
     def groups(self):
         return [{'type': t, 'quality': q, 'count': c, 'distinct': c, 'pairs': c // 2}
@@ -61,7 +67,7 @@ class Transport:
     async def call(self, op, payload=None):
         self.calls.append((op, payload))
         if op == 'desire_bag_stats':
-            return {'confirmed': True, 'groups': self.groups(), 'rates': [],
+            return {'confirmed': True, 'groups': self.groups(), 'direct': self.direct(), 'rates': [],
                     'qualityNames': {1: '白', 2: '蓝', 3: '紫'}, 'typeCodes': {}}
         if op in ('desire_compose_open', 'desire_compose_preview_all', 'desire_compose_close', 'home'):
             return {'confirmed': True}
@@ -71,6 +77,9 @@ class Transport:
             if self.raises:
                 raise self.raises.pop(0)
             t, q = payload['type'], payload['quality']
+            if payload.get('direct'):
+                assert self.direct()['quality'] == q
+                t = self.direct()['type']
             self.counts[(t, q)] = self.counts.get((t, q), 0) - 2
             won = bool(self.outcomes.pop(0)) if self.outcomes else False
             if won:
@@ -79,7 +88,7 @@ class Transport:
                 self.on_compose(self.feature)
             return {'confirmed': True, 'success': won, 'type': t, 'quality': q,
                     'itemIds': [101, 101], 'sameUuid': False, 'ratio': 30.0,
-                    'returned': 1, 'items': 1, 'groups': self.groups()}
+                    'returned': 1, 'items': 1, 'groups': self.groups(), 'direct': self.direct()}
         raise AssertionError('未知操作 ' + op)
 
     def composed(self):
@@ -332,3 +341,69 @@ def test_failure_pause_threshold_inclusive(feature):
     pauses=[];f.panel.show_success_pause=pauses.append
     asyncio.run(f.run_batch())
     assert pauses==[2] and len(t.composed())==3
+
+
+def _steps(t):
+    return [(p['type'], p['quality'], bool(p.get('direct'))) for op, p in t.calls if op == 'desire_compose_once']
+
+
+def test_lowest_tier_uses_one_click_of_any_kind(feature, tmp_path):
+    """最低阶用一键放入，不限种类；往上只用所选种类，别的种类的蓝色不能动。"""
+    f, t = feature({(5, 1): 4, (5, 2): 6, (4, 2): 2}, [False, False, True])
+    t.one_click = True
+    asyncio.run(f.run_batch())
+    assert _steps(t) == [(5, 1, True), (5, 1, True), (4, 2, False)]
+    assert t.counts[(5, 2)] == 6
+    assert [r['type'] for r in rows(tmp_path / 'desire_compose.csv')] == ['5', '5', '4']
+
+
+def test_one_click_never_spends_other_kinds_above_the_start_tier(feature):
+    """最低阶全用光后，一键放入会去拿蓝色，这时必须换回所选种类。"""
+    f, t = feature({(5, 2): 6, (4, 2): 4}, [False, False])
+    t.one_click = True
+    asyncio.run(f.run_batch())
+    assert _steps(t) == [(4, 2, False), (4, 2, False)]
+
+
+def test_one_click_is_not_used_when_start_tier_is_orange(feature):
+    f, t = feature({(5, 4): 6, (4, 4): 2}, [False], start_quality=4, max_material_quality=4)
+    t.one_click = True
+    asyncio.run(f.run_batch())
+    assert _steps(t) == [(4, 4, False)]
+
+
+def test_batch_ends_when_only_other_kinds_are_left(feature):
+    """所选种类一对都没有了就收尾，不会拿别的种类空合到上限。"""
+    f, t = feature({(5, 1): 20, (4, 2): 2}, [False, False, True])
+    t.one_click = True
+    asyncio.run(f.run_batch())
+    assert _steps(t) == [(5, 1, True), (5, 1, True), (4, 2, False)]
+    assert t.counts[(5, 1)] == 16
+
+
+def test_panel_inputs_stay_readable_in_a_short_window(tmp_path, monkeypatch):
+    """窗口矮时滚动而不是压扁输入框；Mac 不会自动拉宽输入框，宽度要自己留够。"""
+    monkeypatch.setenv('QT_QPA_PLATFORM', 'offscreen')
+    from PySide6.QtWidgets import QApplication
+    from package.plugin_manager.panels import DesirePanel
+    from package.plugin_manager.store import PluginConfigStore
+    from package.ui.styles import APP_STYLESHEET
+    app = QApplication.instance() or QApplication([])
+    panel = DesirePanel(PluginConfigStore(tmp_path / 'plugins.json'))
+    panel.setStyleSheet(APP_STYLESHEET)
+    panel.resize(900, 360)
+    panel.show()
+    app.processEvents()
+    boxes = [panel.start_quality, panel.max_quality, panel.max_attempts, *panel.limits.values()]
+    for box in boxes:
+        assert box.height() >= box.minimumSizeHint().height(), box.objectName()
+        editor = box.lineEdit()
+        assert editor.width() >= editor.fontMetrics().horizontalAdvance(box.text()) + 4, box.objectName()
+    panel.set_ready(True)
+    assert panel.status.text() == '已就绪，可以开始合成'
+    panel.set_status('本批结束')
+    panel.set_ready(False)
+    assert panel.status.text() == '本批结束', '批次结果不能被就绪提示盖掉'
+    panel.set_quality_names({6: '真名'})
+    assert panel.limit_labels[6].text() == '6 真名'
+    panel.close()

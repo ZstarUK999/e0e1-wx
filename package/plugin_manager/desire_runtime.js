@@ -104,6 +104,55 @@ async function desireGroupCounts(artifact) {
   rows.skipped=skipped;
   return rows;
 }
+// 合成页「一键放入」（官方 btn_putInDirectly）会放什么：与 onPutInDirectlyClick 同一套挑选，
+// 普通与法器一起比，取品质最低、凑得出两件的一组，不限种类。只读，不改合成槽。
+function directPick(root) {
+  const contexts=typeof root.getAvailableContexts==='function'?root.getAvailableContexts():[root];
+  if (!contexts.every(c=>typeof c.getGemsCanPutIn==='function') || typeof root.sortDesire!=='function') return null;
+  const picks=contexts.map(c=>c.getGemsCanPutIn(2)).filter(v=>v && v.length===2);
+  picks.sort((a,b)=>-root.sortDesire(a[0],b[0]));
+  return picks[0] || null;
+}
+async function gemInfo(cfgId) {
+  const {ItemCfg,DesireCfg}=await desireConfigs();
+  return {type:Number(DesireCfg.getById(cfgId)?.type),quality:Number(ItemCfg.getById(cfgId)?.quality)};
+}
+// 一键放入当前会用掉哪一档；取不到就返回 null，上层按所选种类自己挑。
+async function directTier() {
+  try {
+    const pick=directPick(await desireModule());
+    return pick?await gemInfo(pick[0].cfgId):null;
+  } catch (e) {
+    if (h.log) h.log('一键放入预判不可用，最低阶按所选种类放入：'+(e && e.message || e));
+    return null;
+  }
+}
+// 点官方「一键放入」，并核对放进去的确实是两件指定品质的同类三尸；对不上就清空，不合成。
+async function putInDirectly(root,page,quality) {
+  const view=page.view || {};
+  const control=name=>page[name] || view[name];
+  const button=control('btn_putInDirectly');
+  if (!button) throw fail('合成页没有「一键放入」按钮');
+  const expected=directPick(root);
+  if (!expected) throw fail('一键放入没有可用的两件三尸','rejected');
+  if ((await gemInfo(expected[0].cfgId)).quality!==quality)
+    throw fail('一键放入会用到其他品质的三尸，未点击','rejected');
+  // 放入数量可能被用户在界面上调过，合成固定用两件。
+  for (let i=0;i<3 && Number(page.desirePutInCount)>2;i++) await h.click(control('btn_reduce'));
+  if (Number(page.desirePutInCount)!==2) throw fail('一键放入数量未能调成两件');
+  const contexts=typeof root.getAvailableContexts==='function'?root.getAvailableContexts():[root];
+  const filled=c=>(c.getPutInGems()||[]).map(Number).filter(v=>v>0);
+  await h.click(button);
+  await h.wait(()=>contexts.some(c=>filled(c).length>0),'一键放入后合成槽仍为空');
+  const used=contexts.filter(c=>filled(c).length>0);
+  const ids=used.flatMap(filled);
+  const infos=await Promise.all(ids.map(gemInfo));
+  if (used.length!==1 || ids.length!==2 || infos.some(v=>v.quality!==quality || v.type!==infos[0].type)) {
+    contexts.forEach(c=>c.clearPutInGems());
+    throw fail('一键放入的材料与预期不符，已清空合成槽','rejected');
+  }
+  return {module:used[0],type:infos[0].type,picks:ids.map(cfgId=>({cfgId}))};
+}
 async function desireBagStats() {
   const {ComposeCfg}=await desireConfigs();
   const rows=await desireGroupCounts();
@@ -120,7 +169,7 @@ async function desireBagStats() {
       || (await g.System.import('chunks:///_virtual/types-common.ts')).DesireType;
     if (Type) Object.keys(Type).forEach(k=>{ if (Number.isFinite(Number(k))) codes[Number(k)]=Type[k]; });
   } catch (e) { /* 拿不到就退回数字 */ }
-  return {confirmed:true,groups:rows,rates,qualityNames:names,typeCodes:codes,
+  return {confirmed:true,groups:rows,direct:await directTier(),rates,qualityNames:names,typeCodes:codes,
     composeCnt:Number(g.ROLE.desire && g.ROLE.desire.composeCnt)||0};
 }
 async function desireSwitchTab(screen,index) {
@@ -263,30 +312,34 @@ async function desireClose() {
   await h.home();
   return {confirmed:true};
 }
-async function composeOnce(type,quality) {
+// direct=true：材料由官方「一键放入」挑，只限定品质不限种类，type 以实际放入的为准。
+async function composeOnce(type,quality,direct) {
   // 每一步都打标记：失败时把"断在哪一步"直接带回面板，不用靠猜。
   let stage='取三尸模块';
   try {
   const {cfg,defs,data}=config();
   type=Number(type);
+  quality=Number(quality);
   if (!Number.isInteger(type) || type<1 || type>9) throw fail('三尸种类无效');
-  const artifact=artifactType(type);
   const root=await desireModule();
-  const module=desireContext(root,artifact);
-  const service=composeService(defs,artifact);
-  if (typeof service!=='function') throw fail('对应三尸合成回执入口不可用');
+  let module=direct?null:desireContext(root,artifactType(type));
   stage='定位合成页';
   // 不调 composePage()：批次开始已经打开过，这里只找现成的页面，找不到就报错让批次重开。
   const page=currentComposePage(root);
   if (!page) throw fail('三尸合成页未打开','unavailable');
+  const modern=composeTab(root)===2;
+  let picks,sameUuid=false;
+  if (direct) {
+    stage='一键放入';
+    ({module,type,picks}=await putInDirectly(root,page,quality));
+  } else {
   stage='选两件材料';
   const found=await desirePickPair(type,quality);
   if (!found) throw fail('没有可用于合成的两件三尸','rejected');
-  const {picks,sameUuid}=found;
+  ({picks,sameUuid}=found);
   if (typeof module.putInGem!=='function' || typeof module.getPutInGems!=='function' || typeof module.clearPutInGems!=='function')
     throw fail('三尸模块接口未核实');
-  const modern=composeTab(root)===2;
-  const other=modern?root.getContext(!artifact):null;
+  const other=modern?root.getContext(!artifactType(type)):null;
   if (other?.getPutInGems()?.some(v=>Number(v)>0))
     throw fail('另一类三尸的合成槽已有材料，请先取出');
   stage='填入合成槽';
@@ -295,6 +348,12 @@ async function composeOnce(type,quality) {
   module.clearPutInGems();
   module.putInGem(picks[0]);
   module.putInGem(picks[1]);
+  }
+  const service=composeService(defs,artifactType(type));
+  if (typeof service!=='function') {
+    module.clearPutInGems();
+    throw fail('对应三尸合成回执入口不可用');
+  }
   const slots=()=>module.getPutInGems()||[];
   await h.wait(()=>slots().filter(v=>Number(v)>0).length===2,'合成槽未填入两件三尸');
   const correctContext=()=>!modern || page.module===module;
@@ -336,7 +395,7 @@ async function composeOnce(type,quality) {
     itemIds:picks.map(p=>Number(p.cfgId)), sameUuid:!!sameUuid,
     ratio:row?Number(row.ratio)/100:null, returned:row?Number(row.returned):null,
     items:(resp && Array.isArray(resp.items))?resp.items.length:0,
-    groups:(await desireGroupCounts())};
+    groups:(await desireGroupCounts()), direct:await directTier()};
   } catch (e) {
     // 保留原始 status（unavailable/rejected 才能被上层判成"没执行"），只补上阶段与原文。
     const status=(e && e.status) || 'uncertain';
@@ -348,7 +407,7 @@ async function composeOnce(type,quality) {
     if(op==='desire_bag_stats')return await desireBagStats();
     if(op==='desire_compose_open')return await desireOpen(args.kind);
     if(op==='desire_compose_preview_all')return await openNativeComposePreview();
-    if(op==='desire_compose_once')return await composeOnce(args.type,args.quality);
+    if(op==='desire_compose_once')return await composeOnce(args.type,args.quality,args.direct===true);
     if(op==='desire_compose_close')return await desireClose();
     throw fail('未知三尸操作');
   }};

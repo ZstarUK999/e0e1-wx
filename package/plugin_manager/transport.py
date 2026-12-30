@@ -334,14 +334,16 @@ return {{resident_id:id,capabilities:['lazy-v1']}};
                 LOG.info('已按需注入功能脚本：%s',name)
 
     QUALITY_NAMES = {1: '白', 2: '蓝', 3: '紫', 4: '橙', 5: '红', 6: '黑金', 7: '幻彩', 8: '轮回'}
-    TYPE_NAMES = {1: '贪·心', 2: '嗔·心', 3: '痴·心', 4: '贪·凡', 5: '嗔·凡', 6: '痴·凡'}
+    TYPE_NAMES = {1: '贪·心', 2: '嗔·心', 3: '痴·心', 4: '贪·凡', 5: '嗔·凡', 6: '痴·凡',
+                  7: '法器·自我', 8: '法器·善', 9: '法器·恶'}
 
     @classmethod
     def _op_brief(cls, op, payload) -> str:
         """把请求参数压成一眼能读的几个字，别把整包 JSON 打进日志。"""
         payload = payload or {}
         if op == 'desire_compose_once':
-            return (f"{cls.TYPE_NAMES.get(int(payload.get('type') or 0), '?')}·"
+            return (('一键放入·' if payload.get('direct') else '')
+                    + f"{cls.TYPE_NAMES.get(int(payload.get('type') or 0), '?')}·"
                     f"{cls.QUALITY_NAMES.get(int(payload.get('quality') or 0), '?')}")
         return ''
 

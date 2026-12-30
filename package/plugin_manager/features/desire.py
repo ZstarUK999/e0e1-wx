@@ -4,6 +4,8 @@
   从起始品质档开始，用该品质的三尸两两合成；每个品质档有独立的「连续失败上限」，
   连续失败达到上限就把材料品质升一档；某品质可用数量不足 2 件就直接跳到下一档；
   材料品质超过「最高材料品质」就停止整批。
+  起始品质档（最低阶）只是用来垫失败次数的，材料改用游戏的「一键放入」，不限种类；
+  所选种类自己一对都凑不出时整批收尾，不会只拿别的种类空合。
 
 合成不可逆，所以回执规则沿用日常任务那套：拿不到 `confirmed` 且 `success` 明确的回执，
 一律按「结果未知」终止整批，绝不重试或重放。
@@ -35,6 +37,8 @@ KIND_TYPES = {1: (1, 4), 2: (2, 5), 3: (3, 6), 4: (7,), 5: (8,), 6: (9,)}
 QUALITY_FALLBACK = {1: '白', 2: '蓝', 3: '紫', 4: '橙', 5: '红', 6: '黑金', 7: '幻彩', 8: '轮回'}
 
 MAX_SOFT_ERRORS = 3
+# 橙色及以上太贵，不拿别的种类去垫；游戏自己也从这一档开始弹确认框。
+DIRECT_MAX_QUALITY = 3
 
 
 def _receipt(value, action: str) -> dict:
@@ -60,6 +64,7 @@ class DesireFeature:
         self._quality_names = dict(QUALITY_FALLBACK)
         self._report_path = None
         self._stats_loaded = False
+        self._direct = None      # 游戏「一键放入」当前会用掉的 {type, quality}
 
     @property
     def busy(self) -> bool:
@@ -260,6 +265,8 @@ class DesireFeature:
                 quality = self._lowest_available(groups, kinds, start, ceiling)
                 if quality is None:
                     break
+                if self._direct_type(start):
+                    quality = start     # 所选种类的最低阶用光了，也能拿别的种类来垫
                 streak = 0
                 before_round = done
                 while quality <= ceiling:
@@ -272,7 +279,10 @@ class DesireFeature:
                     last_chance = streak >= limit - 1
                     # 本档最后一次机会时，有心就用心；其余时候先用凡。
                     heart_available = heart is not None and self._available(groups, heart, quality) >= 2
-                    if last_chance and heart_available:
+                    direct = self._direct_type(quality) if quality == start else 0
+                    if direct:
+                        type_id = direct
+                    elif last_chance and heart_available:
                         type_id = heart
                     elif self._available(groups, ordinary, quality) >= 2:
                         type_id = ordinary
@@ -289,7 +299,10 @@ class DesireFeature:
                     try:
                         # 不走 ResidentGame._call：它失败后会自动 home()，把整批打断。
                         result = _receipt(await self.transport.call(
-                            'desire_compose_once', {'type': type_id, 'quality': quality}), '三尸合成')
+                            'desire_compose_once', {'type': type_id, 'quality': quality,
+                                                    **({'direct': True} if direct else {})}), '三尸合成')
+                        # 一键放入的种类以游戏实际放进去的为准。
+                        type_id = int(result.get('type') or type_id)
                     except ExecutionUncertain as exc:
                         # 合成不可逆：结果未知立刻停，不重试也不继续，但先把现场抓出来。
                         self._stop = True
@@ -347,6 +360,7 @@ class DesireFeature:
                     self.panel.set_status(self._progress_text(type_id, used, streak, limit, done, success) + f" · 距上次成功连续失败 {total_streak} 次")
                     if pause_failures is not None:
                         break
+                    self._direct = result.get('direct')
                     groups = list(result.get('groups') or []) or await self._regroup()
                     if break_round:
                         break
@@ -387,6 +401,7 @@ class DesireFeature:
                 self._quality_names[int(key)] = str(value)
             except (TypeError, ValueError):
                 continue
+        self._direct = stats.get('direct')
         return stats
 
     async def _diagnose(self, kind: int) -> None:
@@ -438,8 +453,17 @@ class DesireFeature:
         try:
             stats = await self.game.desire_bag_stats()
         except Exception:
+            self._direct = None
             return []
+        self._direct = (stats or {}).get('direct')
         return list((stats or {}).get('groups') or [])
+
+    def _direct_type(self, quality: int) -> int:
+        """一键放入此刻正好会用这一档时返回它的种类，否则返回 0。"""
+        if quality > DIRECT_MAX_QUALITY:
+            return 0
+        direct = self._direct if isinstance(self._direct, dict) else {}
+        return int(direct.get('type') or 0) if int(direct.get('quality') or 0) == quality else 0
 
     @staticmethod
     def _available(groups: list, type_id: int, quality: int) -> int:
