@@ -12,7 +12,7 @@ LOG = logging.getLogger('plugin_manager.configuration')
 
 from PySide6.QtCore import QSignalBlocker, QTime, QTimer, Qt, Signal
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QFrame, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
+    QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QFrame, QGridLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
     QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QSpinBox, QTimeEdit, QToolButton, QTreeWidget, QTreeWidgetItem,
     QVBoxLayout, QWidget, QListWidget, QListWidgetItem,
 )
@@ -2031,17 +2031,28 @@ class DesirePanel(QWidget):
         self.store = store
         self._report_path = None
         self._quality_names = dict(self.QUALITY_FALLBACK)
-        layout = QVBoxLayout(self)
+        # 窗口放不下时滚动，不能让布局把输入框压扁。
+        # 标题留在滚动区外：「自动读取库存」开关由 polling_controls 插在标题后面。
+        outer = QVBoxLayout(self)
         heading = QLabel("三尸自动合成")
         heading.setObjectName("panelTitle")
-        layout.addWidget(heading)
+        outer.addWidget(heading)
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setFrameShape(QFrame.Shape.NoFrame)
+        outer.addWidget(self.scroll)
+        content = QWidget()
+        self.scroll.setWidget(content)
+        layout = QVBoxLayout(content)
+        layout.setContentsMargins(0, 0, 0, 0)
         note = QLabel("从最低的、凑得出一对的品质档开始两两合成，某品质连续失败到上限就把材料品质升一档；"
-                      "同一档里先用「凡」当材料，本档最后一次机会时只要有「心」就改用「心」；"
+                      "「起始材料品质」这一档用游戏的「一键放入」，不限三尸种类；"
+                      "再往上只用所选种类，同一档里先用「凡」当材料，本档最后一次机会时只要有「心」就改用「心」；"
                       "成功后重新从最低可合品质选材料。合成会消耗三尸，拿不到明确回执会立刻停止。")
         note.setWordWrap(True)
         layout.addWidget(note)
 
-        form = QFormLayout()
+        form = self._form()
         self.kind = QComboBox()
         for text, value in self.KIND_ITEMS:
             self.kind.addItem(text, value)
@@ -2064,17 +2075,24 @@ class DesirePanel(QWidget):
         layout.addWidget(self.limit_note)
 
         self.limits_box = QGroupBox("各品质连续失败上限")
-        limits_layout = QFormLayout(self.limits_box)
+        limits_layout = QGridLayout(self.limits_box)
+        limits_layout.setHorizontalSpacing(12)
         self.limits = {}
+        self.limit_labels = {}
         for quality in range(1, 9):
             box = QSpinBox()
             box.setRange(1, 99)
             box.setObjectName(f"desire.fail_limits.{quality}")
             self.limits[quality] = box
-            limits_layout.addRow(self._quality_label(quality), box)
+            label = QLabel(self._quality_label(quality))
+            self.limit_labels[quality] = label
+            row, column = divmod(quality - 1, 4)
+            limits_layout.addWidget(label, row, column * 2, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            limits_layout.addWidget(box, row, column * 2 + 1)
+        limits_layout.setColumnStretch(8, 1)
         layout.addWidget(self.limits_box)
 
-        bottom = QFormLayout()
+        bottom = self._form()
         self.max_attempts = QSpinBox()
         self.max_attempts.setRange(1, 5000)
         self.max_attempts.setObjectName("desire.max_attempts")
@@ -2115,10 +2133,19 @@ class DesirePanel(QWidget):
         self.stats = QPlainTextEdit()
         self.stats.setReadOnly(True)
         self.stats.setPlaceholderText("就绪后这里显示可合成库存")
+        self.stats.setMinimumHeight(160)
         layout.addWidget(self.stats, 1)
         self.message = QLabel("")
         self.message.setWordWrap(True)
         layout.addWidget(self.message)
+
+        # Mac 上输入框只按建议宽度显示，扣掉样式里的内边距和上下按钮后数字会被裁掉，这里给足宽度。
+        self.kind.setMinimumWidth(160)
+        for box in (self.start_quality, self.max_quality, self.max_attempts, self.success_after_failures,
+                    self.expected_rate):
+            box.setFixedWidth(130)
+        for box in self.limits.values():
+            box.setFixedWidth(90)
 
         self.kind.currentIndexChanged.connect(lambda _: self._save())
         for widget in (self.start_quality, self.max_quality, self.max_attempts, self.success_after_failures):
@@ -2134,6 +2161,15 @@ class DesirePanel(QWidget):
         store.changed.connect(self.sync)
         self.sync(store.snapshot())
 
+    @staticmethod
+    def _form() -> QFormLayout:
+        """各平台统一靠左；Mac 默认会把整个表单居中。"""
+        form = QFormLayout()
+        form.setFormAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.FieldsStayAtSizeHint)
+        return form
+
     def _quality_label(self, quality: int) -> str:
         return f"{quality} {self._quality_names.get(quality, '?')}"
 
@@ -2144,10 +2180,8 @@ class DesirePanel(QWidget):
                 self._quality_names[int(key)] = str(value)
             except (TypeError, ValueError):
                 continue
-        for quality, box in self.limits.items():
-            label = self.limits_box.layout().labelForField(box)
-            if label is not None:
-                label.setText(self._quality_label(quality))
+        for quality, label in self.limit_labels.items():
+            label.setText(self._quality_label(quality))
 
     def _save(self):
         try:
@@ -2194,6 +2228,10 @@ class DesirePanel(QWidget):
         self.start_button.setEnabled(bool(ready))
         self.native_button.setEnabled(bool(ready))
         self.report_button.setEnabled(True)
+        # 只在两句就绪提示之间切换，不盖掉批次进度和结果。
+        texts = ("等待游戏与插件就绪", "已就绪，可以开始合成")
+        if self.status.text() in texts:
+            self.status.setText(texts[bool(ready)])
 
     def set_running(self, running: bool):
         self.start_button.setEnabled(not running)
