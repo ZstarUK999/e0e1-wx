@@ -3,7 +3,7 @@
 // 数值来自微信 78 版配置的满级（8 级）数据，未实战核对。快照给了 book.control 时以快照为准。
 // hits：能打到的目标；width：命中宽度；lead：施放到首次命中的估计延迟。
 // 改规则时更新：写进每局记录，复盘时按版本对比胜率。
-const STAGE_RULES = '20261229.12';
+const STAGE_RULES = '20261230.13';
 const EARTH = 2; // 符能和费用的顺序：火、水、土、风
 const STAGE_CONTROL = {
   110600:{kind:'ice',time:6,every:18,width:250,lead:0.8,hits:'all'},     // 青女
@@ -354,6 +354,7 @@ function planStageStep(s) {
   const gateStep = typeof planGateStep === 'function' ? planGateStep : require('./pve_strategy.js').planGateStep;
   // need：留牌时按这些书缺的符能挑，否则只会照着铜钱鬼剑一类的书留火牌。
   const step = gateStep({...s,books:fill,monsters:monsters.length,need:keep,owned:s.energy,
+    rota:[0,1,2,3].map(i => s.books.reduce((n,b) => n + (b.cost[i] || 0),0)),
     energy:s.energy.map((n,i) => Math.max(0,n - keep[i]))},wait);
   if (step.action === 'book') { const b = s.books.find(x => x.id === step.id); step.point = {x:spot(b),y:b.point?.y ?? 120}; }
   // held：正在为哪些书留符能，只供复盘记录。

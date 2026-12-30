@@ -200,7 +200,7 @@ function planPveStep(s) {
 }
 // 共用候选牌评分，首领与堵门只在 tilt（各系缺口加权）和 eligible（模式自己的出牌时限）上不同。
 // 三张同名已齐时整组让给原生合成，同一 UID 不会既等合成又被打出。返回的 cards 按保留价值从低到高。
-function rankPveHand(s, {free, tilt, lookahead, eligible = () => true}) {
+function rankPveHand(s, {free, tilt, lookahead, rich = () => false, eligible = () => true}) {
   const copies = new Map();
   for (const c of s.cards) if (c.mergeable) copies.set(c.id,(copies.get(c.id)||0)+1);
   // 原生三合一有动画延迟。三张已齐时让合成先收尾，不抢其中任何一张。
@@ -216,8 +216,11 @@ function rankPveHand(s, {free, tilt, lookahead, eligible = () => true}) {
   // 丢紫牌的留法（只留蓝、紫对子先拆）更差，紫牌本身就是三分之一张橙。
   const worth = [0,1,3,9];
   const stock = e => s.cards.reduce((n,c) => n + (c.mergeable && c.element === e ? worth[c.quality] || 0 : 0),0);
+  // 富余系的牌不再为合成留着，只留接下来两抽就能凑齐三张的对子。
+  const surplus = c => c.mergeable && rich(c.element) && !(pair(c) && (s.lookahead || [s.preview]).slice(0,2).includes(c.id));
   const value = c => {
     const keep = pair(c);
+    if (surplus(c)) return (c.quality + (keep ? 5 : 0))/100;
     // 下一张就能配对的单牌也值得留。按凑齐所需的抽数折价，避免重复计入同一组。
     const upcoming = lookahead && c.mergeable ? (s.lookahead || [s.preview]) : [];
     const firstMatch = upcoming.indexOf(c.id);
@@ -228,7 +231,7 @@ function rankPveHand(s, {free, tilt, lookahead, eligible = () => true}) {
       + (keep ? 40 : 0) + (c.extraDraws > free + 1 ? 10 : 0);
   };
   cards.sort((a,b) => value(a)-value(b));
-  return {copies, merging, pair, cards, value};
+  return {copies, merging, pair, cards, value, surplus};
 }
 
 // 堵门（鬼门关 6、诡道深渊 27、钟馗伏魔普通版 10）。不预留首领专书，不带入尾段甩牌或清手。
@@ -237,6 +240,7 @@ const GATE_ORDER = [111300,111700,110500,110300,111500,110100,111000,111100,
   111600,111200,110600,111400,110200,110800,110400,110900,111800];
 // 已知可持续占住出怪口的书在前；不在表里的新书排在表后，同样会轮到。
 const gateRank = id => { const i = GATE_ORDER.indexOf(id); return i < 0 ? GATE_ORDER.length : i; };
+const RICH_TIMES = 2.5; // 符能够用几份需求才算富余
 const FLOWER_CLEAR = 300; // 最近的怪进到这条线以内，彼岸花先不放
 function planGateStep(s, wait) {
   const free = s.capacity - s.occupied;
@@ -263,8 +267,12 @@ function planGateStep(s, wait) {
   // need：推关额外预留的符能，已从 energy 里扣掉；算缺口时两边都加回。
   const demand = s.energy.map((_,i) => Math.max(5,batch.reduce((n,b) => n + b.cost[i],0) + (s.need?.[i] || 0)));
   const owned = s.owned || s.energy;
-  const {merging,pair,cards} = rankPveHand(s,{free,lookahead:true,
-    tilt:e => Math.max(0.3,(2*demand[e-1] - owned[e-1])/demand[e-1])});
+  // rota：推关整套天书放一遍的耗能。某系够用 2.5 份需求、同时有别的系不够时，这一系算富余。只有推关会传。
+  const want = s.rota && demand.map((n,i) => Math.max(n,s.rota[i]/3));
+  const lacking = want?.some((n,i) => owned[i] < n);
+  const {merging,pair,cards,surplus} = rankPveHand(s,{free,lookahead:true,
+    rich:e => !!lacking && owned[e-1] >= want[e-1]*RICH_TIMES,
+    tilt:e => Math.max(0.3,(2*(want || demand)[e-1] - owned[e-1])/(want || demand)[e-1])});
   // 鬼仆：更鬼（阵眼或连携）会加速抽牌，放之前按连抽留格。玄冥寒羽同种羽毛会替换，未结束不重放。
   const pet = s.lead;
   const featherBusy = pet?.id === 412 && pet.coldFeatherLeft > near;
@@ -288,6 +296,9 @@ function planGateStep(s, wait) {
     if (b.cost.every((n,i) => !n || s.energy[i] - n >= reserve[i]))
       return cast(b,b.used > minUsed ? (b.id === 110100 || b.id === 110200 ? '资源书复放' : '富余复放') : '堵门轮放');
   }
+  // 富余系的单张等不到有用的合成，手牌只剩两格就先打，不等满手。
+  const spare = want && !merging && free <= 2 && cards.find(c => surplus(c) && !pair(c));
+  if (spare) return play(spare,'富余系先打');
   if (usePet && !(pet.id === 407 && free < 1 && cards.length && !merging))
     return {action:'pet', id:pet.id, reason:pet.id === 407 ? '更鬼加速抽牌' : '鬼仆就绪'};
   if (usePet && pet.id === 407 && !merging && cards.length) return play(cards[0],'加速抽牌前腾位');
