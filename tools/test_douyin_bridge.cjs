@@ -30,7 +30,7 @@ const context=vm.createContext({eval:undefined,Function:undefined,setTimeout,cle
 async function tick(){for(const timer of [...timers.values()])if(timer.ms===100)timer.fn();for(let i=0;i<40;i++)await Promise.resolve();}
 function state(){return JSON.parse(files.get(base+'state.json'));}
 function response(){return JSON.parse(files.get(base+'response.json'));}
-function command(id,action,args={},extra={}){files.set(base+'command.json',JSON.stringify({
+function command(id,action,args={},extra={}){files.set(base+'command-'+state().runtime+'-'+(state().lastSequence+1)+'.json',JSON.stringify({
   token:'fixture-token',runtime:state().runtime,id,sequence:++sequence,action,args,deadline:Date.now()+5000,...extra}));}
 (async()=>{
   vm.runInContext(source,context);

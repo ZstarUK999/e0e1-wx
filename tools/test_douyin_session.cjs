@@ -12,7 +12,7 @@ function state(){return JSON.parse(files.get(prefix+'state.json'));}
 async function flush(){for(let i=0;i<50;i++)await Promise.resolve();}
 async function pulse(){for(const {fn,ms} of timers.values())if(ms===500)fn();await flush();}
 async function command(id,action,args={}){
-files.set(prefix+'command.json',JSON.stringify({token:'t',runtime:state().runtime,id,sequence:++sequence,action,args,deadline:Date.now()+30000}));
+files.set(prefix+'command-'+state().runtime+'-'+(state().lastSequence+1)+'.json',JSON.stringify({token:'t',runtime:state().runtime,id,sequence:++sequence,action,args,deadline:Date.now()+30000}));
 for(const {fn,ms} of timers.values())if(ms===100)fn();await flush();return JSON.parse(files.get(prefix+'response.json'));}
 (async()=>{
 vm.runInContext(source,context);

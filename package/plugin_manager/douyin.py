@@ -189,6 +189,28 @@ class DouyinCache:
     def mailbox(self, name):
         return self.user / f'e0e1-plugin-{name}.json'
 
+    def command_path(self, runtime, sequence):
+        """每条命令单独一个文件，名字与 douyin_bridge.js 的 readCommand 一致。
+
+        游戏每 100ms 读一次命令；固定文件名时，读取会占住目标，Windows 上改名就失败。
+        """
+        if not re.fullmatch(r'[A-Za-z0-9-]+', str(runtime)):
+            raise ValueError('抖音会话标识无效')
+        return self.mailbox(f'command-{runtime}-{int(sequence)}')
+
+    def discard_command(self, runtime, sequence):
+        try:
+            self.command_path(runtime, sequence).unlink(missing_ok=True)
+        except (OSError, ValueError, TypeError):
+            pass    # 仍被占用就留着：游戏不会再读这个名字，下次启动时清理
+
+    def clear_commands(self):
+        for path in [*self.user.glob('e0e1-plugin-command-*'), *self.user.glob('e0e1-plugin-command.json*')]:
+            try:
+                path.unlink()
+            except OSError:
+                pass
+
     def compiled_source(self):
         # Embed original scripts as literal functions; never compile JS at runtime.
         manager = Path(__file__).resolve().parent
@@ -523,6 +545,7 @@ class DouyinTransport(PluginTransport):
         self.cache = cache
         self.runtime = None
         self._sequence = 0
+        self._sequence_runtime = None
         self._closing_requested = False
         self._detached = False
         self._pending_file = None
@@ -645,6 +668,7 @@ class DouyinTransport(PluginTransport):
                     pending.pop('_reply_parts', None)
                     pending.pop('_reply_ack', None)
                 self._pending_file = None
+                self.cache.discard_command(pending['runtime'], pending.get('sequence'))
                 if not response.get('ok'):
                     raise RuntimeError(response.get('error') or '抖音脚本执行失败')
                 return response.get('value')
@@ -695,7 +719,11 @@ class DouyinTransport(PluginTransport):
                         raise
             if not self.cdp.is_connected():
                 raise ContextDestroyed('抖音本地通道尚未连接或上下文已变化')
-            self._sequence = max(self._sequence, (self.cache.status() or {}).get('lastSequence',0))+1
+            if self._sequence_runtime != self.runtime:
+                # 游戏只等「已处理序号 + 1」这个文件，换了会话要跟着重新计数。
+                self.cache.clear_commands()
+                self._sequence, self._sequence_runtime = 0, self.runtime
+            self._sequence = max(self._sequence, (self.cache.status() or {}).get('lastSequence') or 0)+1
             command = {'token':self.cache.token,'runtime':self.runtime,'id':uuid.uuid4().hex,
                        'sequence':self._sequence,'action':action,'args':args or {},
                        'deadline':time.time()*1000+timeout_ms}
@@ -708,9 +736,10 @@ class DouyinTransport(PluginTransport):
             self._pending_file=command
             try:
                 try:
-                    await atomic_json_async(self.cache.mailbox('command'),command)
+                    await atomic_json_async(self.cache.command_path(self.runtime,self._sequence),command)
                 except (OSError,ValueError):
                     self._pending_file=None
+                    self._sequence-=1   # 没有发出去，序号留给下一条，否则游戏会一直等这个文件
                     raise
                 result=await self._reply(command,timeout_ms)
                 elapsed=time.monotonic()-started

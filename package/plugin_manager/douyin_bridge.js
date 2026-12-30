@@ -16,8 +16,11 @@
   // (for example by a batch simulation), so commands and receipts could not be handled meanwhile.
   const stall = {count:0, last:0, max:0, maxAt:0, io_max:0};
   let lastPulse = Date.now(), lastTick = Date.now();
+  // Every command arrives in its own file. Polling a name that does not exist yet holds no handle,
+  // so the manager's rename can never collide with our own read of it.
   function readCommand(){
-    if(typeof fs.readFile!=='function' || typeof setTimeout!=='function')return read('command');
+    const name='command-'+runtime+'-'+(lastSequence+1);
+    if(typeof fs.readFile!=='function' || typeof setTimeout!=='function')return read(name);
     return new Promise(resolve=>{
       let done=false;
       const finish=value=>{
@@ -26,12 +29,12 @@
       };
       const timeout=setTimeout(()=>finish(null),1000);
       try{
-        fs.readFile({filePath:prefix+'command.json',encoding:'utf8',
+        fs.readFile({filePath:prefix+name+'.json',encoding:'utf8',
           success(result){
             if(done)return;
             try{finish(JSON.parse(result.data));}catch(_){finish(null);}
           },fail(){finish(null);}});
-      }catch(_){finish(read('command'));}
+      }catch(_){finish(read(name));}
     });
   }
   // Longest single synchronous file call: tells a blocked host filesystem from a suspended page.

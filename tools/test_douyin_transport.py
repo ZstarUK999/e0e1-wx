@@ -78,6 +78,51 @@ def test_wrong_token_build_app_and_stale_heartbeat_rejected(tmp_path):
     assert cache.status()['runtime'] == 'one', 'partial heartbeat must not destroy a live session'
 
 
+def sent_command(cache):
+    paths = list(cache.user.glob('e0e1-plugin-command-*.json'))
+    return json.loads(max(paths, key=lambda path: int(path.stem.rsplit('-', 1)[1])).read_text(encoding='utf-8'))
+
+
+def test_each_command_uses_a_new_file_and_failed_write_keeps_the_sequence(tmp_path, monkeypatch):
+    from package.plugin_manager import douyin as module
+    monkeypatch.setattr(module, 'REPLACE_DELAYS', ())
+    async def run():
+        cache, _, _ = cache_fixture(tmp_path)
+        cache.prepare(); live(cache, lastSequence=4)
+        stale = cache.command_path('older', 9); atomic_json(stale, {})
+        atomic_json(cache.mailbox('command'), {})
+        transport = DouyinTransport(cache)
+        await transport.connect()
+        real, held, names = module.os.replace, set(), []
+        def replace(src, dst):
+            if Path(dst).name.startswith('e0e1-plugin-command'):
+                names.append(Path(dst).name)
+                if Path(dst) in held or len(names) == 1:
+                    raise PermissionError(5, '拒绝访问')
+            return real(src, dst)
+        monkeypatch.setattr(module.os, 'replace', replace)
+        with pytest.raises(PermissionError):
+            await transport._rpc('ping')
+        assert not stale.exists() and not cache.mailbox('command').exists()
+        for value in (5, 6):
+            job = asyncio.create_task(transport._rpc('ping'))
+            await asyncio.sleep(.02)
+            command = sent_command(cache)
+            assert command['sequence'] == value
+            held.add(cache.command_path('one', value))      # the game still has this one open
+            live(cache, lastSequence=value)
+            atomic_json(cache.mailbox('response'), {**{k: command[k] for k in ('token','runtime','id')}, 'ok': True, 'value': value})
+            assert await asyncio.wait_for(job, 1) == value
+        assert names == [f'e0e1-plugin-command-one-{n}.json' for n in (5, 5, 6)]
+        # A rebuilt game starts counting again.
+        live(cache, runtime='two', lastSequence=0)
+        await transport.connect()
+        with pytest.raises(asyncio.TimeoutError):
+            await transport._rpc('ping', timeout_ms=30)
+        assert sent_command(cache)['sequence'] == 1 and names[-1] == 'e0e1-plugin-command-two-1.json'
+    asyncio.run(run())
+
+
 def test_hidden_page_stall_keeps_session_but_visible_stall_does_not(tmp_path):
     cache, _, _ = cache_fixture(tmp_path)
     cache.prepare()
@@ -99,10 +144,10 @@ def test_timeout_not_replayed_and_late_receipt_can_be_confirmed(tmp_path):
         await transport.connect()
         with pytest.raises(asyncio.TimeoutError):
             await transport._rpc('ping', timeout_ms=50)
-        command = json.loads(cache.mailbox('command').read_text(encoding='utf-8'))
+        command = sent_command(cache)
         with pytest.raises(RuntimeError, match='前次'):
             await transport._rpc('do-not-replay', timeout_ms=50)
-        assert json.loads(cache.mailbox('command').read_text(encoding='utf-8'))['id'] == command['id']
+        assert sent_command(cache)['id'] == command['id']
         atomic_json(cache.mailbox('response'), {**{key: command[key] for key in ('token','runtime','id')}, 'ok': True, 'value': 2})
         await transport.wait_idle()
         assert transport._pending_file is None
@@ -148,7 +193,7 @@ def test_idle_wait_does_not_read_active_command_receipt(tmp_path, monkeypatch):
         waiter=asyncio.create_task(transport.wait_idle())
         await asyncio.sleep(0)
         assert not transport.poll_commands_ready()
-        sent=json.loads(cache.mailbox('command').read_text(encoding='utf-8'))
+        sent=sent_command(cache)
         atomic_json(cache.mailbox('response'),{
             **{key:sent[key] for key in ('token','runtime','id')},'ok':True,'value':2})
         assert await asyncio.wait_for(command,1)==2
@@ -166,7 +211,7 @@ def test_poll_recovers_timed_out_command_in_background(tmp_path):
         await transport.connect()
         with pytest.raises(asyncio.TimeoutError):
             await transport._rpc('ping',timeout_ms=30)
-        sent=json.loads(cache.mailbox('command').read_text(encoding='utf-8'))
+        sent=sent_command(cache)
         assert not transport.poll_commands_ready()
         recovery=transport._idle_recovery
         assert not transport.poll_commands_ready()
@@ -175,7 +220,7 @@ def test_poll_recovers_timed_out_command_in_background(tmp_path):
             **{key:sent[key] for key in ('token','runtime','id')},'ok':True,'value':2})
         await asyncio.wait_for(recovery,1)
         assert transport.poll_commands_ready()
-        assert json.loads(cache.mailbox('command').read_text(encoding='utf-8'))['id']==sent['id']
+        assert not list(cache.user.glob('e0e1-plugin-command-*')), 'a confirmed command file is removed'
     asyncio.run(run())
 
 
@@ -328,7 +373,7 @@ def test_shutdown_detaches_waiter_without_replaying_command(tmp_path):
         await transport.connect();transport.session_id='owned'
         job=asyncio.create_task(transport._rpc('season-call', {'name':'candidates'}, timeout_ms=30000))
         await asyncio.sleep(.01)
-        command=json.loads(cache.mailbox('command').read_text(encoding='utf-8'))
+        command=sent_command(cache)
         transport.begin_shutdown()
         signal=json.loads(cache.mailbox('shutdown').read_text(encoding='utf-8'))
         assert signal['resident']=='owned' and signal['runtime']==transport.runtime
@@ -336,7 +381,7 @@ def test_shutdown_detaches_waiter_without_replaying_command(tmp_path):
         with pytest.raises(ContextDestroyed):
             await asyncio.wait_for(job,.5)
         assert transport._pending_file['id']==command['id']
-        assert json.loads(cache.mailbox('command').read_text(encoding='utf-8'))['id']==command['id']
+        assert sent_command(cache)['id']==command['id']
         with pytest.raises(ContextDestroyed):
             await transport._rpc('ping')
     asyncio.run(run())
@@ -413,14 +458,14 @@ def test_next_command_waits_for_late_receipt_instead_of_failing(tmp_path):
         await transport.connect()
         with pytest.raises(asyncio.TimeoutError):
             await transport._rpc('status', timeout_ms=50)
-        old = json.loads(cache.mailbox('command').read_text(encoding='utf-8'))
+        old = sent_command(cache)
 
         async def game():
             await asyncio.sleep(.1)
             atomic_json(cache.mailbox('response'), {**{k: old[k] for k in ('token','runtime','id')}, 'ok': True, 'value': 'old'})
             for _ in range(100):
                 await asyncio.sleep(.02)
-                command = json.loads(cache.mailbox('command').read_text(encoding='utf-8'))
+                command = sent_command(cache)
                 if command['id'] != old['id']:
                     atomic_json(cache.mailbox('response'), {**{k: command[k] for k in ('token','runtime','id')}, 'ok': True, 'value': 'new'})
                     return command

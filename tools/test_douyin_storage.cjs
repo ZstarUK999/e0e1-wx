@@ -26,7 +26,7 @@ async function test(video,reserve=false){
  vm.runInContext(source,context);
  if(reserve){
    const state=()=>JSON.parse(files.get(prefix+'state.json'));
-   const command=(id,seq,action)=>files.set(prefix+'command.json',JSON.stringify({token:'token',runtime:state().runtime,id,sequence:seq,action,args:{id:'test'},deadline:Date.now()+30000}));
+   const command=(id,seq,action)=>files.set(prefix+'command-'+state().runtime+'-'+(state().lastSequence+1)+'.json',JSON.stringify({token:'token',runtime:state().runtime,id,sequence:seq,action,args:{id:'test'},deadline:Date.now()+30000}));
    async function tick(){timers.find(t=>t.ms===100).fn();for(let i=0;i<60;i++)await Promise.resolve();}
    command('install',1,'install');await tick();
    assert.equal(state().storage_reserve.bytes,32768);
