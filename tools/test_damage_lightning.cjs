@@ -12,7 +12,7 @@ const cfg={SkillCfg:table([{id:10,name:'天书',type:4,skillFunctionType:4,bookI
   PVPcfg:table([{id:5,PVPType:5,PVPInitScore:800,PVPInitVariable:1.03,PVPBaseBonus:100,PVPLimitTime:60,PVPLighteningTime:TIMES,PVPLighteningSkill:RATES},
     {id:6,PVPType:6,PVPInitScore:800,PVPInitVariable:1.03,PVPBaseBonus:100,PVPLimitTime:60,PVPLighteningTime:TIMES,PVPLighteningSkill:RATES}])};
 
-async function battle({type,swapped=false,skip=false,startHp=[1000,800],immune=false,absorb=.67}){
+async function battle({type,swapped=false,skip=false,startHp=[1000,800],immune=false,absorb=.67,winLine=Infinity}){
  const helper={
   subLifeValue(entity,damage){if(entity.immune)return 0;const real=Math.min(entity.compLife.current,damage);entity.compLife.current-=real;return real;},
   subLifeMechanism(entity,damage){this.subLifeValue(entity,damage,true,{source:null,reallyDamage:true});},
@@ -49,14 +49,16 @@ async function battle({type,swapped=false,skip=false,startHp=[1000,800],immune=f
    if(options.swapped){make(false);make(true);}else{make(true);make(false);}
    (options.swapped?this.otherBattleWorld:this.selfBattleWorld).battleSignal.timeBattleTickSignal.on(this.timeTick,this);
   }
-  timeTick(t){if(!this.fightIng)return;this.curFightTime=t;if(t-this.last>=1){this.last=t;this.updateScore();}if(t>=60)this.endFight();}
+  timeTick(t){if(!this.fightIng)return;this.curFightTime=t;if(t-this.last>=1){this.last=t;this.updateScore();}
+   if(t>=60 || Math.max(this.selfScoreInfo.score,this.otherScoreInfo.score)>=winLine)this.endFight();}
   updateScore(){const r=this.selfBattleWorld.boss,o=this.otherBattleWorld.boss,a=r-this.a,s=o-this.b;this.a=r;this.b=o;
    if(a+s>0){const g=1.03**Math.floor(this.curFightTime)*100;this.selfScoreInfo.score+=g*(a/(a+s)-.5);this.otherScoreInfo.score+=g*(s/(a+s)-.5);}
    this.settled.push([Math.floor(this.curFightTime),this.selfScoreInfo.score,this.otherScoreInfo.score,r,o]);}
   endFight(){this.fightIng=false;this.endBoss=[this.selfBattleWorld.boss,this.otherBattleWorld.boss];}
   skipBattle(){if(this.refuse)return;this.fightIng=false;} // 血月回放：只停下并显示服务器结果
   skipBattleLocalFastForward(){manager.detachBattleWorlds([this.selfBattleWorld,this.otherBattleWorld]);this.run([this.otherBattleWorld,this.selfBattleWorld]);}
-  run(worlds,stop){while(this.fightIng){worlds.forEach(w=>w.update());
+  run(worlds,stop){while(this.fightIng){worlds.forEach(w=>{if(this.fightIng)w.update();}); // 结束后两边时钟都停
+
    if(worlds.some(w=>w.hero.compLife.current<=0) ){this.endFight();break;}
    if(stop && worlds[0].battleTime.battleTime>=stop){this.refuse=true;this.skipBattle();this.refused=this.fightIng;this.refuse=false;this.skipBattle();}}}
  }
@@ -78,7 +80,7 @@ async function battle({type,swapped=false,skip=false,startHp=[1000,800],immune=f
 }
 function checkScores({data,controller}){
  const rows=new Map(data.pvp.samples.map(row=>[row.sec,row]));
- controller.settled.forEach(([sec,self,other,a,b])=>{const row=rows.get(sec);if(!row)return assert.equal(sec,controller.settled.at(-1)[0]);
+ controller.settled.forEach(([sec,self,other,a,b])=>{const row=rows.get(sec);assert.ok(row,'第 '+sec+' 秒没有样本');
   assert.deepEqual([row.selfScore,row.otherScore,row.selfBoss,row.otherBoss],[self,other,a,b],'第 '+sec+' 秒与游戏结算一致');});
  assert.equal(data.pvp.final.selfScore,controller.selfScoreInfo.score);assert.equal(data.pvp.final.otherScore,controller.otherScoreInfo.score);
  assert.deepEqual([data.pvp.final.selfBoss,data.pvp.final.otherBoss],controller.endBoss);
@@ -86,7 +88,11 @@ function checkScores({data,controller}){
 }
 (async()=>{
  const friend=await battle({type:26,skip:true,startHp:[1000,1000]}),season=await battle({type:20,swapped:true,startHp:[1000,600]});
- for(const result of [friend,season,await battle({type:20}),await battle({type:26})])checkScores(result);
+ // 左右互换时计分的一方先结束，最后一秒也要采到：打满 60 秒、分数到线各一场。
+ const timeup=await battle({type:20,swapped:true}),line=await battle({type:20,swapped:true,winLine:900}),friendFull=await battle({type:26});
+ assert.equal(timeup.data.pvp.samples.at(-1).sec,60);assert.equal(friend.data.pvp.samples.at(-1).sec,60);assert.equal(friendFull.data.pvp.samples.at(-1).sec,60);
+ assert.ok(line.data.pvp.final.t<60);assert.equal(line.data.pvp.attrSeconds.at(-1).sec,line.data.pvp.final.t);
+ for(const result of [friend,season,timeup,line,friendFull,await battle({type:20})])checkScores(result);
  // 1600（继承血量）→ 8/10/12/14%：对方 600 在第 55 秒前后按累计值扣血。
  assert.deepEqual(season.data.self.lightning.map(row=>[row.index,row.second,row.damage,row.actual,row.hpBefore,row.hpAfter]),
   [[0,10,128,128,1000,872],[1,25,160,160,872,712],[2,40,192,192,712,520],[3,55,224,224,520,296]]);
@@ -98,6 +104,6 @@ function checkScores({data,controller}){
  const cut=await battle({type:20,skip:20.5});assert.equal(cut.data.self.lightning.length,1);assert.equal(cut.controller.refused,true);
  assert.equal(cut.data.pvp.final.t,20.5);assert.equal(cut.data.pvp.final.selfBoss,cut.controller.selfBattleWorld.boss);
  const hit=season.data.self.hits[0];assert.equal(hit.finalFloor,1);assert.equal(hit.inputs.target[142],.67);assert.equal(hit.context.targetFrozen,true);
- if(process.argv.includes('--json'))process.stdout.write(JSON.stringify({friend:friend.data,season:season.data,cut:cut.data}));
+ if(process.argv.includes('--json'))process.stdout.write(JSON.stringify({friend:friend.data,season:season.data,cut:cut.data,timeup:timeup.data,line:line.data}));
  else console.log('PASS 天雷双方各四次、致死/免疫/快进；逐秒分数与游戏结算点一致（含左右互换的回放）；结束补采；钩子全部还原');
 })().catch(error=>{console.error(error);process.exitCode=1;});
