@@ -107,8 +107,8 @@ const last=type=>net().events.filter(event=>event.type===type).at(-1);
   const workers=[],urls=new Set();let tones=0;
   context.Blob=class{constructor(parts){this.text=parts.join('');}};
   context.URL={createObjectURL(blob){assert.ok(blob.text.includes('postMessage'));urls.add('blob:1');return 'blob:1';},revokeObjectURL(url){urls.delete(url);}};
-  context.Worker=class{constructor(){this.stopped=false;workers.push(this);}terminate(){this.stopped=true;}};
-  delete context.__e0e1DouyinBridge;delegate.socket=new Client();vm.runInContext(source,context);lease();pulse();await settle();lease();pulse();
+  context.Worker=class{constructor(){this.stopped=false;workers.push(this);}terminate(){this.stopped=true;}postMessage(ms){this.rate=ms;}};
+  vm.runInContext('delete globalThis.__e0e1DouyinBridge',context);delegate.socket=new Client();vm.runInContext(source,context);lease();pulse();await settle();lease();pulse();
   const worker=workers[0],beats=delegate.socket.heartbeats;
   for(let i=0;i<120;i++){now+=500;lease();worker.onmessage({data:0});}
   assert.ok(delegate.socket.heartbeats-beats>=9,'worker clock keeps heartbeats without page timers');
@@ -121,11 +121,68 @@ const last=type=>net().events.filter(event=>event.type===type).at(-1);
   context.AudioContext=class{constructor(){this.state='running';this.currentTime=0;this.destination={};}
     createGain(){return gain={gain:{value:1},connect(){},disconnect(){}};}
     createOscillator(){tones++;return source2={connect(){},disconnect(){},start(){},stop(){}};}close(){closed=true;}};
-  delete context.__e0e1DouyinBridge;delegate.socket=new Client();vm.runInContext(source,context);lease();pulse();await settle();lease();pulse();
+  vm.runInContext('delete globalThis.__e0e1DouyinBridge',context);delegate.socket=new Client();vm.runInContext(source,context);lease();pulse();await settle();lease();pulse();
   workers[1].onerror({message:'blocked'});assert.equal(workers[1].stopped,true);assert.equal(gain.gain.value,0,'audio clock is silent');
   const quiet=delegate.socket.heartbeats;
   for(let i=0;i<120;i++){now+=500;lease();source2.onended();}
   assert.ok(delegate.socket.heartbeats-quiet>=9);assert.equal(net().clock,'audio');assert.ok(net().clock_error.includes('blocked'));
   context.__e0e1DouyinBridge.stop();assert.equal(closed,true);const made=tones;source2.onended();assert.equal(tones,made,'no tone after stop');
+
+  // Loading blocks the page for 11s right after start (seen on Windows): the worker is only queued, keep it.
+  vm.runInContext('delete globalThis.__e0e1DouyinBridge',context);vm.runInContext(source,context);
+  const slow=workers.at(-1);now+=11000;pulse();now+=500;pulse();
+  assert.equal(slow.stopped,false,'a blocked page is not a silent worker');
+  slow.onmessage({data:now-9000});slow.onmessage({data:now-1000});pulse();now+=500;pulse();
+  assert.equal(net().clock,'worker');assert.equal(net().clock_lag_max_ms,9000);assert.equal(net().clock_gap_max_ms,8000);
+  context.__e0e1DouyinBridge.stop();
+  // A worker that stays silent while the page runs normally still falls back.
+  vm.runInContext('delete globalThis.__e0e1DouyinBridge',context);vm.runInContext(source,context);
+  const silent=workers.at(-1);for(let i=0;i<25;i++){now+=500;pulse();}
+  assert.equal(silent.stopped,true);context.__e0e1DouyinBridge.stop();
+
+  // Hidden window with a live connection: the engine loop, asset callbacks and feature waits must run too.
+  let handle=0;const rafs=new Map(),waits=new Map();
+  Object.assign(context,{requestAnimationFrame(fn){rafs.set(++handle,fn);return handle;},cancelAnimationFrame(id){rafs.delete(id);},
+    setTimeout(fn,ms){waits.set(++handle,{fn,at:now+(ms||0)});return handle;},clearTimeout(id){waits.delete(id);timers.delete(id);}});
+  const nativeRaf=context.requestAnimationFrame,nativeTimeout=context.setTimeout;
+  const nativeFrame=()=>{const list=[...rafs.values()];rafs.clear();for(const fn of list)fn(now);};
+  vm.runInContext('delete globalThis.__e0e1DouyinBridge',context);
+  const online=delegate.socket=new Client();vm.runInContext(source,context);
+  assert.notEqual(context.requestAnimationFrame,nativeRaf);
+  const game={ticks:0,steps:0,loaded:0,polls:0,cancelled:0,fails:0};
+  const engine=()=>{context.requestAnimationFrame(engine);game.ticks++;};context.requestAnimationFrame(engine);
+  const socketLoop=()=>{context.requestAnimationFrame(socketLoop);online.frame();};context.requestAnimationFrame(socketLoop);
+  const step=()=>{game.steps++;context.setTimeout(step,200);};context.setTimeout(step,200);
+  context.setInterval(()=>game.polls++,100);
+  lease();pulse();await settle();
+  for(let i=0;i<100;i++){now+=16;if(i%20===0){lease();pulse();}nativeFrame();}
+  const loop=()=>state().loop;
+  assert.equal(game.ticks,100);assert.equal(loop().driven_frames,0,'a visible window is never driven');
+  // Native frames and page timers stop completely; only the worker clock is left.
+  const clock=workers.at(-1),start={...game},beat=online.heartbeats,pushed=net().pushes;
+  context.requestAnimationFrame(()=>game.loaded++);
+  context.cancelAnimationFrame(context.requestAnimationFrame(()=>game.cancelled++));
+  context.clearTimeout(context.setTimeout(()=>game.cancelled++,100));
+  context.requestAnimationFrame(()=>{game.fails++;throw Error('frame boom');});
+  const background=(ms,renew=true)=>{for(let t=0;t<ms;t+=clock.rate||500){now+=clock.rate||500;if(renew)lease();clock.onmessage({data:0});}};
+  background(60000);
+  assert.equal(clock.rate,50,'clock speeds up while driving');
+  assert.ok(game.ticks-start.ticks>1000,'engine keeps ticking, got '+(game.ticks-start.ticks));
+  assert.ok(game.steps-start.steps>200,'feature waits finish on time, got '+(game.steps-start.steps));
+  assert.ok(game.polls-start.polls>400,'intervals keep running, got '+(game.polls-start.polls));
+  assert.equal(game.loaded,1,'a queued callback runs once');assert.equal(game.cancelled,0);
+  assert.equal(game.fails,1);assert.ok(loop().error.includes('frame boom'),'a failing callback does not stop the loop');
+  assert.ok(online.heartbeats-beat>=9);assert.ok(net().pushes-pushed<=1,'driven frames need no extra network push');
+  assert.equal(net().frames_stopped,true,'driven frames are not reported as a visible window');
+  // Lease expired: hands off at once.
+  now+=20000;background(1000,false);const idle=game.ticks;background(5000,false);
+  assert.equal(game.ticks,idle);assert.equal(loop().driving,false);assert.equal(clock.rate,500);
+  // Window visible again: native frames take over without duplicates.
+  background(2000);assert.equal(loop().driving,true);assert.equal(rafs.size,2,'one queued frame per loop');
+  now+=16;nativeFrame();const back=game.ticks;assert.equal(clock.rate,500);
+  for(let i=0;i<50;i++){now+=16;nativeFrame();clock.onmessage({data:0});}
+  assert.equal(game.ticks,back+50);
+  context.__e0e1DouyinBridge.stop();
+  assert.equal(context.requestAnimationFrame,nativeRaf,'native functions are restored');assert.equal(context.setTimeout,nativeTimeout);
   console.log('PASS: hidden Douyin window keeps the game network loop alive (also with throttled page timers), records redacted close reasons, and never reconnects or logs in.');
 })().catch(error=>{console.error(error);process.exitCode=1;});

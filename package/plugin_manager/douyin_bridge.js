@@ -14,7 +14,7 @@
   let readingCommand=false,disposed=false;
   // Main-thread stalls: a 500ms pulse that fires much later means the game thread was blocked
   // (for example by a batch simulation), so commands and receipts could not be handled meanwhile.
-  const stall = {count:0, last:0, max:0, maxAt:0};
+  const stall = {count:0, last:0, max:0, maxAt:0, io_max:0};
   let lastPulse = Date.now(), lastTick = Date.now();
   function readCommand(){
     if(typeof fs.readFile!=='function' || typeof setTimeout!=='function')return read('command');
@@ -34,12 +34,20 @@
       }catch(_){finish(read('command'));}
     });
   }
+  // Longest single synchronous file call: tells a blocked host filesystem from a suspended page.
+  function timed(call) {
+    const started = Date.now();
+    try { return call(); }
+    finally { stall.io_max = Math.max(stall.io_max, Date.now() - started); }
+  }
   function read(name) {
-    try { return JSON.parse(fs.readFileSync(prefix + name + '.json', 'utf8')); }
+    try { return JSON.parse(timed(()=>fs.readFileSync(prefix + name + '.json', 'utf8'))); }
     catch (_) { return null; }
   }
   function write(name, value) {
-    const data = JSON.stringify(value);
+    timed(()=>writeData(name, JSON.stringify(value)));
+  }
+  function writeData(name, data) {
     // Readers retry partial JSON. Use only the filesystem write API already
     // verified in the live game, without assuming overwrite semantics of rename.
     try { fs.writeFileSync(prefix + name + '.json', data, 'utf8'); }
@@ -269,6 +277,117 @@
       } catch(e) {keepAlive.error=errorText(e);}
     }
   }
+  // A hidden window gets no animation frames and its page timers are limited to one run per second,
+  // later per minute. The Cocos main loop, asset loading and every wait inside our own features stop,
+  // so a kept connection alone leaves the game online but idle. While native frames are stopped and
+  // the manager lease is fresh, run the callbacks the game already queued from our clock.
+  // Nothing is invented: each queued callback runs once, and native scheduling resumes by itself.
+  const LOOP_MS = 50;
+  const loop = {hooked:false, driving:false, native_frames:0, driven_frames:0, driven_timers:0, last_driven_at:0, frame_max_ms:0, error:''};
+  const loopFrames = new Map(), loopTimers = new Map(), loopHooks = [];
+  let nativeFrameAt = Date.now(), driveStart = 0, driveEnd = 0, setClockRate = null;
+  function loopCall(callback, args) {
+    try {callback.apply(g, args);}
+    catch (e) {loop.error = errorText(e);try {g.console.error('[plugin.loop]', e);} catch (_) {}}
+  }
+  function setDriving(value) {
+    if (loop.driving === value) return;
+    loop.driving = value;
+    try {if (setClockRate) setClockRate(value ? LOOP_MS : 500);} catch (e) {loop.error = errorText(e);}
+  }
+  function hookLoop() {
+    const native = {};
+    for (const name of ['requestAnimationFrame','cancelAnimationFrame','setTimeout','clearTimeout','setInterval','clearInterval']) {
+      if (typeof g[name] !== 'function') {
+        if (name.endsWith('AnimationFrame')) loop.error = '页面没有画面回调接口';
+        else return;
+      }
+      native[name] = g[name];
+    }
+    const replace = (name, wrapper)=>{
+      if (typeof native[name] !== 'function') return;
+      try {g[name] = wrapper;} catch (_) {}
+      if (g[name] === wrapper) loopHooks.push({name, wrapper, original:native[name]});
+      else loop.error = '无法接管 ' + name;
+    };
+    replace('requestAnimationFrame', function(callback) {
+      const entry = {callback, done:false};
+      let id;
+      id = native.requestAnimationFrame.call(g, function() {
+        if (entry.done) return;
+        entry.done = true;loopFrames.delete(id);
+        nativeFrameAt = Date.now();loop.native_frames++;setDriving(false);
+        return callback.apply(this, arguments);
+      });
+      entry.cancel = ()=>{if (typeof native.cancelAnimationFrame === 'function') native.cancelAnimationFrame.call(g, id);};
+      if (!entry.done) loopFrames.set(id, entry);
+      return id;
+    });
+    replace('cancelAnimationFrame', function(id) {
+      const entry = loopFrames.get(id);
+      if (entry) {entry.done = true;loopFrames.delete(id);}
+      return native.cancelAnimationFrame.call(g, id);
+    });
+    const schedule = (name, repeat)=>function(callback, delay, ...args) {
+      if (typeof callback !== 'function') return native[name].apply(g, arguments);
+      const ms = Math.max(0, Number(delay) || 0), entry = {callback, args, ms, repeat, done:false, due:Date.now() + ms};
+      let id;
+      id = native[name].call(g, function() {
+        if (entry.done) return;
+        // This run was already made by our clock.
+        if (repeat && loop.driving && Date.now() < entry.due) return;
+        if (repeat) entry.due = Date.now() + ms;
+        else {entry.done = true;loopTimers.delete(id);}
+        return callback.apply(this, args);
+      }, delay);
+      entry.cancel = ()=>native.clearTimeout.call(g, id);
+      if (!entry.done) loopTimers.set(id, entry);
+      return id;
+    };
+    replace('setTimeout', schedule('setTimeout', false));
+    replace('setInterval', schedule('setInterval', true));
+    for (const name of ['clearTimeout','clearInterval']) replace(name, function(id) {
+      const entry = loopTimers.get(id);
+      if (entry) {entry.done = true;loopTimers.delete(id);}
+      return native[name].call(g, id);
+    });
+    loop.hooked = loopHooks.some(hook=>hook.name === 'requestAnimationFrame');
+  }
+  function releaseLoop() {
+    setDriving(false);
+    for (const {name, wrapper, original} of loopHooks.splice(0)) if (g[name] === wrapper) g[name] = original;
+  }
+  function driveLoop() {
+    const now = Date.now();
+    // Callbacks the game queued through another reference are not visible here; then only the
+    // engine's own tick can be run, once the network client shows that frames really stopped.
+    const pacer = !loop.native_frames && !loopFrames.size && network.frames_stopped && cocos && cocos.game &&
+      cocos.game._pacer && typeof cocos.game._pacer._onTick === 'function' &&
+      !(typeof cocos.game.isPaused === 'function' && cocos.game.isPaused()) ? cocos.game._pacer : null;
+    if (disposed || stopped || !keepAlive.active || now - nativeFrameAt < 1000 || !loopFrames.size && !pacer) {
+      setDriving(false);return;
+    }
+    setDriving(true);
+    // Leave room for other work when a frame took longer than the clock interval.
+    if (now - driveEnd < LOOP_MS / 2) return;
+    driveStart = now;
+    const due = [...loopTimers].filter(item=>item[1].due <= now).sort((a,b)=>a[1].due - b[1].due);
+    for (const [id, entry] of due) {
+      if (entry.done) continue;
+      if (entry.repeat) entry.due = now + entry.ms;
+      else {entry.done = true;loopTimers.delete(id);entry.cancel();}
+      loop.driven_timers++;loopCall(entry.callback, entry.args);
+    }
+    const stamp = typeof performance === 'object' && performance ? performance.now() : now;
+    for (const [id, entry] of [...loopFrames]) {
+      if (entry.done) continue;
+      entry.done = true;loopFrames.delete(id);entry.cancel();
+      loopCall(entry.callback, [stamp]);
+    }
+    if (pacer) loopCall(()=>pacer._onTick(), []);
+    loop.driven_frames++;loop.last_driven_at = driveEnd = Date.now();
+    loop.frame_max_ms = Math.max(loop.frame_max_ms, driveEnd - driveStart);
+  }
   // The game's WebSocket client (heartbeat, timeout and its own session recovery) advances only
   // from requestAnimationFrame, which stops for a hidden window. While frames are stopped and the
   // manager lease is fresh, run the same update step from our timer. client.update() is never
@@ -276,7 +395,7 @@
   // No packet is forged, no dialog is confirmed and no login is started here.
   const NET_STATES = ['idle','connecting','running','reconnecting','error'], NET_RUNNING = 2, NET_ERROR = 4;
   const network = {state:'', frame_gap_ms:0, frames_stopped:false, check_gap_max_ms:0,
-    pushes:0, last_push_at:0, push_error:'', error:'', clock:'timer', clock_ticks:0, clock_error:'', seq:0, events:[]};
+    pushes:0, last_push_at:0, push_error:'', error:'', clock:'timer', clock_ticks:0, clock_gap_max_ms:0, clock_lag_max_ms:0, clock_error:'', seq:0, events:[]};
   const netClients = new Map();
   let netCore = null, loadingNet = false, nextNetTry = 0, lastNetCheck = 0;
   // Connection URLs carry the role token, so never let addresses or long opaque strings through.
@@ -338,6 +457,8 @@
       client.on(seen.closedEvent, seen.onClosed, seen);
     }
     const last = client._frameTimer._last;
+    // A frame run by driveLoop is ours, not a sign that the window is drawing again.
+    if (last !== seen.frameAt && last >= driveStart && last <= driveEnd && driveEnd > nativeFrameAt) seen.pushedAt = last;
     if (last !== seen.pushedAt && last !== seen.frameAt) {
       const gap = last - seen.frameAt;
       seen.frameAt = last;
@@ -405,13 +526,20 @@
   // A window hidden for about a minute gets its page timers limited to one run per minute, which is
   // slower than the game's 10s timeout. Worker timers are exempt, and so are audio-thread events.
   // The clock only runs our own pulse and command poll when the page timers are late.
-  let clockStartedAt = 0, stopClock = null, audioTried = false;
-  function clockTick(kind) {
+  let clockStartedAt = 0, clockWaits = 0, clockSentAt = 0, stopClock = null, audioTried = false;
+  function clockTick(kind, sentAt) {
     if (disposed) return;
+    // Sent late: the whole process was suspended. Sent on time but received late: the page was blocked.
+    if (sentAt) {
+      if (clockSentAt) network.clock_gap_max_ms = Math.max(network.clock_gap_max_ms, sentAt - clockSentAt);
+      network.clock_lag_max_ms = Math.max(network.clock_lag_max_ms, Date.now() - sentAt);
+      clockSentAt = sentAt;
+    }
     network.clock = kind;network.clock_ticks++;
     const now = Date.now();
     if (now - lastPulse >= 400) runPulse();
     if (now - lastTick >= 400) runTick();
+    driveLoop();
   }
   function startWorkerClock() {
     clockStartedAt = Date.now();
@@ -419,11 +547,12 @@
       const WorkerClass = typeof Worker === 'function' ? Worker : g.Worker, BlobClass = typeof Blob === 'function' ? Blob : g.Blob;
       const urls = typeof URL === 'function' && URL.createObjectURL ? URL : g.URL;
       if (typeof WorkerClass !== 'function' || typeof BlobClass !== 'function' || !urls || !urls.createObjectURL) throw Error('Worker 不可用');
-      const address = urls.createObjectURL(new BlobClass(['setInterval(function(){postMessage(0);},500);'], {type:'text/javascript'}));
+      const address = urls.createObjectURL(new BlobClass(['function f(){postMessage(Date.now());}let t=setInterval(f,500);onmessage=function(e){clearInterval(t);t=setInterval(f,e.data);};'], {type:'text/javascript'}));
       const worker = new WorkerClass(address);
       let ticking = false;
-      stopClock = ()=>{worker.onmessage = worker.onerror = null;worker.terminate();if (!ticking) urls.revokeObjectURL(address);};
-      worker.onmessage = ()=>{if (!ticking) {ticking = true;urls.revokeObjectURL(address);}clockTick('worker');};
+      stopClock = ()=>{worker.onmessage = worker.onerror = null;worker.terminate();setClockRate = null;if (!ticking) urls.revokeObjectURL(address);};
+      setClockRate = ms=>worker.postMessage(ms);
+      worker.onmessage = event=>{if (!ticking) {ticking = true;urls.revokeObjectURL(address);}clockTick('worker', event && event.data);};
       worker.onerror = event=>{startAudioClock('Worker 启动失败 ' + netText(event));};
     } catch (e) {startAudioClock(netText(e));}
   }
@@ -436,8 +565,9 @@
       const audio = typeof g.tt.createWebAudioContext === 'function' ? g.tt.createWebAudioContext() :
         typeof g.tt.getAudioContext === 'function' ? g.tt.getAudioContext() : typeof AudioClass === 'function' ? new AudioClass() : null;
       if (!audio) throw Error('音频时钟不可用');
-      let running = true;
-      stopClock = ()=>{running = false;if (typeof audio.close === 'function') audio.close();};
+      let running = true, tone = .5;
+      setClockRate = ms=>{tone = ms / 1000;};
+      stopClock = ()=>{running = false;setClockRate = null;if (typeof audio.close === 'function') audio.close();};
       if (audio.state === 'suspended' && typeof audio.resume === 'function') Promise.resolve(audio.resume()).catch(()=>{});
       const beat = ()=>{
         if (!running) return;
@@ -447,14 +577,14 @@
           try {source.disconnect();mute.disconnect();beat();} catch (e) {network.clock_error = netText(e);}
           clockTick('audio');
         };
-        source.start();source.stop(audio.currentTime + .5);
+        source.start();source.stop(audio.currentTime + tone);
       };
       beat();
     } catch (e) {network.clock_error = (network.clock_error + '；' + netText(e)).slice(0,200);}
   }
   function visibilityChanged(background) {
     if (keepAlive.background !== background) {
-      keepAlive.background = background;network.check_gap_max_ms = 0;
+      keepAlive.background = background;network.check_gap_max_ms = network.clock_gap_max_ms = network.clock_lag_max_ms = 0;stall.io_max = loop.frame_max_ms = 0;
       netEvent(background ? 'background' : 'foreground', {});
     }
     // Persist at once: if the host freezes the page, the last state must show it was hidden.
@@ -526,7 +656,7 @@
         phase: stopped ? (cleanupPending || busy || residentPending() || transfer ? 'stopping' : 'stopped') : 'running',
         resident_stopped: !!(g.__e0e1PluginRuntime && g.__e0e1PluginRuntime.stopped),
         resident_pending: residentPending(), reusable: reusableResident(), cleanup_pending:cleanupPending, cleanup_error:cleanupError,
-        protocol: 'static-v1', stall: {...stall}, storage_reserve: storageReserve, storage_cleanup: storageCleanup, storage_probe: storageProbe, automation: g.__e0e1AutomationOverlay ? g.__e0e1AutomationOverlay.snapshot() : null, player_id: playerId, error: lastError, keep_alive: {...keepAlive}, network});
+        protocol: 'static-v1', stall: {...stall}, storage_reserve: storageReserve, storage_cleanup: storageCleanup, storage_probe: storageProbe, automation: g.__e0e1AutomationOverlay ? g.__e0e1AutomationOverlay.snapshot() : null, player_id: playerId, error: lastError, keep_alive: {...keepAlive}, network, loop});
     } catch (e) { lastError = errorText(e); }
   }
   function receipt(value) { return typeof value === 'string' ? JSON.parse(value) : value; }
@@ -673,7 +803,7 @@
       try { write('response', {token, runtime, id: command.id, ok: false, error: '回执序列化或写入失败: ' + lastError}); } catch (_) {}
     } finally { busy = false; heartbeat(); }
   }
-  g.__e0e1DouyinBridge = {runtime, build, stop() { stopped = true;releaseReserve();transfer=null;clearResponse();releaseKeepAlive();releaseNetwork();if(g.__e0e1BattleAssist)g.__e0e1BattleAssist.destroy();if(g.__e0e1AutomationOverlay)g.__e0e1AutomationOverlay.destroy();
+  g.__e0e1DouyinBridge = {runtime, build, stop() { stopped = true;releaseReserve();transfer=null;clearResponse();releaseKeepAlive();releaseNetwork();releaseLoop();if(g.__e0e1BattleAssist)g.__e0e1BattleAssist.destroy();if(g.__e0e1AutomationOverlay)g.__e0e1AutomationOverlay.destroy();
     try {if(typeof g.tt.offHide==='function')g.tt.offHide(onHide);if(typeof g.tt.offShow==='function')g.tt.offShow(onShow);
       if(screenWrapper && g.tt.setKeepScreenOn===screenWrapper)g.tt.setKeepScreenOn=screenOriginal;} catch (_) {}
     g.__e0e1PluginRuntime?.features?.friend_simulation?.stop();
@@ -686,8 +816,12 @@
       if (gap > stall.max) { stall.max = gap; stall.maxAt = now; }
     }
     // Constructed but silent (for example blocked by policy without an error event).
-    if (!network.clock_ticks && !audioTried && clockStartedAt && now - clockStartedAt >= 5000) startAudioClock('Worker 没有响应');
+    // Count punctual pulses, not elapsed time: loading the game blocks the page for many seconds
+    // while the worker's messages are still waiting in the queue.
+    if (gap < 1000) clockWaits++;
+    if (!network.clock_ticks && !audioTried && clockStartedAt && clockWaits >= 20 && now - clockStartedAt >= 5000) startAudioClock('Worker 没有响应');
     heartbeat();
+    driveLoop();
   }
   function runTick() {
     lastTick = Date.now();
@@ -774,5 +908,7 @@
     }
   }, 250);
   startWorkerClock();
+  // After our own pulses are registered and before any game module runs.
+  hookLoop();
   heartbeat();
 })(globalThis);

@@ -78,6 +78,19 @@ def test_wrong_token_build_app_and_stale_heartbeat_rejected(tmp_path):
     assert cache.status()['runtime'] == 'one', 'partial heartbeat must not destroy a live session'
 
 
+def test_hidden_page_stall_keeps_session_but_visible_stall_does_not(tmp_path):
+    cache, _, _ = cache_fixture(tmp_path)
+    cache.prepare()
+    late = time.time() * 1000 - 39000
+    live(cache, at=late, phase='running', network={'frames_stopped': True})
+    assert cache.status()['runtime'] == 'one'
+    for patch in ({'network': {'frames_stopped': False}}, {'phase': 'stopped', 'network': {'frames_stopped': True}},
+                  {'at': late - 30000, 'phase': 'running', 'network': {'frames_stopped': True}}):
+        cache._last_status = None
+        live(cache, **{'at': late, 'phase': 'running', **patch})
+        assert cache.status() is None
+
+
 def test_timeout_not_replayed_and_late_receipt_can_be_confirmed(tmp_path):
     async def run():
         cache, _, _ = cache_fixture(tmp_path)

@@ -29,6 +29,8 @@ from package.daily_tasks.scheduler import ExecutionUncertain, ListTimeoutError, 
 APPID = 'tt310e47b3ae06acc002'
 MARKER = b'/* e0e1-douyin-plugin-bridge-v1 */'
 LOG = logging.getLogger('plugin_manager.douyin')
+HIDDEN_STALL_MS = 60000
+EXPIRED_MESSAGE = '命令已过期，未执行'
 ANCHOR = re.compile(rb'(__tt_define__\("game\.js",\(function\([^)]*\)\{"use strict";)')
 
 
@@ -181,6 +183,8 @@ class DouyinCache:
         self._next_network_summary = 0.0
         self._network_error = ''
         self._network_clock = None
+        self._loop_error = ''
+        self._loop_frames = None
 
     def mailbox(self, name):
         return self.user / f'e0e1-plugin-{name}.json'
@@ -278,17 +282,26 @@ return {resident_id:id,capabilities:['lazy-v1']};
                      self.version,changed,target,backup,self.build[:12])
         return changed
 
+    @staticmethod
+    def _fresh(value):
+        """状态是否仍可信。窗口在后台时，宿主会让页面整体停顿（实测最长 39 秒）后继续原会话，
+        这时放宽到 60 秒，否则会误判成游戏退出并中断任务；前台仍按 5 秒判断。"""
+        network = value.get('network') if isinstance(value.get('network'), dict) else {}
+        keep = value.get('keep_alive') if isinstance(value.get('keep_alive'), dict) else {}
+        hidden = value.get('phase') == 'running' and (network.get('frames_stopped') is True or keep.get('background') is True)
+        return 0 <= time.time() * 1000 - value.get('at', 0) < (HIDDEN_STALL_MS if hidden else 5000)
+
     def status(self):
         try:
             value = json.loads(self.mailbox('state').read_text(encoding='utf-8-sig'))
             if (value.get('token') == self.token and value.get('build') == self.build
                     and value.get('appid') == APPID and value.get('protocol') == 'static-v1' and isinstance(value.get('runtime'), str)
-                    and 0 <= time.time() * 1000 - value.get('at', 0) < 5000):
+                    and self._fresh(value)):
                 self._last_status = value
                 return value
         except (OSError, ValueError, TypeError):
             value = self._last_status
-            if value and value.get('build') == self.build and 0 <= time.time() * 1000 - value.get('at', 0) < 5000:
+            if value and value.get('build') == self.build and self._fresh(value):
                 return value
         return None
 
@@ -348,9 +361,15 @@ return {resident_id:id,capabilities:['lazy-v1']};
     def _network_summary(value):
         network = value.get('network') if isinstance(value.get('network'), dict) else {}
         keep = value.get('keep_alive') if isinstance(value.get('keep_alive'), dict) else {}
+        loop = value.get('loop') if isinstance(value.get('loop'), dict) else {}
         return {'background': keep.get('background'), 'protected': keep.get('active'),
+                'loop': {name: loop.get(name) for name in
+                         ('hooked', 'driving', 'native_frames', 'driven_frames', 'driven_timers', 'frame_max_ms')},
+                'stall': value.get('stall') if isinstance(value.get('stall'), dict) else None,
+                'loop_error': str(loop.get('error') or '')[:200],
                 **{name: network.get(name) for name in
-                   ('state', 'frames_stopped', 'frame_gap_ms', 'check_gap_max_ms', 'pushes', 'clock', 'clock_ticks')},
+                   ('state', 'frames_stopped', 'frame_gap_ms', 'check_gap_max_ms', 'clock_gap_max_ms',
+                    'clock_lag_max_ms', 'pushes', 'clock', 'clock_ticks')},
                 'clock_error': str(network.get('clock_error') or '')[:200],
                 'push_error': str(network.get('push_error') or '')[:200],
                 'error': str(network.get('error') or '')[:200]}
@@ -372,6 +391,8 @@ return {resident_id:id,capabilities:['lazy-v1']};
             self._next_network_summary = 0.0
             self._network_error = ''
             self._network_clock = None
+            self._loop_error = ''
+            self._loop_frames = None
         events = network.get('events')
         for event in events if isinstance(events, list) else []:
             if not isinstance(event, dict) or type(event.get('seq')) is not int or event['seq'] <= self._network_seq:
@@ -395,10 +416,22 @@ return {resident_id:id,capabilities:['lazy-v1']};
                          f'（{clock[1]}）' if clock[1] else '')
             else:
                 LOG.warning('抖音后台时钟未启动，后台约一分钟后可能断线：%s', clock[1])
+        if summary['loop_error'] != self._loop_error:
+            self._loop_error = summary['loop_error']
+            if self._loop_error:
+                LOG.warning('抖音后台主循环异常：%s', self._loop_error)
         now = time.monotonic()
-        if (summary['background'] or summary['frames_stopped']) and now >= self._next_network_summary:
+        if not (summary['background'] or summary['frames_stopped']):
+            self._loop_frames = None
+        elif now >= self._next_network_summary:
             self._next_network_summary = now + 60
             LOG.info('抖音后台网络：%s', json.dumps(summary, ensure_ascii=False))
+            # 连接正常不等于游戏在跑：主循环一分钟没有前进，就是“在线但没挂机”。
+            counts = [summary['loop'][name] for name in ('native_frames', 'driven_frames')]
+            frames = sum(counts) if all(type(count) is int for count in counts) else None
+            if frames is not None and frames == self._loop_frames and summary['protected']:
+                LOG.warning('抖音后台主循环没有推进：连接可能正常，但游戏没有真正运行')
+            self._loop_frames = frames
 
     @staticmethod
     def _log_network_event(event):
@@ -562,6 +595,9 @@ class DouyinTransport(PluginTransport):
             if self._detached:
                 raise ContextDestroyed('插件已退出本地等待；远端操作结果未知，不重发')
             status = self.cache.status()
+            if until is not None and status and time.time() * 1000 - status['at'] > 2000:
+                # 页面停顿时命令没有机会执行，恢复后再给几秒；停顿过久 status 会失效，不会无限等。
+                until = max(until, time.monotonic() + 5)
             if status and status['runtime'] != pending['runtime']:
                 self._pending_file = None
                 self._inflight = None
@@ -752,6 +788,10 @@ class DouyinTransport(PluginTransport):
             except (RuntimeError,asyncio.TimeoutError) as exc:
                 if isinstance(exc,(ExecutionUncertain,RetryableTaskError)):
                     raise
+                if EXPIRED_MESSAGE in str(exc):
+                    # 游戏端取到命令时已过期，明确没有执行，可以稍后重试。
+                    self._inflight=None
+                    raise RetryableTaskError('游戏在后台停顿，命令未执行，稍后重试') from exc
                 raise ExecutionUncertain(f'抖音命令已发出但未确认：{exc}') from exc
 
     async def wait_idle(self):

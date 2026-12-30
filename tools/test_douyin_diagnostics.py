@@ -76,3 +76,16 @@ def test_background_clock_is_logged_once_and_missing_clock_warns(tmp_path,caplog
     now=time.time()*1000
     network_state(cache,[{'seq':1,'at':now,'lost_at':now-700000,'type':'disconnected','cause':'socket_close','code':1006}],runtime='r2')
     cache.log_network();assert '实际关闭于700秒前' in caplog.text
+
+
+def test_stalled_background_loop_warns_even_when_connected(tmp_path,caplog):
+    cache=DouyinCache(tmp_path/'config',tmp_path/'cache');cache.build='build';caplog.set_level('INFO')
+    def write(frames,**loop):
+        network_state(cache,[],frames_stopped=True)
+        value=json.loads(cache.mailbox('state').read_text(encoding='utf-8'))
+        atomic_json(cache.mailbox('state'),{**value,'loop':{'native_frames':5,'driven_frames':frames,**loop}})
+        cache._next_network_summary=0.0;cache.log_network()
+    write(10);write(1200);assert '主循环没有推进' not in caplog.text
+    write(1200);assert '主循环没有推进' in caplog.text
+    caplog.clear();write(2400,error='boom');write(3600,error='boom')
+    assert caplog.text.count('主循环异常：boom')==1 and '主循环没有推进' not in caplog.text
