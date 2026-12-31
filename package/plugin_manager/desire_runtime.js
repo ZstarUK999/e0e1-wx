@@ -387,11 +387,20 @@ async function composeOnce(type,quality,direct) {
   if (stuck) await h.click(stuck.view.btn_close || stuck.view.btn_cancel,{waitCompletion:false});
   if (cfg.CommonConfirm) await h.wait(()=>!opened(),'合成确认框未关闭');
   stage='关闭奖励页';
-  await h.dismissRewards(resp && resp.items && resp.items.length>0);
+  // 走到这里合成回执已经明确，奖励页只是展示：它没出现、或被用户先点掉，都不能算「结果未知」，
+  // 否则整个插件会锁到游戏重开。
+  let rewardOpen=false;
+  const congrats=()=>cfg.Congrats && h.ui().findOpen(cfg.Congrats);
+  await waitMaybe(congrats,3000);
+  try { await h.dismissRewards(false); }
+  catch (e) {
+    rewardOpen=!!congrats();
+    if (h.log) h.log('奖励页未正常关闭（合成结果已确认，'+(rewardOpen?'弹窗仍开着':'弹窗已不在')+'）：'+(e && e.message || e));
+  }
   stage='回读库存';
   const rates=(data && data.ComposeCfg && data.ComposeCfg.list)||[];
   const row=rates.filter(r=>Number(r.quality)===Number(quality)+1 && Number(r.num)===2)[0];
-  return {confirmed:true, success:resp.result, type, quality:Number(quality),
+  return {confirmed:true, success:resp.result, rewardOpen, type, quality:Number(quality),
     itemIds:picks.map(p=>Number(p.cfgId)), sameUuid:!!sameUuid,
     ratio:row?Number(row.ratio)/100:null, returned:row?Number(row.returned):null,
     items:(resp && Array.isArray(resp.items))?resp.items.length:0,

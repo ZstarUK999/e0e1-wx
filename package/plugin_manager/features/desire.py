@@ -126,7 +126,8 @@ class DesireFeature:
                 await self.refresh_stats()
         except Exception as exc:
             LOG.error('三尸合成操作失败：%s', exc)
-            self.panel.set_message(f'操作失败：{exc}')
+            hint = '；重开一次游戏即可恢复' if '前次操作结果未知' in str(exc) else ''
+            self.panel.set_message(f'操作失败：{exc}{hint}')
 
     async def wait_operation(self) -> None:
         if self._job is not None and not self._job.done():
@@ -359,6 +360,11 @@ class DesireFeature:
                     self._seq += 1
                     self.panel.set_status(self._progress_text(type_id, used, streak, limit, done, success) + f" · 距上次成功连续失败 {total_streak} 次")
                     if pause_failures is not None:
+                        break
+                    if result.get('rewardOpen') is True:
+                        # 这次结果已知并已记日志，只是弹窗挡着，下一次点不动。
+                        self._stop = True
+                        halt_reason = '奖励弹窗没能自动关掉，已停止；请在游戏里手动关闭后再点开始'
                         break
                     self._direct = result.get('direct')
                     groups = list(result.get('groups') or []) or await self._regroup()

@@ -381,6 +381,31 @@ def test_batch_ends_when_only_other_kinds_are_left(feature):
     assert t.counts[(5, 1)] == 16
 
 
+def test_stuck_reward_window_stops_cleanly_and_keeps_the_record(feature, tmp_path):
+    f, t = feature({(4, 1): 10}, [True] * 5)
+    original = t.call
+
+    async def call(op, payload=None):
+        value = await original(op, payload)
+        return {**value, 'rewardOpen': True} if op == 'desire_compose_once' else value
+
+    t.call = call
+    asyncio.run(f.run_batch())
+    assert len(t.composed()) == 1 and len(rows(tmp_path / 'desire_compose.csv')) == 1
+    assert '手动关闭' in f.panel.status
+
+
+def test_locked_session_tells_the_user_how_to_recover(feature):
+    f, t = feature({(4, 1): 4}, [])
+
+    async def call(op, payload=None):
+        raise ExecutionUncertain('前次操作结果未知，需核对恢复记录')
+
+    t.call = call
+    asyncio.run(f.handle('native_preview', {}))
+    assert '重开一次游戏' in f.panel.message
+
+
 def test_panel_inputs_stay_readable_in_a_short_window(tmp_path, monkeypatch):
     """窗口矮时滚动而不是压扁输入框；Mac 不会自动拉宽输入框，宽度要自己留够。"""
     monkeypatch.setenv('QT_QPA_PLATFORM', 'offscreen')

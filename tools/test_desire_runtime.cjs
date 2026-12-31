@@ -101,6 +101,7 @@ function fixture(options={}){
   let confirmOpen=false;
   const confirm={view:{btn_confirm:button('confirm',()=>{events.push('confirm');confirmOpen=false;module.clearPutInGems();}),
     btn_cancel:button('cancel',()=>{confirmOpen=false;}),btn_close:button('close',()=>{confirmOpen=false;})}};
+  if (options.reward!==false) windows.set('Congrats',{});
   let rewardsDismissed=0;
 
   let resp=options.resp===undefined?{result:true,items:[{data:{i:201,n:1}}]}:options.resp;
@@ -122,7 +123,9 @@ function fixture(options={}){
       assert.ok(verify(),'合成后槽位应被清空或奖励页已弹出');
       return resp;
     },
-    dismissRewards:async()=>{rewardsDismissed++;},
+    dismissRewards:async()=>{
+      if(options.dismissError){if(options.dismissError==='gone')windows.delete('Congrats');throw Object.assign(Error('奖励界面未完成加载'),{status:'uncertain'});}
+      rewardsDismissed++;windows.delete('Congrats');},
     home:async()=>{events.push('home');},
     log:message=>logs.push(String(message)),
   };
@@ -319,4 +322,19 @@ test('一键放入：放进去的和预期不符就清空，不合成',async()=>
 test('旧版没有一键放入接口时统计返回空，按原方式放入',async()=>{
   const f=fixture();
   assert.equal((await f.api.dispatch('desire_bag_stats')).direct,null);
+});
+
+test('奖励页没出现或被先点掉时，合成结果照常返回，不算结果未知',async()=>{
+  for (const options of [{reward:false},{dismissError:'gone'}]) {
+    const out=await fixture(options).api.dispatch('desire_compose_once',{type:1,quality:1});
+    assert.equal(out.confirmed,true);
+    assert.equal(out.success,true);
+    assert.equal(out.rewardOpen,false);
+  }
+});
+
+test('奖励页关不掉时结果仍然明确，只标记弹窗还开着',async()=>{
+  const out=await fixture({dismissError:'stuck'}).api.dispatch('desire_compose_once',{type:1,quality:1});
+  assert.equal(out.success,true);
+  assert.equal(out.rewardOpen,true);
 });
