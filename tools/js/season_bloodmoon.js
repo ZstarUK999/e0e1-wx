@@ -16,7 +16,7 @@
 //   · 仅显示客户端已同步数据，不改角色状态；提前窗口允许请求，由服务端判定开战资格。
 
 await (async function () {
-  var g = globalThis, VERSION = '2026-12-26-bloodmoon-strike-button-v58', restored = null;
+  var g = globalThis, VERSION = '2026-12-31-bloodmoon-storm-v59', restored = null;
   if (g.e0e1Season) {
     if (g.e0e1Season.version === VERSION) return;
     var previous = await g.e0e1Season.diagnose();
@@ -951,7 +951,7 @@ await (async function () {
     }
   }
   // ── 第五期：进场节点与敌方反应学习、复活进场连发（默认关闭）、门槛自动校准（默认关闭）──
-  function freshLearn(war) { return {war:war,states:{},arrive:{},battleEnd:{},available:{},reaction:{},spawns:{},battles:{},spam:{},tune:{}}; }
+  function freshLearn(war) { return {war:war,states:{},arrive:{},battleEnd:{},available:{},reaction:{},spawns:{},battles:{},tune:{}}; }
   var learn=freshLearn(null);
   function observeRoles() {
     var data=mapData(), m=module_();
@@ -1005,50 +1005,6 @@ await (async function () {
     });
     return out.sort(function(a,b){return a.p10-b.p10;}).slice(0,20);
   }
-  // 复活进场连发：只在我站在某阴司实测的进场节点上、且该阴司有能打过的人处于"复活待进场"时，按短间隔连续挑战。
-  var spam={timer:null,epoch:-1};
-  function reviveSpamCandidates(m, me, data, side, args) {
-    var here=me.position && me.position.x+'_'+me.position.y, out=[];
-    if(!here)return out;
-    data.roles.forEach(function(role,id){
-      if(!role || num(role.state)!==0 || num(role.dieNum)<=0 || num(id)===num(me.id))return;
-      var spawns=learn.spawns[String(num(role.lId))] || {}, p=role.position;
-      if(!spawns[here] && !(p && p.x+'_'+p.y===here))return;
-      // Revive refills energy, so judge the entering role at full energy.
-      var entering=Object.assign({},role,{energy:100});
-      if(!targetEligible(me,entering,args,side))return;
-      out.push(role);
-    });
-    return out;
-  }
-  function reviveSpamTick(epoch) {
-    spam.timer=null;
-    var cfg=automation.config, args=cfg && cfg.attack;
-    if(epoch!==automation.epoch || !args || !args.enabled || !args.revive_spam)return;
-    var interval=Math.max(10,num(args.revive_spam_ms,30)), next=200;
-    try {
-      var m=module_(), me=myRole(), data=mapData();
-      if(m && me && data && num(me.state)===1 && !retreat.active && !state.uncertain && typeof m.startPVPBattle==='function'){
-        var side=num(m.getSeasonMapMySideId && m.getSeasonMapMySideId()) || num(me.lId);
-        var rows=reviveSpamCandidates(m,me,data,side,args), now=latencyNow();
-        rows.sort(function(a,b){return args.lowest_power_first?unflaggedPower(a)-unflaggedPower(b):unflaggedPower(b)-unflaggedPower(a);});
-        var target=rows.find(function(role){
-          var episode=learn.spam[role.id];
-          if(!episode || now-episode.last>2000)episode=learn.spam[role.id]={start:now,last:now,shots:0};
-          episode.last=now;
-          return now-episode.start<=15000;   // 每次待进场最多连发 15 秒
-        });
-        if(target && state.outstanding<16){
-          learn.spam[target.id].shots++;
-          dispatchAttack(m,me,{node:{x:me.position.x,y:me.position.y}},num(target.id),{shot:'spam',event_kind:'revive'});
-          if(learn.spam[target.id].shots===1)automationEvent('revive_spam',{roleId:num(target.id),node:me.position,interval_ms:interval});
-          next=interval;
-        }
-      }
-    } catch(error){automationEvent('revive_spam_error',{message:String(error)},'WARNING');}
-    spam.timer=setTimeout(function(){reviveSpamTick(epoch);},next);
-  }
-  function stopReviveSpam() { if(spam.timer!==null)clearTimeout(spam.timer);spam.timer=null; }
   // 门槛自动校准：同一事件第一发被拒而第二发被受理，说明第一发落地早于门槛 → 该类门槛 +5ms；
   // 第一发连续 10 次中 9 次以上被受理 → −2ms。只调整加在配置值之上的偏移，范围 0～50ms。
   function tuneOffset(kind) { return num(learn.tune[kind] && learn.tune[kind].offset); }
@@ -1457,7 +1413,7 @@ await (async function () {
     if(!automation.enabled || !automation.config)return {ok:false,status:'unavailable',message:'血月总开关未开启'};
     var section=args.control==='speed'?'speed_up':'attack', field=args.control==='mode'?'lowest_power_first':'enabled';
     var farming=automation.config.profile==='farm', autoMode=automation.config.profile==='auto';
-    if(autoMode && ['seek','avoid','revive','pill_plus','energy_up','energy_down','low_energy'].includes(args.control)){
+    if(autoMode && ['seek','avoid','revive','storm','pill_plus','energy_up','energy_down','low_energy'].includes(args.control)){
       var au=automation.config.auto, value=args.value;
       if(args.control==='pill_plus'){field='pill_limit';value=au.pill_limit+10;autoPilot.manual=false;}
       else if(args.control==='energy_up' || args.control==='energy_down'){field='min_energy';value=Math.max(0,Math.min(100,au.min_energy+(args.control==='energy_up'?5:-5)));}
@@ -1915,7 +1871,7 @@ await (async function () {
     var minimized=bloodmoonOverlay.minimized;
     var farming=automation.config?.profile==='farm', autoMode=automation.config?.profile==='auto';
     var testing=hpWatch.on, layoutKey=minimized+':'+farming+':'+autoMode+':'+testing;
-    var width=minimized?72:Math.min(farming?208:252,size.width-16),height=minimized?72:autoMode?186:150, lift=18;
+    var width=minimized?72:Math.min(farming?208:autoMode?312:252,size.width-16),height=minimized?72:autoMode?186:150, lift=18;
     function paintBall() {
       var text=(farming?'刨地':autoMode?'全自动':'血月')+'\n'+(hpView().short || '展开');
       if(bloodmoonOverlay.ball.string!==text)bloodmoonOverlay.ball.string=text;
@@ -1997,7 +1953,7 @@ await (async function () {
         if(event)event.propagationStopped=true;
         bloodmoonOverlay.minimized=true;refreshBloodmoonOverlay();
       });
-      var rows=farming?[['speed','dig','escape']]:autoMode?[['seek','avoid','revive','speed','strike'],['energy_down','energy_up','low_energy','pill_plus']]:
+      var rows=farming?[['speed','dig','escape']]:autoMode?[['seek','avoid','revive','speed','strike'],['storm','energy_down','energy_up','low_energy','pill_plus']]:
         [['speed','attack','mode','retreat','strike']];
       var kinds=[].concat.apply([],rows);
       kinds.forEach(function(kind,index){
@@ -2014,7 +1970,7 @@ await (async function () {
           }
           var au=config.auto;
           var job=kind==='retreat'?emergencyRetreat({on:!retreat.active}):au && kind!=='speed'?overlayControl({control:kind,
-            value:['seek','avoid','revive'].includes(kind)?!au[kind]:true}):overlayControl({control:kind,
+            value:['seek','avoid','revive','storm'].includes(kind)?!au[kind]:true}):overlayControl({control:kind,
             value:kind==='dig'?!config.farm.enabled:kind==='escape'?!config.farm.escape:kind==='speed'?!config.speed_up.enabled:kind==='attack'?!config.attack.enabled:!config.attack.lowest_power_first});
           Promise.resolve(job).then(refreshBloodmoonOverlay,function(error){
             retreat.status='操作失败：'+String(error);automationEvent('overlay_error',{message:String(error)},'WARNING');refreshBloodmoonOverlay();
@@ -2046,12 +2002,12 @@ await (async function () {
       if(widget.signature!==look){widget.signature=look;widget.paint(on?[150,110,30]:main?[166,57,57]:[58,68,86]);}
     });
     if(autoMode && config.auto){
-      var au=config.auto, flags=[au.seek,au.avoid,au.revive,config.speed_up.enabled];
-      var autoTexts=['寻敌','避战','复活','加速','耐力−','耐力'+au.min_energy+'+',au.low_energy==='crash'?'撞死':'自复活','+10丹'];
+      var au=config.auto, flags=[au.seek,au.avoid,au.revive,config.speed_up.enabled,au.storm];
+      var autoTexts=['寻敌','避战','复活','加速','自强攻','耐力−','耐力'+au.min_energy+'+',au.low_energy==='crash'?'撞死':'自复活','+10丹'];
       plain.forEach(function(widget,index){
         if(widget.label.string!==autoTexts[index])widget.label.string=autoTexts[index];
-        if(index===7)widget.node.active=!!autoPilot.manual;
-        var signature=index<4?String(flags[index]):index===7?'pill':'neutral';
+        if(index===8)widget.node.active=!!autoPilot.manual;
+        var signature=index<5?String(flags[index]):index===8?'pill':'neutral';
         if(widget.signature!==signature){widget.signature=signature;
           widget.paint(signature==='true'?[39,101,86]:signature==='pill'?[150,110,30]:[58,68,86]);}
       });
@@ -2143,8 +2099,10 @@ await (async function () {
       legions:phase==='battle'?mapLegions():[],
       auto:config && config.profile==='auto'?{status:autoPilot.status,manual:autoPilot.manual,
         pills_used:num(g.__e0e1PillLedger && g.__e0e1PillLedger.used),pill_limit:config.auto.pill_limit,
-        target:automation.autoTarget && automation.autoTarget.to || null}:null,
-      strike:targetInfo(automation.strike),march_target:targetInfo(mainInfo()),
+        target:automation.autoTarget && automation.autoTarget.to || null,
+        storm:automation.strike && automation.strike.auto?{x:automation.strike.x,y:automation.strike.y,legion:automation.strike.name}:null,
+        rank:autoPilot.rank.map(function(row){return {name:row.name,relation:row.relation,kills:row.kills};})}:null,
+      strike:targetInfo(automation.strike && !automation.strike.auto?automation.strike:null),march_target:targetInfo(mainInfo()),
       learned:{reaction:reactionSummary(),spawns:learn.spawns,
         tune:Object.keys(learn.tune).reduce(function(o,k){o[k]=learn.tune[k].offset;return o;},{})},
       overlay_controls:{seq:controls.seq,patch:JSON.parse(JSON.stringify(controls.patch))},
@@ -2772,7 +2730,7 @@ await (async function () {
       dynamic_lead:a.dynamic_lead===true,interval_ms:Math.max(1,Math.min(10000,num(a.interval_ms,200))),
       power_limit:num(a.power_limit),max_battles:0,lowest_power_first:a.lowest_power_first===true,
       win_rate:Math.max(0,Math.min(99,num(a.win_rate))),
-      revive_spam:a.revive_spam===true,revive_spam_ms:Math.max(10,Math.min(1000,num(a.revive_spam_ms,30))),auto_tune:a.auto_tune===true,adaptive_shots:a.adaptive_shots===true,
+      auto_tune:a.auto_tune===true,adaptive_shots:a.adaptive_shots===true,
       calibrate:a.calibrate===true,shot_gap_ms:Math.max(0,Math.min(1000,num(a.shot_gap_ms))),
       barrier_arrival_ms:Math.max(0,Math.min(1000,num(a.barrier_arrival_ms))),
       barrier_battle_ms:Math.max(0,Math.min(1000,num(a.barrier_battle_ms))),
@@ -2790,7 +2748,8 @@ await (async function () {
     var au=args.auto || {};
     config.auto=auto?{seek:au.seek!==false,avoid:au.avoid!==false,revive:au.revive!==false,
       pill_limit:Math.max(0,Math.min(999,num(au.pill_limit,10))),min_energy:Math.max(0,Math.min(100,num(au.min_energy))),
-      low_energy:au.low_energy==='crash'?'crash':'rebirth',gold_reserve:Math.max(0,num(au.gold_reserve))}:null;
+      low_energy:au.low_energy==='crash'?'crash':'rebirth',
+      storm:au.storm!==false,storm_threats:Math.max(1,Math.min(10,num(au.storm_threats,2))),storm_kills:Math.max(2,Math.min(50,num(au.storm_kills,4))),gold_reserve:Math.max(0,num(au.gold_reserve))}:null;
     config.farm={enabled:farming && !!args.enabled && !!f.enabled,escape:farming && !!args.enabled && !!f.escape,
       mark:farming && f.mark!==false,march:!!f.march,interval_seconds:num(f.interval_seconds),reserve_ms:num(f.reserve_ms,1000)};
     automation.revision=num(args.revision);
@@ -2824,14 +2783,15 @@ await (async function () {
     if(config.speed_up.enabled){bindSpeedSignals(epoch);speedTick(epoch);}
     hookStrikeDoubleTap();
     if(config.profile==='auto' || automation.strike || automation.marchTarget)autoTick(epoch);
-    if(config.attack.enabled && config.attack.revive_spam)reviveSpamTick(epoch);
     return automationEvents(args);
   }
 
 
   // ── 全自动：复活、低耐力、避战、寻敌（攻击仍由 attackTick 负责）──
-  var autoPilot={timer:null,epoch:-1,status:'未启用',lastSend:{},manual:false,busy:false,rejected:{},noKillSince:0,noKillNotified:false,sent:0,seek:null,lastLook:-Infinity,farSince:0,watch:null,cut:{},trapSince:0,risk:'',marchFails:0,marchAfter:0};
+  var autoPilot={timer:null,epoch:-1,status:'未启用',lastSend:{},manual:false,busy:false,rejected:{},noKillSince:0,noKillNotified:false,sent:0,seek:null,lastLook:-Infinity,farSince:0,watch:null,cut:{},trapSince:0,risk:'',marchFails:0,marchAfter:0,storms:[],stormSkip:{},rank:[]};
   var AUTO_REJECT_MS=30000, AUTO_STARVE_ENERGY=50, AUTO_STARVE_MS=20000, AUTO_SHORT_WAIT=5, MAIN_NEAR=6, MAIN_MIDDLE=12, MAIN_FAR_MS=10000, SINGLE_TARGET=0.5, GUARD_FIGHT=6, HOLD_FROM_MS=130000, HOLD_MAX_MS=60000, FALL_SECONDS=20, TRAP_MS=10000, CUT_MS=15000;
+  // 自动强攻：营地里的人 1 分钟后大多还在，不按驻留时间打折；每多一个强敌收益打八折；赶到时预计至少还剩 1 人才去。
+  var CAMP_STAY=0.9, STORM_RISK=0.8, STORM_LEFT=1, STORM_MISSES=2;
   // 本脚本发出的行军目的地；不在这里的行军就是玩家在游戏里手动点的。
   var ownMarches={};
   function noteOwnMarch(to) { if(to)ownMarches[to.x+'_'+to.y]=latencyNow(); }
@@ -2969,33 +2929,35 @@ await (async function () {
       return !!guard;
     });
   }
+  function isCamp(building) { return num(building && building.bType)===1; }
   // Threats and kills at one node, relative to the time I would arrive there (server ms).
   // `seeking`: I am choosing where to go, so enemies our own side will finish first do not count.
   function assessNode(key, building, data, me, side, args, arriveAt, seeking) {
-    var rate=num(args.win_rate)/100 || 0.95, cfg=relationConfig() || {}, out={value:0,threat:false,by:null,kills:0,allies:0,rate:0,wait:0,taken:0}, chances=[], guards=[];
+    var rate=num(args.win_rate)/100 || 0.95, cfg=relationConfig() || {}, out={value:0,threat:false,by:null,kills:0,allies:0,rate:0,wait:0,taken:0,threats:0,left:0,legion:0}, chances=[], guards=[];
     var now=num(lib.clock && lib.clock.serverTime), travel=Math.max(0,(arriveAt-now)/1000), m=module_();
+    var stay=seeking && isCamp(building) && num(building.ownerId)!==side?CAMP_STAY:stayProbability(travel);
     each(building.members,function(_,id){
       var role=data.roles.get(id);
       if(!role || num(role.id)===num(me.id) || ![1,3].includes(num(role.state)))return;
       var rel=relationOf(role.lId,side);
       if(rel==='self' || rel==='ally'){if(rel==='self'){guards.push({role:role,at:0});if(unflaggedPower(role)>=unflaggedPower(me))out.allies++;}}
-      if(dingThreat(me,role,side,rate)){out.threat=true;out.by=out.by || role;return;}
+      if(dingThreat(me,role,side,rate)){out.threat=true;out.threats++;out.by=out.by || role;return;}
       if(rel==='self' || !targetEligible(me,role,args,side))return;
       var weight=rel==='neutral'?(cfg.priority==='strict'?0.01:num(cfg.neutral_weight,50)/100):1;
       // 正在打别人的，要等那一局结束才能动手。
       var busy=num(role.state)===3?(num(m && m.getTimerByRole && m.getTimerByRole(role,null)?.endTime)-now)/1000:0;
-      var gain=weight*stayProbability(travel);
-      out.kills++;out.value+=gain;chances.push({at:Math.max(travel,busy),value:gain,role:role});
+      var gain=weight*stay;
+      out.kills++;out.value+=gain;chances.push({at:Math.max(travel,busy),value:gain,stay:stay,role:role});
     });
     each(data.moveInfos,function(move,id){
       var role=data.roles.get(id), to=move && move.to;
       if(!to || to.x+'_'+to.y!==key || num(role && role.state)!==2 || num(role.id)===num(me.id) || !isMarchVisible(role,id))return;
       var arrive=num(move.arrive), rel=relationOf(role.lId,side);
       if(rel==='self'){if(arrive<=arriveAt){guards.push({role:role,at:Math.max(0,(arrive-now)/1000)});if(unflaggedPower(role)>=unflaggedPower(me))out.allies++;}return;}
-      if(dingThreat(me,role,side,rate)){if(arrive<=arriveAt+10000){out.threat=true;out.by=out.by || role;}return;}
+      if(dingThreat(me,role,side,rate)){if(arrive<=arriveAt+10000){out.threat=true;out.threats++;out.by=out.by || role;}return;}
       if(!targetEligible(me,role,args,side) || arrive>arriveAt+25000)return;
       var weight=rel==='neutral'?(cfg.priority==='strict'?0.01:num(cfg.neutral_weight,50)/100):1;
-      out.kills++;out.value+=0.8*weight;chances.push({at:Math.max(travel,(arrive-now)/1000),value:0.8*weight,role:role});
+      out.kills++;out.value+=0.8*weight;chances.push({at:Math.max(travel,(arrive-now)/1000),value:0.8*weight,stay:0.8,role:role});
     });
     // 寻敌时按“自己人抢得完几个”精确扣，不再叠加减半；待在本节点、避战仍用原来的减半。
     var cover=out.allies && !seeking && cfg.ally_cover!==false?0.5:1;
@@ -3006,6 +2968,12 @@ await (async function () {
       if(!chances.length)out.value=0;
     }
     out.value*=cover;out.rate=killRate(chances)*cover;
+    // 这个节点算哪个阴司的：能打的人里谁家最多就算谁家。left = 赶到时预计还剩几个。
+    var byLegion={};
+    chances.forEach(function(row){
+      var id=num(row.role.lId);out.left+=row.stay;byLegion[id]=(byLegion[id] || 0)+1;
+      if(!out.legion || byLegion[id]>byLegion[out.legion])out.legion=id;
+    });
     // 到了之后还要等多少秒才有第一个能打的人。
     if(chances.length)out.wait=Math.max(0,Math.min.apply(null,chances.map(function(row){return row.at;}))-travel);
     return out;
@@ -3109,8 +3077,9 @@ await (async function () {
     if(!source || typeof source.navPath!=='function' || !origin)return null;
     var now=num(lib.clock && lib.clock.serverTime), speed=speedPlan(), here=origin.x+'_'+origin.y;
     var hereBuilding=data.buildings.get(here), onEnemy=hereBuilding && num(hereBuilding.ownerId)!==side;
-    var anchor=automation.mainTarget, best=null, homes=[], look={main:anchor && anchor.key,nodes:0,rejected:0,no_path:0,too_far:0,threat:0,nobody:0,guarded:[],ok:[],threats:[]};
-    if(!ownOnly)autoPilot.seek=look;
+    var anchor=automation.mainTarget, best=null, homes=[], look={main:anchor && anchor.key,nodes:0,rejected:0,no_path:0,too_far:0,threat:0,nobody:0,guarded:[],ok:[],threats:[],storms:[]};
+    var au=automation.config && automation.config.auto, storming=!ownOnly && !!au && au.storm;
+    if(!ownOnly){autoPilot.seek=look;autoPilot.storms=[];}
     data.buildings.forEach(function(building,key){
       var p=nodePos(building,key);
       if(p && num(building.ownerId)===side && key!==here)homes.push({key:key,pos:p,building:building});
@@ -3122,7 +3091,9 @@ await (async function () {
       var name=source.BuildingTileMap?.get(key)?.buildingCfg?.buildingName ?? m.buildingNameMap?.get(key)?.[0];
       var own=num(building.ownerId)===side;
       if(ownOnly && !own)return;
-      if(!/鼎$/.test(String(name || '')) && !own)return;
+      // 别家营地只作为强攻目标，普通寻敌仍然只去鼎。
+      var camp=storming && !own && isCamp(building);
+      if(!/鼎$/.test(String(name || '')) && !own && !camp)return;
       var to=nodePos(building,key);if(!to)return;
       look.nodes++;
       var path=pathTo(source,origin,to), first=path, steps=path?path.length-1:0;
@@ -3139,6 +3110,12 @@ await (async function () {
       if(!speed && steps>2){look.too_far++;return;}
       var seconds=travelSeconds(m,me,steps,speed), arriveAt=now+seconds*1000;
       var node=assessNode(key,building,data,me,side,args,arriveAt,!ownOnly);
+      if(storming && (node.threat || camp) && node.threats<=au.storm_threats && node.kills>=au.storm_kills && node.left>=STORM_LEFT){
+        var storm={key:key,to:to,legion:node.legion,threats:node.threats,kills:node.kills,left:Math.round(node.left*10)/10,camp:camp,
+          seconds:Math.round(seconds),tier:mainTier(anchor,to),score:Math.round(node.rate*Math.pow(STORM_RISK,node.threats)*10000)/10000};
+        autoPilot.storms.push(storm);look.storms.push(Object.assign({},storm,{to:undefined}));
+      }
+      if(camp)return;
       if(node.threat){look.threat++;if(look.threats.length<3)look.threats.push({key:key,by:node.by});return;}
       if(!ownOnly && node.value<=0){if(node.taken)look.guarded.push(key);else look.nobody++;return;}
       var score=ownOnly?(node.value+0.01)/(seconds+5):node.rate*(node.kills===1?SINGLE_TARGET:1), tier=mainTier(anchor,to);
@@ -3155,6 +3132,7 @@ await (async function () {
       var look=autoPilot.seek;
       if(!look)return null;
       return Object.assign({},look,{ok:look.ok.length,best:look.ok.slice().sort(function(a,b){return a.tier-b.tier || b.score-a.score;}).slice(0,3),
+        storms:look.storms.slice().sort(function(a,b){return b.score-a.score;}).slice(0,3),
         threats:look.threats.map(function(row){return {key:row.key,by:roleBrief(row.by,me,side)};})});
     });
   }
@@ -3199,9 +3177,13 @@ await (async function () {
   }
   async function autoStep(m, me, data, side, cfg) {
     var au=cfg.auto || {}, now=num(lib.clock && lib.clock.serverTime), st=num(me.state);
-    if(cfg.profile!=='auto' && (st===4 || st===0))return;
+    if(cfg.profile!=='auto' && (st===4 || st===0)){reviewStorm(m,me,data,side,cfg);return;}
     pillLedger(m);
     if(cfg.profile==='auto')noteNodeHealth(m,data,side);
+    if(st===2 && cfg.profile==='auto')adoptManualMarch(data,me);
+    reviewStorm(m,me,data,side,cfg);
+    // 强攻中打完一局，重新给一次出手时间，能接着打下一个就不撤。
+    if(st===3 && automation.strike && me.position && me.position.x+'_'+me.position.y===automation.strike.key)autoPilot.strikeArrived=null;
     if(st===4){
       automation.autoTarget=null;autoPilot.noKillSince=0;autoPilot.noKillNotified=false;
       if(!au.revive){autoStatus('阵亡，自动复活已关闭');return;}
@@ -3224,7 +3206,6 @@ await (async function () {
       return;
     }
     autoPilot.manual=false;
-    if(st===2 && cfg.profile==='auto')adoptManualMarch(data,me);
     watchMarch(m,me,data);
     if(st!==1 || retreat.active)return;
     var args=cfg.attack, here=me.position && me.position.x+'_'+me.position.y, building=data.buildings.get(here);
@@ -3257,20 +3238,21 @@ await (async function () {
       if(away){await autoMarch(m,me,away,'退路快断，先撤');return;}
     }
     // 有没有可杀的人：本节点能杀，或者寻敌找得到。
-    autoPilot.seek=null;
+    autoPilot.seek=null;autoPilot.storms=[];
     // 身边的人马上能打就留下；要等他慢慢飞过来，就和去别处的单位时间收益比，别处更划算就走。
     var waiting=spot.kills>0 && spot.wait>AUTO_SHORT_WAIT;
     var plan=exits && exits.trapped || (spot.kills>0 && !waiting) || !au.seek?null:pickSeek(m,me,data,side,args);
     var spotTier=waiting && plan?mainTier(automation.mainTarget,me.position):0;
     var leave=!!plan && waiting && (plan.tier<spotTier || plan.tier===spotTier && plan.score>spot.rate);
+    var base=Math.max(plan?plan.score:0,spot.kills?spot.rate:0), storm=autoPilot.storms.length?pickStorm(me,data,side,args,plan,base):null;
     var energy=num(me.energy,100), clock=latencyNow();
-    if(spot.kills>0 || plan){autoPilot.noKillSince=0;autoPilot.noKillNotified=false;}
+    if(spot.kills>0 || plan || storm){autoPilot.noKillSince=0;autoPilot.noKillNotified=false;}
     else if(!autoPilot.noKillSince)autoPilot.noKillSince=clock;
     var idle=autoPilot.noKillSince?clock-autoPilot.noKillSince:0;
     logAutoLook(me,side,here,spot,plan,idle);
     // 主动复活：低于最低耐力且本节点没人可打（或等人太慢本来就要走），还有免费次数就直接复活，不再低耐力飞去别处。
     // 免费次数用完后按下面的老规则：全图都没人可杀才复活，省复活丹。
-    if(au.low_energy!=='crash' && au.min_energy>0 && energy<au.min_energy && (!spot.kills || leave) && freeRevives(me)>0){
+    if(au.low_energy!=='crash' && au.min_energy>0 && energy<au.min_energy && (!spot.kills || leave || storm) && freeRevives(me)>0){
       await lowEnergyFallback(m,me,data,side,args,au,energy);return;
     }
     // 兜底：低于最低耐力且没人可杀立即执行；开着寻敌时，低于 50 耐力且连续 20 秒没人可杀也执行
@@ -3288,6 +3270,10 @@ await (async function () {
       if(safe){await autoMarch(m,me,{key:safe.key || safe.to.x+'_'+safe.to.y,to:safe.to,dest:safe.dest || safe.to,path:safe.path,
         seconds:safe.seconds || 0,leg:'direct',threat:spot.by},'避战撤离');return;}
       autoStatus('有威胁但没有可撤节点');return;
+    }
+    if(storm && energy>=au.min_energy){
+      startStorm(m,storm,base);
+      if(await strikeStep(m,me,data,side,cfg,spot))return;
     }
     if(spot.kills>0 && !leave){automation.autoTarget=null;autoPilot.farSince=0;autoStatus((autoPilot.targetBlocked && automation.marchTarget?'指定目标暂不可行军；':'')+'本节点可杀 '+spot.kills+' 人'+(waiting?'，等人飞来（约 '+Math.ceil(spot.wait/5)*5+' 秒内）':''));return;}
     if(!au.seek){autoStatus('待命（寻敌已关闭）');return;}
@@ -3319,6 +3305,79 @@ await (async function () {
     if(typeof m.rebirth==='function' && autoOnce('rebirth',5000)){
       autoStatus('耐力 '+energy+'，本节点没人可打，主动复活');await autoSend('rebirth',m.rebirth());
     }
+  }
+  // ── 自动强攻：给敌对、中立阴司排序，从第一家开始找“一两个强敌 + 一群能打过的人”的节点 ──
+  // 敌对排在中立前面；同类里，场上能打过的人多的排前面。
+  function rankLegions(me, data, side, args) {
+    var rows={};
+    each(data.roles,function(role){
+      var rel=relationOf(role && role.lId,side), id=num(role && role.lId);
+      if(id<=0 || rel==='self' || rel==='ally')return;
+      var row=rows[id]=rows[id] || {id:id,name:String(data.legions && data.legions.get && data.legions.get(id)?.name || id),relation:rel,kills:0};
+      if([1,2,3].includes(num(role.state)) && targetEligible(me,role,args,side))row.kills++;
+    });
+    return Object.keys(rows).map(function(id){return rows[id];}).sort(function(a,b){
+      return (a.relation==='neutral')-(b.relation==='neutral') || b.kills-a.kills || a.id-b.id;
+    });
+  }
+  // base = 不强攻时最好的选择（去安全的鼎，或原地等人）的收益，强攻要比它划算才去。
+  function pickStorm(me, data, side, args, plan, base) {
+    var list=autoPilot.storms.filter(function(row){
+      return !(autoPilot.stormSkip[row.key]>latencyNow()) && row.score>base && row.tier<2 && !(plan && row.tier>plan.tier);
+    });
+    if(!list.length)return null;
+    var rank=autoPilot.rank=rankLegions(me,data,side,args), checks=0;
+    for(var legion of rank){
+      var rows=list.filter(function(row){return row.legion===legion.id;}).sort(function(a,b){return a.tier-b.tier || b.score-a.score;});
+      for(var row of rows){
+        if(++checks>4)return null;
+        // 打完要能撤：没有出口或出口快失守的不去。
+        var exits=exitState(data,side,row.to);
+        if(exits && !exits.trapped && !exits.cut)return Object.assign({},row,{name:legion.name,relation:legion.relation});
+      }
+    }
+    return null;
+  }
+  function startStorm(m, storm, base) {
+    automation.strike={key:storm.key,x:storm.to.x,y:storm.to.y,at:latencyNow(),war:String(m.enteredMapId),auto:true,name:storm.name,misses:0,fought:false,battles:0};
+    autoPilot.strikeArrived=null;autoPilot.farSince=0;
+    recapSafe(function(){automationEvent('storm_start',{at:latencyNow(),key:storm.key,legion:storm.name,relation:storm.relation,threats:storm.threats,kills:storm.kills,left:storm.left,
+      camp:storm.camp,seconds:storm.seconds,score:storm.score,base:Math.round(base*10000)/10000,rank:autoPilot.rank.map(function(row){return {name:row.name,relation:row.relation,kills:row.kills};})});});
+  }
+  // skipMs：这个节点多久之内不再自动强攻。
+  function endStorm(reason, skipMs) {
+    var s=automation.strike;
+    if(!s || !s.auto)return;
+    automation.strike=null;autoPilot.strikeArrived=null;
+    if(skipMs)autoPilot.stormSkip[s.key]=latencyNow()+skipMs;
+    automationEvent('storm_end',{key:s.key,legion:s.name,reason:reason,battles:s.battles,ms:Math.round(latencyNow()-s.at)});
+  }
+  // 每一轮重新看值不值得继续；不值得就结束，交还给普通的避战和寻敌。
+  function reviewStorm(m, me, data, side, cfg) {
+    var s=automation.strike, au=cfg.auto, st=num(me.state), args=cfg.attack, here=me.position && me.position.x+'_'+me.position.y;
+    if(!s || !s.auto)return;
+    if(cfg.profile!=='auto' || !au || !au.storm || !au.seek)return endStorm('自动强攻已关闭');
+    if(st===4 || st===0)return endStorm('阵亡',s.battles?30000:120000);
+    if(automation.marchTarget && automation.marchTarget.key!==s.key)return endStorm('玩家指定了目标');
+    if(st===3){
+      if(here===s.key && !s.fighting){s.fighting=s.fought=true;s.battles++;}
+      return;
+    }
+    s.fighting=false;
+    var building=data.buildings.get(s.key), move=st===2 && data.moveInfos && data.moveInfos.get(me.id), to=move && move.to;
+    if(!building)return endStorm('节点不存在',60000);
+    var now=num(lib.clock && lib.clock.serverTime), direct=to && to.x+'_'+to.y===s.key;
+    var node=assessNode(s.key,building,data,me,side,args,direct?Math.max(now,num(move.arrive)):now);
+    if(node.threats>au.storm_threats)return endStorm('强敌增加到 '+node.threats+' 个',30000);
+    if(here===s.key && st===1){
+      if(!node.kills)return endStorm('能打的人打完了',node.threat?30000:0);
+      var exits=exitState(data,side,me.position);
+      if(exits && (exits.trapped || exits.cut))return endStorm('退路快断',30000);
+      return;
+    }
+    if(node.kills<Math.ceil(au.storm_kills/2))return endStorm('人走了，只剩 '+node.kills+' 个能打的',15000);
+    if(st===1 && num(me.energy,100)<au.min_energy)return endStorm('耐力不足');
+    if(st===1 && marchRejected(s.key))return endStorm('行军被拒',30000);
   }
   // Route to a node: direct, or (standing on an enemy node) back to one of our nodes first.
   function routeTo(m, me, data, side, to) {
@@ -3405,11 +3464,11 @@ await (async function () {
     if(automation.strike && automation.strike.war && automation.strike.war!==war){
       automation.strike=null;automationEvent('strike',{target:null,reason:'换了战场'});
     }
-    if(autoPilot.war!==war){autoPilot.war=war;autoPilot.rejected={};ownMarches={};autoPilot.noKillSince=0;}
+    if(autoPilot.war!==war){autoPilot.war=war;autoPilot.rejected={};autoPilot.stormSkip={};autoPilot.rank=[];ownMarches={};autoPilot.noKillSince=0;}
   }
   function currentWar() { var m=module_();return m && m.enteredMapId?String(m.enteredMapId):''; }
   function stopAutoPilot() {
-    unhookStrikeDoubleTap();stopReviveSpam();destroyTargetButton();
+    unhookStrikeDoubleTap();destroyTargetButton();
     if(autoPilot.timer!==null)clearTimeout(autoPilot.timer);
     autoPilot.timer=null;automation.autoTarget=null;
   }
@@ -3444,6 +3503,8 @@ await (async function () {
   function setStrike(args) {
     args=args || {};
     var before=automation.strike;
+    // 玩家亲手取消自动强攻：这个节点 1 分钟内不再自动去。
+    if(before && before.auto)endStorm('玩家取消或改了目标',60000);
     if(args.clear || !Number.isFinite(Number(args.x)) || !Number.isFinite(Number(args.y)))automation.strike=null;
     else {
       var key=Number(args.x)+'_'+Number(args.y);
@@ -3679,7 +3740,17 @@ await (async function () {
       if(slowest!==Infinity)grace=Math.max(grace,Math.min(3000,slowest-300));
       if(spot.threat && (target.kills===0 || waited>grace)){
         var away=nearestSafeOwn(m,me,data,side,args,s);
-        if(away){await autoMarch(m,me,Object.assign({},away,{threat:spot.by}),'强攻落空，撤离');autoPilot.strikeArrived=null;return true;}
+        if(away){
+          var sent=autoPilot.sent;
+          await autoMarch(m,me,Object.assign({},away,{threat:spot.by}),'强攻落空，撤离');autoPilot.strikeArrived=null;
+          // 自动强攻连续两次一局都没打上就换别处。
+          if(s.auto && autoPilot.sent!==sent){
+            s.misses=s.fought?0:s.misses+1;s.fought=false;
+            if(s.misses>=STORM_MISSES && automation.strike===s)endStorm('连续 '+s.misses+' 次没打上',60000);
+          }
+          return true;
+        }
+        if(s.auto){endStorm('无处可撤',30000);return false;}
         autoStatus('强攻落空且无处可撤');return true;
       }
       autoStatus(target.kills?'强攻：目标鼎可杀 '+target.kills+' 人':'强攻：目标鼎暂无能打过的人，原地待命');
@@ -3697,7 +3768,8 @@ await (async function () {
       var home=nearestSafeOwn(m,me,data,side,args,s);
       if(home)plan=Object.assign({},home,{key:s.key,to:{x:s.x,y:s.y},leg:'home'});
     }
-    if(plan){await autoMarch(m,me,plan,'强攻');return true;}
+    if(plan){await autoMarch(m,me,plan,s.auto?'自动强攻 '+s.name:'强攻');return true;}
+    if(s.auto){endStorm('暂时无法行军',30000);return false;}
     autoStatus('强攻目标暂时无法行军');return true;
   }
 

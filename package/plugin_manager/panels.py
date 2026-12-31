@@ -1096,6 +1096,10 @@ class BloodmoonPanel(QWidget):
         self.timing = QWidget()
         timing = QFormLayout(self.timing)
         timing.setContentsMargins(0, 0, 0, 0)
+        self.timing_toggle = QCheckBox("展开提前量设置（一般不用改）")
+        self.timing_toggle.setObjectName("bloodmoon.timing.expand")
+        self.timing_toggle.toggled.connect(lambda _on: self._sync_timing_visible())
+        form.addRow(self.timing_toggle)
         form.addRow(self.timing)
         self.profile = QComboBox()
         self.profile.setObjectName("bloodmoon.profile")
@@ -1156,28 +1160,15 @@ class BloodmoonPanel(QWidget):
             barrier_row.addWidget(box)
             self.attack_barriers[key] = box
         timing.addRow("服务器门槛", barrier_row)
-        self.attack_auto_tune = QCheckBox("按挑战记录自动校准门槛（实验，默认关闭）")
+        self.attack_auto_tune = QCheckBox("按挑战记录自动校准门槛")
         self.attack_auto_tune.setObjectName("bloodmoon.attack.auto_tune")
         self.attack_auto_tune.setToolTip("同一事件第一发被拒、第二发被受理时，该类门槛自动 +5ms；第一发连续 10 次中 9 次以上被受理则 −2ms。偏移范围 0～50ms，只在本场有效。")
         timing.addRow(self.attack_auto_tune)
-        self.attack_adaptive_shots = QCheckBox("双发试验后自动改单发（实验，默认关闭）")
+        self.attack_adaptive_shots = QCheckBox("双发试验后自动改单发")
         self.attack_adaptive_shots.setObjectName("bloodmoon.attack.adaptive_shots")
         self.attack_adaptive_shots.setToolTip("每类事件先双发 12 次（只算至少一发被受理的）：第一发受理 ≥90% 改为只发早的一发，"
                                               "≤30% 改为只发晚的一发，其余继续双发。单发连续 3 次被拒或满 5 分钟就回到双发重新试验。行军到达始终双发。")
         timing.addRow(self.attack_adaptive_shots)
-        spam_row = QHBoxLayout()
-        self.attack_revive_spam = QCheckBox("复活进场连发（实验，默认关闭）")
-        self.attack_revive_spam.setObjectName("bloodmoon.attack.revive_spam")
-        self.attack_revive_spam.setToolTip("只在我站在某阴司实测的复活进场节点上、且该阴司有能打过的人处于复活待进场时，按间隔连续挑战，每次最多 15 秒。"
-                                           "大量被拒请求是否有后果尚未实测。")
-        self.attack_revive_spam_ms = QSpinBox()
-        self.attack_revive_spam_ms.setRange(10, 1000)
-        self.attack_revive_spam_ms.setSuffix(" 毫秒")
-        self.attack_revive_spam_ms.setObjectName("bloodmoon.attack.revive_spam_ms")
-        spam_row.addWidget(self.attack_revive_spam)
-        spam_row.addWidget(QLabel("间隔"))
-        spam_row.addWidget(self.attack_revive_spam_ms)
-        timing.addRow(spam_row)
         attack_hint = QLabel("首次读取自身战力后填入固定上限，可手动修改。仅挑战低于上限且弱于自己的玩家。")
         attack_hint.setWordWrap(True)
         attack_layout.addWidget(attack_hint)
@@ -1193,7 +1184,8 @@ class BloodmoonPanel(QWidget):
         auto_layout.addRow(auto_hint)
         self.auto_switches = {}
         for key, title in (("seek", "自动寻敌（按期望击杀÷用时选鼎）"), ("avoid", "自动避战（有打不过的人就撤）"),
-                           ("revive", "自动复活（优先等免费倒计时）")):
+                           ("revive", "自动复活（优先等免费倒计时）"),
+                           ("storm", "自动强攻（少数强敌守着一群能打过的人时去打，落空就撤）")):
             box = QCheckBox(title)
             box.setObjectName(f"bloodmoon.auto.{key}")
             box.toggled.connect(lambda value, k=key: self._patch({"auto": {k: value}}))
@@ -1205,6 +1197,19 @@ class BloodmoonPanel(QWidget):
         self.auto_pill_limit.setObjectName("bloodmoon.auto.pill_limit")
         self.auto_pill_limit.setToolTip("本场血月最多自动吃几颗复活丹（手动吃的也算）。到达上限后转为手动，悬浮窗会出现「+10丹」按钮。")
         auto_layout.addRow("复活丹上限", self.auto_pill_limit)
+        self.auto_storm_threats = QSpinBox()
+        self.auto_storm_threats.setRange(1, 10)
+        self.auto_storm_threats.setSuffix(" 个")
+        self.auto_storm_threats.setObjectName("bloodmoon.auto.storm_threats")
+        self.auto_storm_threats.setToolTip("节点上打不过的人（含马上飞到的）超过这个数就不强攻。")
+        auto_layout.addRow("强攻最多强敌", self.auto_storm_threats)
+        self.auto_storm_kills = QSpinBox()
+        self.auto_storm_kills.setRange(2, 50)
+        self.auto_storm_kills.setSuffix(" 个")
+        self.auto_storm_kills.setObjectName("bloodmoon.auto.storm_kills")
+        self.auto_storm_kills.setToolTip("节点上能打过的人至少有这么多才强攻。\n"
+                                         "先看敌对阴司，再看中立；同类里场上能打过的人多的阴司排前面。需要开着自动寻敌。")
+        auto_layout.addRow("强攻至少可杀", self.auto_storm_kills)
         self.auto_min_energy = QSpinBox()
         self.auto_min_energy.setRange(0, 100)
         self.auto_min_energy.setSpecialValueText("不处理")
@@ -1218,7 +1223,8 @@ class BloodmoonPanel(QWidget):
         self.auto_low_energy.addItem("撞死（2 步内没有强敌时改为主动复活）", "crash")
         self.auto_low_energy.currentIndexChanged.connect(lambda _i: self._patch({"auto": {"low_energy": self.auto_low_energy.currentData()}}))
         auto_layout.addRow("低耐力兜底", self.auto_low_energy)
-        for box, key in ((self.auto_pill_limit, "pill_limit"), (self.auto_min_energy, "min_energy")):
+        for box, key in ((self.auto_pill_limit, "pill_limit"), (self.auto_min_energy, "min_energy"),
+                         (self.auto_storm_threats, "storm_threats"), (self.auto_storm_kills, "storm_kills")):
             box.setKeyboardTracking(False)
             box.valueChanged.connect(lambda value, k=key: self._patch({"auto": {k: int(value)}}))
         self.auto_status = QLabel("未启用")
@@ -1369,7 +1375,6 @@ class BloodmoonPanel(QWidget):
         self.attack_calibrate.toggled.connect(lambda value: self._patch({"attack": {"calibrate": value}}))
         self.attack_auto_tune.toggled.connect(lambda value: self._patch({"attack": {"auto_tune": value}}))
         self.attack_adaptive_shots.toggled.connect(lambda value: self._patch({"attack": {"adaptive_shots": value}}))
-        self.attack_revive_spam.toggled.connect(lambda value: self._patch({"attack": {"revive_spam": value}}))
         for combo, key in ((self.relation_default, "default"), (self.relation_priority, "priority"),
                            (self.relation_farm_rule, "ally_farm_rule")):
             combo.currentIndexChanged.connect(lambda _i, c=combo, k=key: self._patch({"relations": {k: c.currentData()}}))
@@ -1389,7 +1394,7 @@ class BloodmoonPanel(QWidget):
                               (self.speed_interval, self._speed_patch),
                               (self.attack_limit, self._attack_patch), (self.attack_lead, self._attack_patch),
                               (self.attack_interval, self._attack_patch), (self.attack_shot_gap, self._attack_patch),
-                              (self.attack_win_rate, self._attack_patch), (self.attack_revive_spam_ms, self._attack_patch),
+                              (self.attack_win_rate, self._attack_patch),
                               *((box, self._attack_patch) for box in self.attack_barriers.values())):
             widget.setKeyboardTracking(False)
             widget.valueChanged.connect(lambda _value, fn=patch: self._save(fn))
@@ -1547,8 +1552,6 @@ class BloodmoonPanel(QWidget):
                            "lead_ms": self.attack_lead.value(),
                            "calibrate": self.attack_calibrate.isChecked(),
                            "win_rate": self.attack_win_rate.value(),
-                           "revive_spam": self.attack_revive_spam.isChecked(),
-                           "revive_spam_ms": self.attack_revive_spam_ms.value(),
                            "auto_tune": self.attack_auto_tune.isChecked(),
                            "adaptive_shots": self.attack_adaptive_shots.isChecked(),
                            "shot_gap_ms": self.attack_shot_gap.value(),
@@ -1672,7 +1675,8 @@ class BloodmoonPanel(QWidget):
         self.relations_box.setVisible(not farming)  # 半自动和全自动挑人都用，刨地只打守卫
         for key, box in self.auto_switches.items():
             set_checked(box, bool(auto.get(key, True)))
-        for box, value in ((self.auto_pill_limit, auto.get("pill_limit", 10)), (self.auto_min_energy, auto.get("min_energy", 30))):
+        for box, value in ((self.auto_pill_limit, auto.get("pill_limit", 10)), (self.auto_min_energy, auto.get("min_energy", 30)),
+                           (self.auto_storm_threats, auto.get("storm_threats", 2)), (self.auto_storm_kills, auto.get("storm_kills", 4))):
             if box.value() != value:
                 with QSignalBlocker(box):
                     box.setValue(int(value))
@@ -1696,7 +1700,7 @@ class BloodmoonPanel(QWidget):
         self.attack_mode.setCurrentIndex(max(0, self.attack_mode.findData(attack.get("mode", "event"))))
         del blocker
         event_mode = self.attack_mode.currentData() == "event"
-        self.timing.setVisible(not event_mode)
+        self._sync_timing_visible()
         self.execution_hint.setText("监听游戏事件，通过界面点击执行行军、挑战、刨地和撤离。" if event_mode else
                                     "预判抵达、冷却和战斗结束时间，按间隔直接请求。")
         calibrate = bool(attack.get("calibrate", True))
@@ -1707,10 +1711,9 @@ class BloodmoonPanel(QWidget):
             widget.setEnabled(not event_mode and calibrate)
         set_checked(self.attack_dynamic_lead, bool(attack.get("dynamic_lead", False)))
         set_checked(self.attack_calibrate, calibrate)
-        set_checked(self.attack_auto_tune, bool(attack.get("auto_tune", False)))
-        set_checked(self.attack_adaptive_shots, bool(attack.get("adaptive_shots", False)))
-        set_checked(self.attack_revive_spam, bool(attack.get("revive_spam", False)))
-        for widget in (self.attack_auto_tune, self.attack_adaptive_shots, self.attack_revive_spam, self.attack_revive_spam_ms):
+        set_checked(self.attack_auto_tune, bool(attack.get("auto_tune", True)))
+        set_checked(self.attack_adaptive_shots, bool(attack.get("adaptive_shots", True)))
+        for widget in (self.attack_auto_tune, self.attack_adaptive_shots):
             widget.setEnabled(not event_mode and calibrate)
         self._sync_relations(bloodmoon.get("relations") or {})
         set_checked(self.attack_lowest_first, bool(attack.get("lowest_power_first", False)))
@@ -1727,11 +1730,10 @@ class BloodmoonPanel(QWidget):
             del blocker
         for widget, value in ((self.probe_refresh, probe.get("refresh_seconds", 5)),
                               (self.probe_top, probe.get("top_members", 3)),
-                              (self.attack_lead, attack.get("lead_ms", 150)),
+                              (self.attack_lead, attack.get("lead_ms", 200)),
                               (self.attack_interval, attack.get("interval_ms", 200)),
                               (self.attack_shot_gap, attack.get("shot_gap_ms", 0)),
                               (self.attack_win_rate, attack.get("win_rate", 95)),
-                              (self.attack_revive_spam_ms, attack.get("revive_spam_ms", 30)),
                               *((box, attack.get(key, 10 if key == "barrier_guard_ms" else 0))
                                 for key, box in self.attack_barriers.items())):
             if widget.value() != value:
@@ -1739,6 +1741,12 @@ class BloodmoonPanel(QWidget):
                 widget.setValue(int(value))
                 del blocker
         self.set_ready(getattr(self, '_ready', False))
+
+    def _sync_timing_visible(self) -> None:
+        """提前量设置默认折叠；UI触发模式用不到，连折叠开关也不显示。"""
+        predictive = self.attack_mode.currentData() != "event"
+        self.timing_toggle.setVisible(predictive)
+        self.timing.setVisible(predictive and self.timing_toggle.isChecked())
 
     def set_ready(self, ready: bool) -> None:
         """游戏与插件未就绪时，除总开关外一律禁用。"""

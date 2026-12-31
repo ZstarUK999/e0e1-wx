@@ -469,7 +469,7 @@ def test_speed_interval_rejects_invalid_numeric_values(app, tmp_path, invalid):
 
 def test_shared_attack_lead_config_saves_and_restores(app, tmp_path):
     feature = build(FakeTransport(), tmp_path)
-    assert feature.panel.attack_lead.value() == 150
+    assert feature.panel.attack_lead.value() == 200
     feature.panel.attack_lead.setValue(750)
     feature.store.set_bloodmoon(feature.panel._attack_patch())
     restored = PluginConfigStore(feature.store.path)
@@ -497,9 +497,12 @@ def test_dynamic_lead_switch_persists_and_syncs(app, tmp_path):
 def test_calibration_defaults_persist_and_reach_the_game(app, tmp_path):
     feature = build(FakeTransport(), tmp_path)
     attack = feature.store.snapshot()['bloodmoon']['attack']
-    assert (attack['mode'], attack['calibrate'], attack['lead_ms'], attack['shot_gap_ms']) == ('predictive', True, 150, 0)
+    assert (attack['mode'], attack['calibrate'], attack['lead_ms'], attack['shot_gap_ms']) == ('predictive', True, 200, 0)
     assert (attack['barrier_arrival_ms'], attack['barrier_battle_ms'], attack['barrier_guard_ms']) == (0, 0, 10)
     panel = feature.panel
+    assert panel.timing_toggle.isVisibleTo(panel) and not panel.timing.isVisibleTo(panel)
+    panel.timing_toggle.setChecked(True)
+    assert panel.timing.isVisibleTo(panel)
     assert panel.attack_calibrate.isChecked() and not panel.attack_dynamic_lead.isEnabled()
     panel.attack_shot_gap.setValue(25)
     panel.attack_barriers['barrier_guard_ms'].setValue(12)
@@ -654,7 +657,13 @@ def test_full_auto_settings_overlay_and_status(app, tmp_path):
         panel.profile.setCurrentIndex(panel.profile.findData(profile))
         assert panel.relations_box.isVisibleTo(panel) is shown and not panel.auto_box.isVisibleTo(panel)
     auto = feature.store.snapshot()['bloodmoon']['auto']
-    assert auto == {'seek': True, 'avoid': True, 'revive': True, 'pill_limit': 10, 'min_energy': 30, 'low_energy': 'rebirth'}
+    assert auto == {'seek': True, 'avoid': True, 'revive': True, 'pill_limit': 10, 'min_energy': 30, 'low_energy': 'rebirth',
+                    'storm': True, 'storm_threats': 2, 'storm_kills': 4}
+    panel.auto_switches['storm'].setChecked(False)
+    panel.auto_storm_threats.setValue(1)
+    panel.auto_storm_kills.setValue(6)
+    auto = feature.store.snapshot()['bloodmoon']['auto']
+    assert (auto['storm'], auto['storm_threats'], auto['storm_kills']) == (False, 1, 6)
     panel.profile.setCurrentIndex(panel.profile.findData('auto'))
     assert feature.store.snapshot()['bloodmoon']['profile'] == 'auto'
     assert panel.auto_box.isVisibleTo(panel) and panel.attack_box.isVisibleTo(panel)
@@ -664,13 +673,16 @@ def test_full_auto_settings_overlay_and_status(app, tmp_path):
     panel.auto_low_energy.setCurrentIndex(panel.auto_low_energy.findData('crash'))
     auto = feature.store.snapshot()['bloodmoon']['auto']
     assert (auto['avoid'], auto['min_energy'], auto['low_energy']) == (False, 25, 'crash')
-    feature._display_automation({'stream_id': 'auto', 'overlay_controls': {'seq': 1, 'patch': {'auto': {'pill_limit': 20, 'seek': False}}},
-                                 'auto': {'status': '寻敌 → 3,3', 'pills_used': 10, 'pill_limit': 10, 'manual': True}})
+    feature._display_automation({'stream_id': 'auto', 'overlay_controls': {'seq': 1, 'patch': {'auto': {'pill_limit': 20, 'seek': False, 'storm': True}}},
+                                 'auto': {'status': '寻敌 → 3,3', 'pills_used': 10, 'pill_limit': 10, 'manual': True,
+                                          'rank': [{'name': '甲', 'relation': 'enemy', 'kills': 9}, {'name': '乙', 'relation': 'neutral', 'kills': 3}]}})
+    assert '强攻顺序 甲（敌对，可杀 9） > 乙（中立，可杀 3）' in panel.auto_status.text()
+    assert feature.store.snapshot()['bloodmoon']['auto']['storm'] is True
     auto = feature.store.snapshot()['bloodmoon']['auto']
     assert (auto['pill_limit'], auto['seek']) == (20, False)
     assert panel.auto_pill_limit.value() == 20
     assert '复活丹 10/10' in panel.auto_status.text() and '+10' in panel.auto_status.text()
-    for patch, key in (({'auto': {'pill_limit': -1}}, '复活丹'), ({'auto': {'low_energy': 'x'}}, '低耐力'), ({'profile': 'x'}, '运行模式')):
+    for patch, key in (({'auto': {'pill_limit': -1}}, '复活丹'), ({'auto': {'low_energy': 'x'}}, '低耐力'), ({'auto': {'storm_kills': 1}}, '可杀人数'), ({'profile': 'x'}, '运行模式')):
         with pytest.raises(ValueError, match=key):
             feature.store.set_bloodmoon(patch)
 
@@ -691,20 +703,30 @@ def test_march_target_and_strike_show_and_can_be_cleared(app, tmp_path):
     assert '未设置' in panel.strike_label.text() and not panel.strike_clear.isEnabled()
 
 
-def test_experimental_attack_features_default_off(app, tmp_path):
-    feature = build(FakeTransport(), tmp_path)
-    attack = feature.store.snapshot()['bloodmoon']['attack']
-    assert (attack['revive_spam'], attack['revive_spam_ms'], attack['auto_tune'], attack['adaptive_shots']) == (False, 30, False, False)
-    feature.panel.attack_adaptive_shots.setChecked(True)
-    assert feature.store.snapshot()['bloodmoon']['attack']['adaptive_shots'] is True
-    panel = feature.panel
-    assert not panel.attack_revive_spam.isChecked() and not panel.attack_auto_tune.isChecked()
-    panel.attack_revive_spam.setChecked(True)
-    panel.attack_revive_spam_ms.setValue(50)
-    attack = feature.store.snapshot()['bloodmoon']['attack']
-    assert (attack['revive_spam'], attack['revive_spam_ms']) == (True, 50)
-    with pytest.raises(ValueError, match='revive_spam_ms'):
-        feature.store.set_bloodmoon({'attack': {'revive_spam_ms': 5}})
+def test_timing_defaults_and_old_config_upgrade(app, tmp_path):
+    store = build(FakeTransport(), tmp_path).store
+    attack = store.snapshot()['bloodmoon']['attack']
+    assert (attack['lead_ms'], attack['auto_tune'], attack['adaptive_shots']) == (200, True, True)
+    assert not [key for key in attack if 'spam' in key]
+
+    def reopen(**changes):
+        store.set_bloodmoon({})
+        data = json.loads(store.path.read_text(encoding='utf-8-sig')) if store.path.exists() else store.snapshot()
+        old = data['bloodmoon']['attack']
+        old.pop('timing_rev', None)
+        old.update({'revive_spam': True, 'revive_spam_ms': 30, **changes})
+        path = tmp_path / 'old.json'
+        path.write_text(json.dumps(data), encoding='utf-8')
+        return type(store)(path)
+    # 旧默认值换成新的，已去掉的复活连发直接忽略；改过的值不动。
+    upgraded = reopen(lead_ms=150, auto_tune=False, adaptive_shots=False).snapshot()['bloodmoon']['attack']
+    assert (upgraded['lead_ms'], upgraded['auto_tune'], upgraded['adaptive_shots']) == (200, True, True)
+    assert 'revive_spam' not in upgraded
+    kept = reopen(lead_ms=320, auto_tune=False, adaptive_shots=True)
+    assert kept.snapshot()['bloodmoon']['attack']['lead_ms'] == 320
+    # 升级后再手动关掉，重启不会被改回来。
+    kept.set_bloodmoon({'attack': {'auto_tune': False}})
+    assert type(store)(kept.path).snapshot()['bloodmoon']['attack']['auto_tune'] is False
 
 
 def test_timing_text_summarizes_calibration():
@@ -978,7 +1000,7 @@ def test_farm_settings_are_independent_and_execution_is_global(app, tmp_path):
     panel.sub_switches["attack"].setChecked(True)
     panel.profile.setCurrentIndex(1)
     assert panel.attack_box.isHidden() and not panel.farm_box.isHidden()
-    assert not panel.timing.isHidden() and panel.reserve.value() == 1000
+    assert not panel.timing_toggle.isHidden() and panel.timing.isHidden() and panel.reserve.value() == 1000
     panel.reserve.setValue(1250)
     panel.farm_switches["enabled"].setChecked(True)
     panel.speed_interval.setValue(1.5)

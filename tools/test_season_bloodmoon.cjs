@@ -414,7 +414,7 @@ async function test(name, fn) { await fn(); console.log('PASS',name); }
     f.api.version='old-fixture';
     await f.run(vm.runInNewContext('(async()=>{'+source+'})()',f.context));
     const updated=f.context.e0e1Season;
-    assert.equal(updated.version,'2026-12-26-bloodmoon-strike-button-v58');assert.notEqual(updated,f.api);
+    assert.equal(updated.version,'2026-12-31-bloodmoon-storm-v59');assert.notEqual(updated,f.api);
     assert.equal((await f.run(updated.march())).speed_up.times,1);
     assert.equal((await f.run(updated.speedUp({max_times:1}))).ok,false);
     assert.equal(f.sent.length,1);
@@ -2429,28 +2429,86 @@ async function test(name, fn) { await fn(); console.log('PASS',name); }
     assert.equal(f.calls.filter(c=>c[0]==='move').length,0);
     assert.match((await f.run(f.api.automationEvents())).auto.status,/指定目标暂不可行军；本节点可杀/);
   });
+  // ── 自动强攻 ──
+  // 我在 1_1（己方），2_2 己方；3_3、4_4 是别家的鼎，5_5 是别家营地。crowd 往节点上放 n 个能打的和 b 个强敌。
+  function stormMap(f){
+    f.me.state=1;f.me.energy=100;f.me.position={x:1,y:1};f.data.roles.delete(2);
+    const node=(owner,extra)=>({ownerId:owner,members:new Set(),...extra});
+    f.data.buildings=new Map([['1_1',node(10)],['2_2',node(10)],['3_3',node(20)],['4_4',node(30)],['5_5',node(30,{bType:1})]]);
+    f.data.buildings.get('1_1').members.add(1);
+    f.scene.sourceMap.navPath=(x1,y1,x2,y2)=>[{x:x1,y:y1},{x:x2,y:y2}];
+    f.scene.sourceMap.BuildingTileMap=new Map([...f.data.buildings.keys()].map(k=>[k,{buildingCfg:{buildingName:k==='5_5'?'营地':'石鼎'}}]));
+    f.module.getSeasonMapMarchTimeByLength=()=>5;
+    let id=100;
+    f.crowd=(key,lId,n,b=0)=>{for(let i=0;i<n+b;i++){const power=i<n?100:5000;id++;
+      f.data.roles.set(id,{id,name:'r'+id,lId,state:1,power,planPower:[power],energy:100});f.data.buildings.get(key).members.add(id);}};
+    f.goes=()=>f.calls.filter(c=>c[0]==='move').map(c=>c[1].to.x+'_'+c[1].to.y);
+    f.view=async()=>JSON.parse(JSON.stringify(await f.run(f.api.automationEvents())));
+    f.ends=async()=>(await f.view()).events.filter(e=>e.kind==='storm_end').map(e=>e.detail);
+    f.land=key=>{const [x,y]=key.split('_').map(Number);f.data.buildings.forEach(b=>b.members.delete(1));f.me.position={x,y};f.data.buildings.get(key).members.add(1);};
+    return f;
+  }
+  const neutral30={relations:{legions:{30:'neutral'}}};
+  await test('storm: one strong enemy guarding a crowd is attacked; too few kills or too many strong ones is not',async()=>{
+    for(const [n,b,go] of [[4,1,true],[3,1,false],[6,2,true],[6,3,false]]){
+      const f=stormMap(autoFixture());f.crowd('3_3',20,n,b);
+      await f.run(f.api.automationConfigure(autoArgs()));await advance(f,400);
+      assert.deepEqual(f.goes(),go?['3_3']:[],n+' 可杀 '+b+' 强敌');
+      const ev=await f.view();
+      assert.equal(!!ev.auto.storm,go);assert.equal(ev.strike,null,'自动强攻不冒充玩家设的强攻');assert.equal(ev.march_target,null);
+    }
+    const off=stormMap(autoFixture());off.crowd('3_3',20,6,1);
+    await off.run(off.api.automationConfigure(autoArgs({storm:false})));await advance(off,400);assert.deepEqual(off.goes(),[]);
+  });
+  await test('storm: hostile legions come before neutral ones; the next legion is used when the first has nothing worth it',async()=>{
+    const f=stormMap(autoFixture());f.crowd('3_3',20,4,1);f.crowd('4_4',30,9,1);
+    await f.run(f.api.automationConfigure(autoArgs({},neutral30)));await advance(f,400);
+    assert.deepEqual(f.goes(),['3_3'],'敌对先于中立，哪怕中立人更多');
+    assert.deepEqual((await f.view()).auto.rank.map(r=>r.relation),['enemy','neutral']);
+    const g=stormMap(autoFixture());g.crowd('3_3',20,6,3);g.crowd('4_4',30,9,1);
+    await g.run(g.api.automationConfigure(autoArgs({},neutral30)));await advance(g,400);
+    assert.deepEqual(g.goes(),['4_4'],'敌对没有值得打的，看下一家');
+    const h=stormMap(autoFixture());h.crowd('3_3',20,4,1);h.crowd('4_4',30,9,1);
+    await h.run(h.api.automationConfigure(autoArgs()));await advance(h,400);
+    assert.deepEqual(h.goes(),['4_4'],'都敌对时能打过的人多的阴司在前');
+  });
+  await test('storm: enemy camps are storm targets only; a better safe node still wins',async()=>{
+    const f=stormMap(autoFixture());f.crowd('5_5',30,5,1);
+    await f.run(f.api.automationConfigure(autoArgs()));await advance(f,400);assert.deepEqual(f.goes(),['5_5']);
+    const g=stormMap(autoFixture());g.crowd('5_5',30,2);
+    await g.run(g.api.automationConfigure(autoArgs()));await advance(g,400);assert.deepEqual(g.goes(),[],'人少的营地不去');
+    const h=stormMap(autoFixture());h.crowd('3_3',20,5,1);h.crowd('4_4',30,6);
+    await h.run(h.api.automationConfigure(autoArgs()));await advance(h,400);assert.deepEqual(h.goes(),['4_4'],'安全又人多的鼎更划算');
+  });
+  await test('storm: misses retreat and return, two misses in a row give the node up; a won fight resets the clock',async()=>{
+    const f=stormMap(autoFixture());f.crowd('3_3',20,6,1);
+    await f.run(f.api.automationConfigure(autoArgs()));await advance(f,400);assert.deepEqual(f.goes(),['3_3']);
+    f.land('3_3');f.me.state=3;await advance(f,1500);f.me.state=1;await advance(f,300);
+    assert.equal(f.goes().length,1,'刚打完一局：先接着打，不急着撤');
+    await advance(f,1500);assert.deepEqual(f.goes(),['3_3','2_2'],'没接上就撤');
+    f.land('2_2');await advance(f,2000);assert.deepEqual(f.goes().slice(2),['3_3'],'撤完再回');
+    f.land('3_3');await advance(f,2500);f.land('2_2');await advance(f,2000);f.land('3_3');await advance(f,2500);
+    const end=(await f.ends()).pop();assert.match(end.reason,/连续 2 次没打上/);assert.equal(end.battles,1);
+    const n=f.goes().length;f.land('2_2');await advance(f,5000);assert.equal(f.goes().length,n,'一分钟内不再去');
+  });
+  await test('storm: ends when the crowd leaves, more strong enemies come, I die, or the player picks a target',async()=>{
+    const start=async()=>{const f=stormMap(autoFixture());f.crowd('3_3',20,6,1);
+      await f.run(f.api.automationConfigure(autoArgs()));await advance(f,400);assert.deepEqual(f.goes(),['3_3']);
+      f.me.state=2;f.data.moveInfos.set(1,{start:100000,arrive:f.context.Date.now()+60000,to:{x:3,y:3}});return f;};
+    let f=await start();f.data.buildings.get('3_3').members=new Set();await advance(f,400);assert.match((await f.ends())[0].reason,/人走了/);
+    f=await start();f.crowd('3_3',20,0,2);await advance(f,400);assert.match((await f.ends())[0].reason,/强敌增加到 3/);
+    f=await start();f.me.state=4;await advance(f,400);assert.equal((await f.ends())[0].reason,'阵亡');
+    f=await start();await f.run(f.api.target({x:4,y:4}));await advance(f,400);assert.equal((await f.ends())[0].reason,'玩家取消或改了目标');
+    f=await start();await f.run(f.api.automationConfigure({...autoArgs({storm:false}),revision:99}));await advance(f,400);assert.equal((await f.ends())[0].reason,'自动强攻已关闭');
+  });
   // ── 第五期 ──
-  await test('revive spam: learns where a legion enters, then fires every 30ms while a beatable enemy waits to enter there',async()=>{
+  await test('learns which node a legion enters from',async()=>{
     const f=controlledFixture();f.me.position={x:1,y:1};f.enemy.position={x:1,y:1};f.enemy.state=0;f.enemy.dieNum=1;
     f.context.SEASON_MAP={setValue(){}};
-    await f.run(f.api.automationConfigure(autoConfig({win_rate:95,revive_spam:true,revive_spam_ms:30,calibrate:true,lead_ms:150})));
+    await f.run(f.api.automationConfigure(autoConfig({win_rate:95,calibrate:true,lead_ms:150})));
     f.context.SEASON_MAP.setValue({});await advance(f,0);
     f.enemy.state=1;f.context.SEASON_MAP.setValue({});await advance(f,0);
     assert.deepEqual(JSON.parse(JSON.stringify((await f.run(f.api.automationEvents())).learned.spawns)),{20:{'1_1':1}});
-    const before=f.packets.length;
-    f.enemy.state=0;f.enemy.position=null;f.data.buildings.get('1_1').members=new Set([1]);
-    f.context.SEASON_MAP.setValue({});
-    await advance(f,300);
-    const spamShots=f.packets.length-before;
-    assert(spamShots>=8 && spamShots<=12,'about 10 shots in 300ms, got '+spamShots);
-    f.enemy.state=1;await advance(f,300);
-    assert(f.packets.length-before<=spamShots+3,'stops once the enemy has entered');
-  });
-  await test('revive spam stays off by default',async()=>{
-    const f=controlledFixture();f.me.position={x:1,y:1};f.enemy.position={x:1,y:1};f.enemy.state=0;f.enemy.dieNum=1;
-    f.data.buildings.get('1_1').members=new Set([1]);
-    await f.run(f.api.automationConfigure(autoConfig({win_rate:95})));
-    await advance(f,500);assert.equal(f.packets.length,0);
   });
   await test('auto tune: first shot rejected and second accepted raises that barrier by 5ms',async()=>{
     const f=controlledFixture();f.me.state=2;f.move.arrive=100400;

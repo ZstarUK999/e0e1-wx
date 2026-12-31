@@ -34,6 +34,15 @@ def _timing_text(timing: dict) -> str:
     return (f"落地延迟 {c.get('low', 0)}～{c.get('high', 0)}ms（{source.get(c.get('source'), c.get('source'))}，"
             f"{c.get('count', 0)} 个挑战样本）；两发间隔 {timing.get('gap_ms', 0)}ms；"
             f"第一发 {rate('1')}，第二发 {rate('2')}{tail}")
+
+
+def _rank_text(rank) -> str:
+    """自动强攻的阴司顺序：敌对在前，中立在后。"""
+    names = {'enemy': '敌对', 'neutral': '中立'}
+    rows = [f"{row.get('name')}（{names.get(row.get('relation'), '')}，可杀 {row.get('kills', 0)}）" for row in rank or []]
+    return '；强攻顺序 ' + ' > '.join(rows) if rows else ''
+
+
 _DECISION_LOG = {}
 
 
@@ -517,7 +526,7 @@ class SeasonFeature:
         payload['attack'] = {k: payload['attack'][k] for k in
             ('enabled','mode','lead_ms','dynamic_lead','interval_ms','power_limit','max_battles','lowest_power_first',
              'calibrate','shot_gap_ms','barrier_arrival_ms','barrier_battle_ms','barrier_guard_ms','win_rate',
-             'revive_spam','revive_spam_ms','auto_tune','adaptive_shots')
+             'auto_tune','adaptive_shots')
             if k in payload['attack']}
         payload['speed_up'] = {k: payload['speed_up'][k] for k in
             ('enabled','interval_seconds','max_times') if k in payload['speed_up']}
@@ -615,7 +624,7 @@ class SeasonFeature:
                 if values:
                     patch[section] = values
             auto = (controls.get('patch') or {}).get('auto') or {}
-            values = {key: auto[key] for key in ('seek', 'avoid', 'revive') if type(auto.get(key)) is bool}
+            values = {key: auto[key] for key in ('seek', 'avoid', 'revive', 'storm') if type(auto.get(key)) is bool}
             values.update({key: auto[key] for key in ('pill_limit', 'min_energy') if type(auto.get(key)) is int})
             if auto.get('low_energy') in ('rebirth', 'crash'):
                 values['low_energy'] = auto['low_energy']
@@ -637,7 +646,8 @@ class SeasonFeature:
         auto = result.get('auto')
         if auto:
             self.panel.auto_status.setText(f"{auto.get('status') or ''}；复活丹 {auto.get('pills_used', 0)}/{auto.get('pill_limit', 0)}"
-                                           + ("；已到上限，等待手动复活或悬浮窗 +10" if auto.get('manual') else ''))
+                                           + ("；已到上限，等待手动复活或悬浮窗 +10" if auto.get('manual') else '')
+                                           + _rank_text(auto.get('rank')))
         self.panel.set_speed_status(result.get('speed_status') or 'JS循环已配置')
         latency = result.get('attack_latency') or {}
         count = int(latency.get('sample_count') or 0)

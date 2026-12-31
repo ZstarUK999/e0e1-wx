@@ -139,17 +139,21 @@ def default_config() -> dict:
                                      # 提前量默认开启并按服务器回执校准落地延迟；lead_ms 为无样本时的落地延迟。
                                      # 目标胜率（%）：按胜率模型挑人；0 = 旧规则（只打本体战力低于自己的）。
                                      "win_rate": 95,
-                                     "lead_ms": 150, "dynamic_lead": False, "interval_ms": 200, "mode": "predictive",
+                                     "lead_ms": 200, "dynamic_lead": False, "interval_ms": 200, "mode": "predictive",
                                      "calibrate": True, "shot_gap_ms": 0, "barrier_arrival_ms": 0,
                                      "barrier_battle_ms": 0, "barrier_guard_ms": 10,
-                                     # 默认关闭：复活进场短间隔连发；按挑战记录自动校准门槛。
-                                     "revive_spam": False, "revive_spam_ms": 30, "auto_tune": False,
-                                     # 默认关闭：先双发试验，再按第一发受理率改为早单发或晚单发。
-                                     "adaptive_shots": False},
+                                     # 按挑战记录自动校准门槛。
+                                     "auto_tune": True,
+                                     # 先双发试验，再按第一发受理率改为早单发或晚单发。
+                                     "adaptive_shots": True,
+                                     # 时机默认值的版本：旧配置没有这个字段，读取时把旧默认值换成新的，只换一次。
+                                     "timing_rev": 1},
                           # 阴司关系：legions 按阴司 ID 存 enemy/neutral/ally；友方刨地战力线单位为万。
                           # 全自动：寻敌、避战、自动复活；复活丹上限按战场计（手动吃的也算）。
                           "auto": {"seek": True, "avoid": True, "revive": True, "pill_limit": 10,
-                                   "min_energy": 30, "low_energy": "rebirth"},
+                                   "min_energy": 30, "low_energy": "rebirth",
+                                   # 自动强攻：强敌不超过 storm_threats 个、能打过的至少 storm_kills 个才去。
+                                   "storm": True, "storm_threats": 2, "storm_kills": 4},
                           # legions 只对 legions_day（北京日期）当天那场有效，对手每场都会变。
                           "relations": {"legions": {}, "legions_day": "", "default": "enemy", "priority": "weighted",
                                         "neutral_weight": 50, "ally_threat": False, "ally_farm_line_wan": 0,
@@ -448,6 +452,18 @@ def active_relations(relations: dict) -> dict:
     return result
 
 
+def _upgrade_timing(config):
+    """旧配置文件：提前量设置仍是旧默认值的，换成新默认值；用户改过的不动。"""
+    attack = (config.get("bloodmoon") or {}).get("attack") if isinstance(config, dict) else None
+    if isinstance(attack, dict) and "timing_rev" not in attack:
+        new = default_config()["bloodmoon"]["attack"]
+        for key, old in (("lead_ms", 150), ("auto_tune", False), ("adaptive_shots", False)):
+            if attack.get(key, old) == old:
+                attack[key] = new[key]
+        attack["timing_rev"] = new["timing_rev"]
+    return config
+
+
 def _validate_bloodmoon(raw) -> dict:
     """血月战场参数：保存模式、功能开关与阈值，不接受任何运行态字段。"""
     default = default_config()["bloodmoon"]
@@ -505,6 +521,9 @@ def _validate_bloodmoon(raw) -> dict:
     if type(interval) not in (int, float) or not 0 <= interval <= 3600 or not math.isfinite(interval):
         raise ValueError("bloodmoon.speed_up.interval_seconds 必须是0至3600的有限数值（秒，支持小数）")
     attack = merged["attack"]
+    if isinstance(attack, dict):  # 已去掉的“复活进场连发”，旧配置里还有
+        attack.pop("revive_spam", None)
+        attack.pop("revive_spam_ms", None)
     if not isinstance(attack, dict) or set(attack) - set(default["attack"]):
         raise ValueError("bloodmoon.attack 只接受 " + "/".join(default["attack"]))
     if attack["mode"] not in ("predictive", "event"):
@@ -521,10 +540,10 @@ def _validate_bloodmoon(raw) -> dict:
         raise ValueError("bloodmoon.attack.lead_ms 必须是0至10000的整数毫秒（0关闭提前尝试）")
     if type(attack["win_rate"]) is not int or not 0 <= attack["win_rate"] <= 99:
         raise ValueError("bloodmoon.attack.win_rate 必须是0至99的整数百分数（0 = 只比本体战力）")
-    if any(type(attack[k]) is not bool for k in ("revive_spam", "auto_tune", "adaptive_shots")):
-        raise ValueError("bloodmoon.attack.revive_spam / auto_tune / adaptive_shots 必须是布尔开关")
-    if type(attack["revive_spam_ms"]) is not int or not 10 <= attack["revive_spam_ms"] <= 1000:
-        raise ValueError("bloodmoon.attack.revive_spam_ms 必须是10至1000的整数毫秒")
+    if any(type(attack[k]) is not bool for k in ("auto_tune", "adaptive_shots")):
+        raise ValueError("bloodmoon.attack.auto_tune / adaptive_shots 必须是布尔开关")
+    if type(attack["timing_rev"]) is not int:
+        raise ValueError("bloodmoon.attack.timing_rev 必须是整数")
     if type(attack["calibrate"]) is not bool:
         raise ValueError("bloodmoon.attack.calibrate 必须是布尔开关")
     for key in ("shot_gap_ms", "barrier_arrival_ms", "barrier_battle_ms", "barrier_guard_ms"):
@@ -543,12 +562,16 @@ def _validate_bloodmoon(raw) -> dict:
     auto = merged["auto"]
     if not isinstance(auto, dict) or set(auto) != set(default["auto"]):
         raise ValueError("bloodmoon.auto 字段无效")
-    if any(type(auto[k]) is not bool for k in ("seek", "avoid", "revive")):
+    if any(type(auto[k]) is not bool for k in ("seek", "avoid", "revive", "storm")):
         raise ValueError("全自动开关必须是布尔值")
     if type(auto["pill_limit"]) is not int or not 0 <= auto["pill_limit"] <= 999:
         raise ValueError("复活丹上限必须是0至999的整数")
     if type(auto["min_energy"]) is not int or not 0 <= auto["min_energy"] <= 100:
         raise ValueError("最低耐力必须是0至100的整数（0 = 不处理）")
+    if type(auto["storm_threats"]) is not int or not 1 <= auto["storm_threats"] <= 10:
+        raise ValueError("自动强攻的强敌上限必须是1至10的整数")
+    if type(auto["storm_kills"]) is not int or not 2 <= auto["storm_kills"] <= 50:
+        raise ValueError("自动强攻的可杀人数必须是2至50的整数")
     if auto["low_energy"] not in ("rebirth", "crash"):
         raise ValueError("低耐力处理方式只能是 rebirth 或 crash")
     relations = merged["relations"]
@@ -592,7 +615,7 @@ class PluginConfigStore(QObject):
         self.path = Path(path) if path is not None else default_config_path()
         if self.path.exists():
             with self.path.open(encoding="utf-8-sig") as file:
-                self._config = validate_config(json.load(file, object_pairs_hook=_unique))
+                self._config = validate_config(_upgrade_timing(json.load(file, object_pairs_hook=_unique)))
         else:
             self._config = validate_config(default_config())
 
