@@ -414,7 +414,7 @@ async function test(name, fn) { await fn(); console.log('PASS',name); }
     f.api.version='old-fixture';
     await f.run(vm.runInNewContext('(async()=>{'+source+'})()',f.context));
     const updated=f.context.e0e1Season;
-    assert.equal(updated.version,'2026-12-31-bloodmoon-auto-speed-v60');assert.notEqual(updated,f.api);
+    assert.equal(updated.version,'2026-12-31-bloodmoon-auto-revive-v61');assert.notEqual(updated,f.api);
     assert.equal((await f.run(updated.march())).speed_up.times,1);
     assert.equal((await f.run(updated.speedUp({max_times:1}))).ok,false);
     assert.equal(f.sent.length,1);
@@ -1914,6 +1914,21 @@ async function test(name, fn) { await fn(); console.log('PASS',name); }
     f.me.state=0;await advance(f,400);
     assert.deepEqual(f.calls.map(c=>c[0]),['enter']);
   });
+  await test('full auto: free revives used up = watching state; pills are eaten there, but not after the legion is out',async()=>{
+    const f=autoFixture();f.me.state=5;f.me.allowRevive=true;f.me.dieNum=6;f.me.reTimes=5;
+    await f.run(f.api.automationConfigure(autoArgs({pill_limit:1})));await advance(f,400);
+    assert.deepEqual(f.calls.map(c=>c[0]),['resurrection']);
+    const g=autoFixture();g.me.state=5;g.me.allowRevive=false;g.me.dieNum=6;g.me.reTimes=5;
+    await g.run(g.api.automationConfigure(autoArgs()));await advance(g,400);
+    assert.deepEqual(g.calls,[],'阴司已淘汰，不吃丹');
+  });
+  await test('full auto: an active rebirth without any death still confirms entry; waiting for the first entry does not',async()=>{
+    const f=autoFixture();f.me.state=0;f.me.dieNum=0;f.me.reTimes=1;
+    await f.run(f.api.automationConfigure(autoArgs()));await advance(f,400);
+    assert.deepEqual(f.calls.map(c=>c[0]),['enter']);
+    const g=autoFixture();g.me.state=0;g.me.dieNum=0;g.me.reTimes=0;
+    await g.run(g.api.automationConfigure(autoArgs()));await advance(g,400);assert.deepEqual(g.calls,[]);
+  });
   await test('full auto eats revive pills when no free revive is allowed, and stops at the limit',async()=>{
     const f=autoFixture();f.me.state=4;f.me.allowRevive=false;f.me.dieNum=2;
     let count=10;f.context.UIHelperCount=()=>count;
@@ -2486,6 +2501,9 @@ async function test(name, fn) { await fn(); console.log('PASS',name); }
   await test('storm: enemy camps are storm targets only; a better safe node still wins',async()=>{
     const f=stormMap(autoFixture());f.crowd('5_5',30,5,1);
     await f.run(f.api.automationConfigure(autoArgs()));await advance(f,400);assert.deepEqual(f.goes(),['5_5']);
+    const w=stormMap(autoFixture());w.crowd('5_5',30,5,1);w.data.buildings.get('5_5').pTime=w.context.Date.now()+3000;
+    await w.run(w.api.automationConfigure(autoArgs()));await advance(w,400);assert.deepEqual(w.goes(),[],'护盾期间不去');
+    await advance(w,4000);assert.deepEqual(w.goes(),['5_5'],'护盾结束就去');
     const g=stormMap(autoFixture());g.crowd('5_5',30,2);
     await g.run(g.api.automationConfigure(autoArgs()));await advance(g,400);assert.deepEqual(g.goes(),[],'人少的营地不去');
     const h=stormMap(autoFixture());h.crowd('3_3',20,5,1);h.crowd('4_4',30,6);

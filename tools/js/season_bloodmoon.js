@@ -16,7 +16,7 @@
 //   · 仅显示客户端已同步数据，不改角色状态；提前窗口允许请求，由服务端判定开战资格。
 
 await (async function () {
-  var g = globalThis, VERSION = '2026-12-31-bloodmoon-auto-speed-v60', restored = null;
+  var g = globalThis, VERSION = '2026-12-31-bloodmoon-auto-revive-v61', restored = null;
   if (g.e0e1Season) {
     if (g.e0e1Season.version === VERSION) return;
     var previous = await g.e0e1Season.diagnose();
@@ -2931,6 +2931,8 @@ await (async function () {
     });
   }
   function isCamp(building) { return num(building && building.bType)===1; }
+  // 大本营开战后有 20 分钟护盾（pTime = 护盾结束时刻），期间别家进不去、也打不了。
+  function isShielded(building) { return isCamp(building) && num(building.pTime)>num(lib.clock && lib.clock.serverTime); }
   // Threats and kills at one node, relative to the time I would arrive there (server ms).
   // `seeking`: I am choosing where to go, so enemies our own side will finish first do not count.
   function assessNode(key, building, data, me, side, args, arriveAt, seeking) {
@@ -3093,7 +3095,7 @@ await (async function () {
       var own=num(building.ownerId)===side;
       if(ownOnly && !own)return;
       // 别家营地只作为强攻目标，普通寻敌仍然只去鼎。
-      var camp=storming && !own && isCamp(building);
+      var camp=storming && !own && isCamp(building) && !isShielded(building);
       if(!/鼎$/.test(String(name || '')) && !own && !camp)return;
       var to=nodePos(building,key);if(!to)return;
       look.nodes++;
@@ -3185,10 +3187,11 @@ await (async function () {
     reviewStorm(m,me,data,side,cfg);
     // 强攻中打完一局，重新给一次出手时间，能接着打下一个就不撤。
     if(st===3 && automation.strike && me.position && me.position.x+'_'+me.position.y===automation.strike.key)autoPilot.strikeArrived=null;
-    if(st===4){
+    if(st===4 || st===5 && me.allowRevive){
       automation.autoTarget=null;autoPilot.noKillSince=0;autoPilot.noKillNotified=false;
       if(!au.revive){autoStatus('阵亡，自动复活已关闭');return;}
-      if(me.allowRevive){
+      // 有免费次数时状态是阵亡并倒计时；免费次数用完后直接变成观战，只能吃丹。
+      if(st===4 && me.allowRevive){
         var left=Math.ceil((num(me.reTime)-now)/1000);
         autoStatus(left>0?'等待免费复活 '+left+' 秒':'等待复活生效');return;
       }
@@ -3201,7 +3204,8 @@ await (async function () {
       return;
     }
     if(st===0){
-      if(num(me.dieNum)>0 && au.revive && typeof m.confirmEnter==='function' && autoOnce('enter',2000)){
+      // 主动复活不算阵亡（dieNum 仍为 0），所以也要看复活次数。
+      if((num(me.dieNum)>0 || num(me.reTimes)>0) && au.revive && typeof m.confirmEnter==='function' && autoOnce('enter',2000)){
         autoStatus('复活完成，确认进场');await autoSend('enter',m.confirmEnter());
       }
       return;
@@ -3358,7 +3362,7 @@ await (async function () {
     var s=automation.strike, au=cfg.auto, st=num(me.state), args=cfg.attack, here=me.position && me.position.x+'_'+me.position.y;
     if(!s || !s.auto)return;
     if(cfg.profile!=='auto' || !au || !au.storm || !au.seek)return endStorm('自动强攻已关闭');
-    if(st===4 || st===0)return endStorm('阵亡',s.battles?30000:120000);
+    if(st===4 || st===0 || st===5)return endStorm('阵亡',s.battles?30000:120000);
     if(automation.marchTarget && automation.marchTarget.key!==s.key)return endStorm('玩家指定了目标');
     if(st===3){
       if(here===s.key && !s.fighting){s.fighting=s.fought=true;s.battles++;}
