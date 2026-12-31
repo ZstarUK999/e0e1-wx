@@ -153,6 +153,8 @@ def default_config() -> dict:
                           "auto": {"seek": True, "avoid": True, "revive": True, "pill_limit": 10,
                                    "min_energy": 30, "low_energy": "rebirth",
                                    # 自动强攻：强敌不超过 storm_threats 个、能打过的至少 storm_kills 个才去。
+                                   # 全自动自己的加速开关，与半自动的 speed_up 互不影响。
+                                   "speed": True,
                                    "storm": True, "storm_threats": 2, "storm_kills": 4},
                           # legions 只对 legions_day（北京日期）当天那场有效，对手每场都会变。
                           "relations": {"legions": {}, "legions_day": "", "default": "enemy", "priority": "weighted",
@@ -562,7 +564,7 @@ def _validate_bloodmoon(raw) -> dict:
     auto = merged["auto"]
     if not isinstance(auto, dict) or set(auto) != set(default["auto"]):
         raise ValueError("bloodmoon.auto 字段无效")
-    if any(type(auto[k]) is not bool for k in ("seek", "avoid", "revive", "storm")):
+    if any(type(auto[k]) is not bool for k in ("seek", "avoid", "revive", "speed", "storm")):
         raise ValueError("全自动开关必须是布尔值")
     if type(auto["pill_limit"]) is not int or not 0 <= auto["pill_limit"] <= 999:
         raise ValueError("复活丹上限必须是0至999的整数")

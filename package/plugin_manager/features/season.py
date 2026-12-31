@@ -624,7 +624,7 @@ class SeasonFeature:
                 if values:
                     patch[section] = values
             auto = (controls.get('patch') or {}).get('auto') or {}
-            values = {key: auto[key] for key in ('seek', 'avoid', 'revive', 'storm') if type(auto.get(key)) is bool}
+            values = {key: auto[key] for key in ('seek', 'avoid', 'revive', 'speed', 'storm') if type(auto.get(key)) is bool}
             values.update({key: auto[key] for key in ('pill_limit', 'min_energy') if type(auto.get(key)) is int})
             if auto.get('low_energy') in ('rebirth', 'crash'):
                 values['low_energy'] = auto['low_energy']

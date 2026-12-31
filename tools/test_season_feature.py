@@ -658,7 +658,7 @@ def test_full_auto_settings_overlay_and_status(app, tmp_path):
         assert panel.relations_box.isVisibleTo(panel) is shown and not panel.auto_box.isVisibleTo(panel)
     auto = feature.store.snapshot()['bloodmoon']['auto']
     assert auto == {'seek': True, 'avoid': True, 'revive': True, 'pill_limit': 10, 'min_energy': 30, 'low_energy': 'rebirth',
-                    'storm': True, 'storm_threats': 2, 'storm_kills': 4}
+                    'speed': True, 'storm': True, 'storm_threats': 2, 'storm_kills': 4}
     panel.auto_switches['storm'].setChecked(False)
     panel.auto_storm_threats.setValue(1)
     panel.auto_storm_kills.setValue(6)
@@ -668,6 +668,13 @@ def test_full_auto_settings_overlay_and_status(app, tmp_path):
     assert feature.store.snapshot()['bloodmoon']['profile'] == 'auto'
     assert panel.auto_box.isVisibleTo(panel) and panel.attack_box.isVisibleTo(panel)
     assert panel.relations_box.isVisibleTo(panel)
+    hidden = (panel.speed_box, panel.sub_switches['attack'], panel.attack_hint, panel.attack_limit, panel.attack_lowest_first)
+    assert panel.attack_win_rate.isVisibleTo(panel) and not any(w.isVisibleTo(panel) for w in hidden)
+    panel.profile.setCurrentIndex(panel.profile.findData('semi'))
+    assert all(w.isVisibleTo(panel) for w in hidden)
+    panel.profile.setCurrentIndex(panel.profile.findData('auto'))
+    panel.auto_switches['speed'].setChecked(False)
+    assert feature.store.snapshot()['bloodmoon']['auto']['speed'] is False
     panel.auto_switches['avoid'].setChecked(False)
     panel.auto_min_energy.setValue(25)
     panel.auto_low_energy.setCurrentIndex(panel.auto_low_energy.findData('crash'))

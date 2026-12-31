@@ -1169,7 +1169,8 @@ class BloodmoonPanel(QWidget):
         self.attack_adaptive_shots.setToolTip("每类事件先双发 12 次（只算至少一发被受理的）：第一发受理 ≥90% 改为只发早的一发，"
                                               "≤30% 改为只发晚的一发，其余继续双发。单发连续 3 次被拒或满 5 分钟就回到双发重新试验。行军到达始终双发。")
         timing.addRow(self.attack_adaptive_shots)
-        attack_hint = QLabel("首次读取自身战力后填入固定上限，可手动修改。仅挑战低于上限且弱于自己的玩家。")
+        self.attack_form = attack_form
+        self.attack_hint = attack_hint = QLabel("首次读取自身战力后填入固定上限，可手动修改。仅挑战低于上限且弱于自己的玩家。")
         attack_hint.setWordWrap(True)
         attack_layout.addWidget(attack_hint)
         attack_layout.addLayout(attack_form)
@@ -1179,12 +1180,13 @@ class BloodmoonPanel(QWidget):
         layout.addWidget(self.attack_box)
         self.auto_box = QGroupBox("全自动")
         auto_layout = QFormLayout(self.auto_box)
-        auto_hint = QLabel("自动寻敌、避战、复活；攻击使用上面的自动攻击设置（全自动下总是开启）。加速遵守全局黄金保留线。")
+        auto_hint = QLabel("自动寻敌、行军、避战、复活，挑战总是开启，按上面的目标胜率挑人。")
         auto_hint.setWordWrap(True)
         auto_layout.addRow(auto_hint)
         self.auto_switches = {}
         for key, title in (("seek", "自动寻敌（按期望击杀÷用时选鼎）"), ("avoid", "自动避战（有打不过的人就撤）"),
                            ("revive", "自动复活（优先等免费倒计时）"),
+                           ("speed", "自动加速行军（消耗道具，遵守全局黄金保留线）"),
                            ("storm", "自动强攻（少数强敌守着一群能打过的人时去打，落空就撤）")):
             box = QCheckBox(title)
             box.setObjectName(f"bloodmoon.auto.{key}")
@@ -1672,6 +1674,13 @@ class BloodmoonPanel(QWidget):
             self.profile.setCurrentIndex(max(0, self.profile.findData(bloodmoon.get("profile", "semi"))))
         auto = bloodmoon.get("auto") or {}
         self.auto_box.setVisible(bloodmoon.get("profile") == "auto")
+        # 全自动总是挑战、按胜率挑人、加速有自己的开关，只留目标胜率。
+        full_auto = bloodmoon.get("profile") == "auto"
+        self.speed_box.setVisible(not full_auto)
+        self.sub_switches["attack"].setVisible(not full_auto)
+        self.attack_hint.setVisible(not full_auto)
+        self.attack_form.setRowVisible(self.attack_limit, not full_auto)
+        self.attack_form.setRowVisible(self.attack_lowest_first, not full_auto)
         self.relations_box.setVisible(not farming)  # 半自动和全自动挑人都用，刨地只打守卫
         for key, box in self.auto_switches.items():
             set_checked(box, bool(auto.get(key, True)))
@@ -1770,6 +1779,10 @@ class BloodmoonPanel(QWidget):
         if bloodmoon.get("profile") == "farm":
             running = [title for k, title in (("march", "行军"), ("enabled", "刨地"), ("escape", "自撤"), ("mark", "边界标注"))
                        if bloodmoon["farm"].get(k)] + [v for v in running if v in ("隐匿标注", "换鬼仆测试")]
+        elif bloodmoon.get("profile") == "auto":
+            auto = bloodmoon.get("auto") or {}
+            running = ["挑战"] + [title for k, title in (("seek", "寻敌"), ("avoid", "避战"), ("revive", "复活"), ("speed", "加速"), ("storm", "强攻"))
+                                 if auto.get(k)] + [v for v in running if v in ("隐匿标注", "换鬼仆测试")]
         if getattr(self, '_probe_running', False):
             running.insert(0, '战旗探测')
         if not master:

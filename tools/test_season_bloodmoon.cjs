@@ -414,7 +414,7 @@ async function test(name, fn) { await fn(); console.log('PASS',name); }
     f.api.version='old-fixture';
     await f.run(vm.runInNewContext('(async()=>{'+source+'})()',f.context));
     const updated=f.context.e0e1Season;
-    assert.equal(updated.version,'2026-12-31-bloodmoon-storm-v59');assert.notEqual(updated,f.api);
+    assert.equal(updated.version,'2026-12-31-bloodmoon-auto-speed-v60');assert.notEqual(updated,f.api);
     assert.equal((await f.run(updated.march())).speed_up.times,1);
     assert.equal((await f.run(updated.speedUp({max_times:1}))).ok,false);
     assert.equal(f.sent.length,1);
@@ -2428,6 +2428,17 @@ async function test(name, fn) { await fn(); console.log('PASS',name); }
     await f.run(f.api.target({x:3,y:3}));await advance(f,400);
     assert.equal(f.calls.filter(c=>c[0]==='move').length,0);
     assert.match((await f.run(f.api.automationEvents())).auto.status,/指定目标暂不可行军；本节点可杀/);
+  });
+  await test('full auto picks by win rate only and has its own speed switch',async()=>{
+    const f=autoFixture();seekMap(f);
+    await f.run(f.api.automationConfigure(autoConfig({win_rate:95,power_limit:1},{enabled:false},{profile:'auto',auto:{}})));await advance(f,400);
+    assert.deepEqual(f.calls.filter(c=>c[0]==='move').map(c=>c[1].to.x),[3],'战力上限不拦全自动');
+    const config=async()=>JSON.parse(JSON.stringify(await f.run(f.api.automationEvents()))).events.filter(e=>e.kind==='configured').pop().detail;
+    assert.equal((await config()).speed_up.enabled,true,'半自动的自动行军关着也加速');
+    await f.run(f.api.overlayControl({control:'speed',value:false}));
+    assert.equal((await config()).speed_up.enabled,false);
+    const patch=JSON.parse(JSON.stringify((await f.run(f.api.automationEvents())).overlay_controls.patch));
+    assert.deepEqual(patch,{auto:{speed:false}},'只改全自动自己的开关');
   });
   // ── 自动强攻 ──
   // 我在 1_1（己方），2_2 己方；3_3、4_4 是别家的鼎，5_5 是别家营地。crowd 往节点上放 n 个能打的和 b 个强敌。

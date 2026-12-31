@@ -16,7 +16,7 @@
 //   · 仅显示客户端已同步数据，不改角色状态；提前窗口允许请求，由服务端判定开战资格。
 
 await (async function () {
-  var g = globalThis, VERSION = '2026-12-31-bloodmoon-storm-v59', restored = null;
+  var g = globalThis, VERSION = '2026-12-31-bloodmoon-auto-speed-v60', restored = null;
   if (g.e0e1Season) {
     if (g.e0e1Season.version === VERSION) return;
     var previous = await g.e0e1Season.diagnose();
@@ -1413,7 +1413,7 @@ await (async function () {
     if(!automation.enabled || !automation.config)return {ok:false,status:'unavailable',message:'血月总开关未开启'};
     var section=args.control==='speed'?'speed_up':'attack', field=args.control==='mode'?'lowest_power_first':'enabled';
     var farming=automation.config.profile==='farm', autoMode=automation.config.profile==='auto';
-    if(autoMode && ['seek','avoid','revive','storm','pill_plus','energy_up','energy_down','low_energy'].includes(args.control)){
+    if(autoMode && ['seek','avoid','revive','speed','storm','pill_plus','energy_up','energy_down','low_energy'].includes(args.control)){
       var au=automation.config.auto, value=args.value;
       if(args.control==='pill_plus'){field='pill_limit';value=au.pill_limit+10;autoPilot.manual=false;}
       else if(args.control==='energy_up' || args.control==='energy_down'){field='min_energy';value=Math.max(0,Math.min(100,au.min_energy+(args.control==='energy_up'?5:-5)));}
@@ -1969,8 +1969,8 @@ await (async function () {
             refreshBloodmoonOverlay();return;
           }
           var au=config.auto;
-          var job=kind==='retreat'?emergencyRetreat({on:!retreat.active}):au && kind!=='speed'?overlayControl({control:kind,
-            value:['seek','avoid','revive','storm'].includes(kind)?!au[kind]:true}):overlayControl({control:kind,
+          var job=kind==='retreat'?emergencyRetreat({on:!retreat.active}):au?overlayControl({control:kind,
+            value:['seek','avoid','revive','speed','storm'].includes(kind)?!au[kind]:true}):overlayControl({control:kind,
             value:kind==='dig'?!config.farm.enabled:kind==='escape'?!config.farm.escape:kind==='speed'?!config.speed_up.enabled:kind==='attack'?!config.attack.enabled:!config.attack.lowest_power_first});
           Promise.resolve(job).then(refreshBloodmoonOverlay,function(error){
             retreat.status='操作失败：'+String(error);automationEvent('overlay_error',{message:String(error)},'WARNING');refreshBloodmoonOverlay();
@@ -2002,7 +2002,7 @@ await (async function () {
       if(widget.signature!==look){widget.signature=look;widget.paint(on?[150,110,30]:main?[166,57,57]:[58,68,86]);}
     });
     if(autoMode && config.auto){
-      var au=config.auto, flags=[au.seek,au.avoid,au.revive,config.speed_up.enabled,au.storm];
+      var au=config.auto, flags=[au.seek,au.avoid,au.revive,au.speed,au.storm];
       var autoTexts=['寻敌','避战','复活','加速','自强攻','耐力−','耐力'+au.min_energy+'+',au.low_energy==='crash'?'撞死':'自复活','+10丹'];
       plain.forEach(function(widget,index){
         if(widget.label.string!==autoTexts[index])widget.label.string=autoTexts[index];
@@ -2721,8 +2721,9 @@ await (async function () {
     if(num(args.revision)<automation.revision)return automationEvents(args);
     args=mergeControls(args);
     var a=args.attack, farming=args.profile==='farm', auto=args.profile==='auto', f=args.farm;
-    if(auto){a=Object.assign({},a,{enabled:true,win_rate:num(a.win_rate) || 95});}
-    var s=farming?{enabled:f.march,interval_seconds:f.interval_seconds}:args.speed_up;
+    // 全自动只按胜率挑人（不看战力上限），加速用自己的开关，和半自动的「自动行军」互不影响。
+    if(auto){a=Object.assign({},a,{enabled:true,win_rate:num(a.win_rate) || 95,power_limit:0});}
+    var s=farming?{enabled:f.march,interval_seconds:f.interval_seconds}:auto?{enabled:!args.auto || args.auto.speed!==false}:args.speed_up;
     var execution=args.execution==='predictive'?'predictive':'event';
     if(args.execution)a.mode=execution;
     if(farming)a.enabled=false;
@@ -2746,7 +2747,7 @@ await (async function () {
       ally_threat:r.ally_threat===true,ally_farm_line_wan:Math.max(0,num(r.ally_farm_line_wan)),
       ally_farm_rule:r.ally_farm_rule==='grudge'?'grudge':'digging',ally_cover:r.ally_cover!==false};
     var au=args.auto || {};
-    config.auto=auto?{seek:au.seek!==false,avoid:au.avoid!==false,revive:au.revive!==false,
+    config.auto=auto?{seek:au.seek!==false,avoid:au.avoid!==false,revive:au.revive!==false,speed:au.speed!==false,
       pill_limit:Math.max(0,Math.min(999,num(au.pill_limit,10))),min_energy:Math.max(0,Math.min(100,num(au.min_energy))),
       low_energy:au.low_energy==='crash'?'crash':'rebirth',
       storm:au.storm!==false,storm_threats:Math.max(1,Math.min(10,num(au.storm_threats,2))),storm_kills:Math.max(2,Math.min(50,num(au.storm_kills,4))),gold_reserve:Math.max(0,num(au.gold_reserve))}:null;
