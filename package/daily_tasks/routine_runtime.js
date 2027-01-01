@@ -220,7 +220,10 @@ function createRoutineRuntime(g, h) {
     if (type===801) {
       if (!mod('DEASIRE').isUnlock()) return null;
       const screen=await h.open(c.DesireUI);
-      const page=await h.switchTab(screen,3,'三尸商店');
+      // 游戏会增减三尸页签（如后来插入的「法器三尸」），序号不固定，按页面资源名找商店页。
+      const index=screen.getPageConfigs().findIndex(p=>p.pagePrefabPath==='desire_mall_page');
+      if (index<0) throw fail('未找到三尸商店页签');
+      const page=await h.switchTab(screen,index,'三尸商店');
       week=page.week_shop;
     } else if (type===1108) {
       if (!mod('MAGIC_ARTIFACT').isUnlock) return null;
