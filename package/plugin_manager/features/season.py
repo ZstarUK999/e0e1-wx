@@ -37,7 +37,7 @@ def _timing_text(timing: dict) -> str:
 
 
 def _rank_text(rank) -> str:
-    """自动强攻的阴司顺序：敌对在前，中立在后。"""
+    """自动强攻的阴司顺序：用户拖过就按拖的，否则敌对在前、中立在后。"""
     names = {'enemy': '敌对', 'neutral': '中立'}
     rows = [f"{row.get('name')}（{names.get(row.get('relation'), '')}，可杀 {row.get('kills', 0)}）" for row in rank or []]
     return '；强攻顺序 ' + ' > '.join(rows) if rows else ''
@@ -293,11 +293,12 @@ class SeasonFeature:
     def _expire_relations(self, relations: dict) -> None:
         """阴司关系当天有效：过了当天清掉；旧版本没有日期的设置从今天起算。"""
         today, day = beijing_today(), relations.get('legions_day') or ''
-        expired = bool(relations.get('legions')) and bool(day) and day != today
-        if relations.get('legions') and day != today:
+        daily = bool(relations.get('legions') or relations.get('order'))
+        expired = daily and bool(day) and day != today
+        if daily and day != today:
             if day:
-                LOG.info('阴司关系已过期，清空 %s 的 %s 条设置', day, len(relations['legions']))
-                self.store.set_bloodmoon({'relations': {'legions': {}, 'legions_day': ''}})
+                LOG.info('阴司关系和攻打顺序已过期，清空 %s 的 %s 条关系', day, len(relations.get('legions') or {}))
+                self.store.set_bloodmoon({'relations': {'legions': {}, 'order': [], 'legions_day': ''}})
             else:
                 self.store.set_bloodmoon({'relations': {'legions_day': today}})
         self.panel.expire_legions(expired)

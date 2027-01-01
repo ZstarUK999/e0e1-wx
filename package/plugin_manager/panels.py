@@ -940,6 +940,52 @@ class PlayerPanel(QWidget):
             set_checked(self.enabled, self.store.snapshot()["player"]["enabled"])
 
 
+class LegionTree(QTreeWidget):
+    """阴司关系表：拖动一行改变攻打顺序。只上报新顺序，由面板保存后重排（直接移动行会丢掉行里的下拉框）。"""
+    reordered = Signal(list)
+
+    def __init__(self):
+        super().__init__()
+        self.setDragDropMode(QTreeWidget.DragDropMode.DragDrop)
+        self.setSelectionMode(QTreeWidget.SelectionMode.SingleSelection)
+
+    def _id(self, row: int) -> str:
+        return self.topLevelItem(row).data(0, Qt.ItemDataRole.UserRole)
+
+    def move(self, lid: str, row: int) -> None:
+        """把 lid 插到当前第 row 行之前；友方行不参与排序。"""
+        rows = [i for i in range(self.topLevelItemCount()) if self.topLevelItem(i).flags() & Qt.ItemFlag.ItemIsDragEnabled]
+        before = [self._id(i) for i in rows]
+        if lid not in before:
+            return
+        ahead = [self._id(i) for i in rows if i < row and self._id(i) != lid]
+        after = ahead + [lid] + [key for key in before if key != lid and key not in ahead]
+        if after != before:
+            self.reordered.emit(after)
+
+    def startDrag(self, _actions):
+        # 只用复制：拖动结果是“移动”时，Qt 会自己删掉被拖的那一行。
+        super().startDrag(Qt.DropAction.CopyAction)
+
+    def dragEnterEvent(self, event):
+        if event.source() is self:
+            super().dragEnterEvent(event)
+        else:
+            event.ignore()
+
+    def dropEvent(self, event):
+        item = self.currentItem()
+        at = event.position().toPoint()
+        target, row = self.itemAt(at), self.topLevelItemCount()
+        if target is not None:
+            row = self.indexOfTopLevelItem(target) + (at.y() > self.visualItemRect(target).center().y())
+        event.accept()
+        self.setState(QTreeWidget.State.NoState)
+        if item is not None and event.source() is self:
+            lid = item.data(0, Qt.ItemDataRole.UserRole)
+            QTimer.singleShot(0, lambda: self.move(lid, row))
+
+
 class BloodmoonPanel(QWidget):
     """血月战场：战旗探测是只读展示，加速与攻击只走正常按钮并保留游戏全部限制。
 
@@ -1235,21 +1281,28 @@ class BloodmoonPanel(QWidget):
         layout.addWidget(self.auto_box)
         self.relations_box = QGroupBox("阴司关系")
         relations_layout = QVBoxLayout(self.relations_box)
-        relations_hint = QLabel("优先打敌对，其次中立；友方只在低于刨地战力线、且正在刨我方鼎时才打。\n"
+        relations_hint = QLabel("上下拖动阴司可改攻打顺序，排在前面的先打；没拖过时敌对在前、中立在后。"
+                                "友方不排序，只在低于刨地战力线、且正在刨我方鼎时才打。\n"
                                 "当天匹配结果出来后，在游戏里打开血月匹配结果页面，本场对手会自动填到下表，可提前设好友方。"
-                                "按阴司设置的关系当天有效，次日自动清空。")
+                                "关系和顺序当天有效，次日自动清空。")
         relations_hint.setWordWrap(True)
         relations_layout.addWidget(relations_hint)
         self.match_status = QLabel(self.MATCH_WAITING)
         self.match_status.setObjectName("bloodmoon.relations.match_status")
         self.match_status.setWordWrap(True)
         relations_layout.addWidget(self.match_status)
-        self.relations_tree = QTreeWidget()
+        self.relations_tree = LegionTree()
         self.relations_tree.setObjectName("bloodmoon.relations.legions")
-        self.relations_tree.setHeaderLabels(["阴司", "人数", "关系"])
+        self.relations_tree.setHeaderLabels(["顺序", "阴司", "人数", "关系"])
+        self.relations_tree.setToolTip("按住一行上下拖动。顺序用于：自动强攻先找哪一家，以及同一个鼎里先打谁。")
         self.relations_tree.setRootIsDecorated(False)
         self.relations_tree.setMinimumHeight(120)
+        self.relations_tree.reordered.connect(self._order_changed)
         relations_layout.addWidget(self.relations_tree)
+        self.relation_order_reset = QPushButton("恢复自动顺序")
+        self.relation_order_reset.setObjectName("bloodmoon.relations.order_reset")
+        self.relation_order_reset.clicked.connect(lambda: self._order_changed([]))
+        relations_layout.addWidget(self.relation_order_reset, 0, Qt.AlignmentFlag.AlignLeft)
         self._relation_combos = {}
         self._legion_rows = {}
         self._legion_day = ""    # 列表属于哪一天
@@ -1628,10 +1681,16 @@ class BloodmoonPanel(QWidget):
             legions.pop(lid, None)
         else:
             legions[lid] = value
-        self._patch({"relations": {"legions": legions, "legions_day": beijing_today() if legions else ""}})
+        self._patch({"relations": {"legions": legions, "order": relations["order"],
+                                   "legions_day": beijing_today() if legions or relations["order"] else ""}})
+
+    def _order_changed(self, order: list) -> None:
+        legions = active_relations((self._status_config or {}).get("relations"))["legions"]
+        self._patch({"relations": {"legions": legions, "order": list(order), "legions_day": beijing_today() if legions or order else ""}})
 
     def _sync_relations(self, relations: dict) -> None:
-        legions = active_relations(relations)["legions"]
+        active = active_relations(relations)
+        legions, order = active["legions"], active["order"]
         default = relations.get("default", "enemy")
         for combo, key, fallback in ((self.relation_default, "default", "enemy"), (self.relation_priority, "priority", "weighted"),
                                      (self.relation_farm_rule, "ally_farm_rule", "digging")):
@@ -1644,23 +1703,37 @@ class BloodmoonPanel(QWidget):
             if box.value() != value:
                 with QSignalBlocker(box):
                     box.setValue(value)
-        ids = sorted(set(self._legion_rows) | set(legions), key=int)
+        # 拖过的按拖的顺序，其余敌对、中立依次接在后面，友方垫底不排序。
+        kind = lambda lid: ("enemy", "neutral", "ally").index(legions.get(lid, default))
+        ids = sorted(set(self._legion_rows) | set(legions),
+                     key=lambda lid: (kind(lid) == 2, order.index(lid) if lid in order else len(order), kind(lid), int(lid)))
+        tree = self.relations_tree
+        shown = [tree.topLevelItem(i).data(0, Qt.ItemDataRole.UserRole) for i in range(tree.topLevelItemCount())]
+        if shown != [lid for lid in ids if lid in self._relation_combos]:
+            tree.clear()
+            self._relation_combos.clear()
+        self.relation_order_reset.setEnabled(bool(order))
         for lid in ids:
             name, members = self._legion_rows.get(lid, ("", 0))
             combo = self._relation_combos.get(lid)
             if combo is None:
-                item = QTreeWidgetItem(["", "", ""])
-                self.relations_tree.addTopLevelItem(item)
+                item = QTreeWidgetItem(["", "", "", ""])
+                item.setData(0, Qt.ItemDataRole.UserRole, lid)
+                tree.insertTopLevelItem(ids.index(lid), item)
                 combo = QComboBox()
                 for title, value in self.RELATION_NAMES:
                     combo.addItem(title, value)
                 combo.setObjectName(f"bloodmoon.relations.legion.{lid}")
-                self.relations_tree.setItemWidget(item, 2, combo)
+                tree.setItemWidget(item, 3, combo)
                 combo.currentIndexChanged.connect(lambda _i, k=lid, c=combo: self._relation_changed(k, c))
                 combo.item = item
                 self._relation_combos[lid] = combo
-            combo.item.setText(0, name or f"阴司#{lid}")
-            combo.item.setText(1, str(members) if members else "")
+            ally = kind(lid) == 2
+            flags = Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable
+            combo.item.setFlags(flags if ally else flags | Qt.ItemFlag.ItemIsDragEnabled)
+            combo.item.setText(0, "不排序" if ally else f"≡ {ids.index(lid) + 1}" if lid in order else "≡ 自动")
+            combo.item.setText(1, name or f"阴司#{lid}")
+            combo.item.setText(2, str(members) if members else "")
             with QSignalBlocker(combo):
                 combo.setCurrentIndex(max(0, combo.findData(legions.get(lid, default))))
 

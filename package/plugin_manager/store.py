@@ -156,8 +156,9 @@ def default_config() -> dict:
                                    # 全自动自己的加速开关，与半自动的 speed_up 互不影响。
                                    "speed": True,
                                    "storm": True, "storm_threats": 2, "storm_kills": 4},
-                          # legions 只对 legions_day（北京日期）当天那场有效，对手每场都会变。
-                          "relations": {"legions": {}, "legions_day": "", "default": "enemy", "priority": "weighted",
+                          # legions、order 只对 legions_day（北京日期）当天那场有效，对手每场都会变。
+                          # order：用户拖出来的攻打顺序（敌对、中立阴司 ID，先打的在前）；空 = 自动排序。
+                          "relations": {"legions": {}, "order": [], "legions_day": "", "default": "enemy", "priority": "weighted",
                                         "neutral_weight": 50, "ally_threat": False, "ally_farm_line_wan": 0,
                                         "ally_farm_rule": "digging", "ally_cover": True},
                           "stealth_mark": {"enabled": False}, "voice_assist": {"enabled": False},
@@ -447,10 +448,12 @@ def beijing_today() -> str:
 
 
 def active_relations(relations: dict) -> dict:
-    """下发给游戏和显示用的阴司关系：过了当天，按阴司设置的友方/中立不再生效；其余规则照旧。"""
+    """下发给游戏和显示用的阴司关系：过了当天，按阴司设置的关系和攻打顺序不再生效；其余规则照旧。"""
     result = dict(relations or {})
     day = result.pop("legions_day", "")
-    result["legions"] = dict(result.get("legions") or {}) if day in ("", beijing_today()) else {}
+    current = day in ("", beijing_today())
+    result["legions"] = dict(result.get("legions") or {}) if current else {}
+    result["order"] = list(result.get("order") or []) if current else []
     return result
 
 
@@ -583,6 +586,9 @@ def _validate_bloodmoon(raw) -> dict:
     if not isinstance(legions, dict) or any(not isinstance(k, str) or not k.isdecimal() or v not in ("enemy", "neutral", "ally")
                                             for k, v in legions.items()):
         raise ValueError("阴司关系只能是 enemy/neutral/ally，并按阴司 ID 保存")
+    order = relations["order"]
+    if not isinstance(order, list) or any(not isinstance(k, str) or not k.isdecimal() for k in order) or len(set(order)) != len(order):
+        raise ValueError("攻打顺序必须是不重复的阴司 ID 列表")
     day = relations["legions_day"]
     if not isinstance(day, str) or (day and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day)):
         raise ValueError("阴司关系的有效日期必须是 YYYY-MM-DD 或空")

@@ -414,7 +414,7 @@ async function test(name, fn) { await fn(); console.log('PASS',name); }
     f.api.version='old-fixture';
     await f.run(vm.runInNewContext('(async()=>{'+source+'})()',f.context));
     const updated=f.context.e0e1Season;
-    assert.equal(updated.version,'2026-12-31-bloodmoon-auto-revive-v61');assert.notEqual(updated,f.api);
+    assert.equal(updated.version,'2027-01-01-bloodmoon-legion-order-v62');assert.notEqual(updated,f.api);
     assert.equal((await f.run(updated.march())).speed_up.times,1);
     assert.equal((await f.run(updated.speedUp({max_times:1}))).ok,false);
     assert.equal(f.sent.length,1);
@@ -2497,6 +2497,23 @@ async function test(name, fn) { await fn(); console.log('PASS',name); }
     const h=stormMap(autoFixture());h.crowd('3_3',20,4,1);h.crowd('4_4',30,9,1);
     await h.run(h.api.automationConfigure(autoArgs()));await advance(h,400);
     assert.deepEqual(h.goes(),['4_4'],'都敌对时能打过的人多的阴司在前');
+  });
+  await test('legion order dragged by the player decides storms and who is hit first at one node',async()=>{
+    const order={relations:{legions:{30:'neutral'},order:['30']}};
+    const f=stormMap(autoFixture());f.crowd('3_3',20,9,1);f.crowd('4_4',30,9,1);
+    await f.run(f.api.automationConfigure(autoArgs({},order)));await advance(f,400);
+    assert.deepEqual(f.goes(),['4_4'],'拖到最前的中立先打');
+    assert.deepEqual((await f.view()).auto.rank.map(r=>r.relation),['neutral','enemy'],'没排到的接在后面');
+    const g=stormMap(autoFixture());g.crowd('3_3',30,3,1);g.crowd('4_4',20,9,1);
+    await g.run(g.api.automationConfigure(autoArgs({},order)));await advance(g,400);
+    assert.deepEqual(g.goes(),['4_4'],'排第一的没有值得打的，看下一家');
+    const pick=async ids=>{const h=controlledFixture();h.enemy.power=h.enemy.planPower[0]=500;
+      const other={id:3,name:'o',lId:30,state:1,power:400,planPower:[400]};
+      h.data.roles.set(3,other);h.data.buildings.get('1_1').members.add(3);
+      h.module.getBuildingOpSnapshot=()=>({attackQueue:[{role:h.enemy,arriveAt:0},{role:other,arriveAt:0}],defenseQueue:[]});
+      await h.run(h.api.automationConfigure(autoConfig({win_rate:95},{},{relations:{legions:{30:'neutral'},order:ids}})));
+      return h.packets[0].params.targetId;};
+    assert.equal(await pick([]),2);assert.equal(await pick(['30','20']),3);assert.equal(await pick(['20','30']),2);
   });
   await test('storm: enemy camps are storm targets only; a better safe node still wins',async()=>{
     const f=stormMap(autoFixture());f.crowd('5_5',30,5,1);

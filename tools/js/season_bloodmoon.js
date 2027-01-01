@@ -16,7 +16,7 @@
 //   · 仅显示客户端已同步数据，不改角色状态；提前窗口允许请求，由服务端判定开战资格。
 
 await (async function () {
-  var g = globalThis, VERSION = '2026-12-31-bloodmoon-auto-revive-v61', restored = null;
+  var g = globalThis, VERSION = '2027-01-01-bloodmoon-legion-order-v62', restored = null;
   if (g.e0e1Season) {
     if (g.e0e1Season.version === VERSION) return;
     var previous = await g.e0e1Season.diagnose();
@@ -732,7 +732,12 @@ await (async function () {
     if(!seen)return false;
     return cfg.ally_farm_rule==='grudge' || num(now)-seen<=8000;
   }
-  function relationRank(role, side) { return relationOf(role && role.lId, side)==='neutral'?1:0; }
+  // 先打谁：玩家在面板拖出来的顺序优先；没排到的接在后面，敌对先于中立。数字小的先打。
+  function legionRank(lId, side) {
+    var cfg=relationConfig(), order=cfg && cfg.order || [], at=order.indexOf(String(num(lId)));
+    return at>=0?at:order.length+(relationOf(lId, side)==='neutral'?1:0);
+  }
+  function relationRank(role, side) { return legionRank(role && role.lId, side); }
   // Shared eligibility for every target picker: relations, win rate (when configured) and the power cap.
   function targetEligible(me, role, args, side) { return !ineligibleReason(me, role, args, side); }
   // 空串 = 可以打；否则是不打的原因，和选人用同一套判断，日志不会与实际行为不一致。
@@ -2742,7 +2747,7 @@ await (async function () {
     config.power_role=args.power_role || '';
     var r=args.relations || {};
     // Same keys as the stored settings, so overlay controls can feed this config back in unchanged.
-    config.relations={legions:Object.assign({},r.legions || {}),default:r.default==='neutral'?'neutral':'enemy',
+    config.relations={legions:Object.assign({},r.legions || {}),order:(Array.isArray(r.order)?r.order:[]).map(String),default:r.default==='neutral'?'neutral':'enemy',
       priority:r.priority==='strict'?'strict':'weighted',neutral_weight:Math.max(0,Math.min(100,num(r.neutral_weight,50))),
       ally_threat:r.ally_threat===true,ally_farm_line_wan:Math.max(0,num(r.ally_farm_line_wan)),
       ally_farm_rule:r.ally_farm_rule==='grudge'?'grudge':'digging',ally_cover:r.ally_cover!==false};
@@ -3312,7 +3317,7 @@ await (async function () {
     }
   }
   // ── 自动强攻：给敌对、中立阴司排序，从第一家开始找“一两个强敌 + 一群能打过的人”的节点 ──
-  // 敌对排在中立前面；同类里，场上能打过的人多的排前面。
+  // 玩家拖过顺序就严格按那个顺序；没拖过时敌对排在中立前面，同类里场上能打过的人多的排前面。
   function rankLegions(me, data, side, args) {
     var rows={};
     each(data.roles,function(role){
@@ -3322,7 +3327,7 @@ await (async function () {
       if([1,2,3].includes(num(role.state)) && targetEligible(me,role,args,side))row.kills++;
     });
     return Object.keys(rows).map(function(id){return rows[id];}).sort(function(a,b){
-      return (a.relation==='neutral')-(b.relation==='neutral') || b.kills-a.kills || a.id-b.id;
+      return legionRank(a.id,side)-legionRank(b.id,side) || b.kills-a.kills || a.id-b.id;
     });
   }
   // base = 不强攻时最好的选择（去安全的鼎，或原地等人）的收益，强攻要比它划算才去。

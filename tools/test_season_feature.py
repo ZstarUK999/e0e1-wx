@@ -563,7 +563,7 @@ def test_match_result_fills_relations_which_last_only_that_day(app, tmp_path, mo
     poll = lambda: asyncio.run(feature.poll(feature.store.snapshot()))
     sent = lambda: [p for call in transport.calls if isinstance(call, tuple) and call[0] == 'automationConfigure'
                     for p in [call[1]]][-1]['relations']
-    names = lambda: [panel.relations_tree.topLevelItem(i).text(0) for i in range(panel.relations_tree.topLevelItemCount())]
+    names = lambda: [panel.relations_tree.topLevelItem(i).text(1) for i in range(panel.relations_tree.topLevelItemCount())]
     # 总开关没开也能提前读取和设置。
     assert '还没读到' in panel.match_status.text()
     feature.set_match(_match('2026-12-25', (29, '昨天')))
@@ -576,7 +576,8 @@ def test_match_result_fills_relations_which_last_only_that_day(app, tmp_path, mo
     # 进场后的人数照常更新，本阴司不进表；重复读到同一份匹配结果不会盖掉。
     panel.set_legions([{'id': 10, 'name': '本阴司', 'members': 9}, {'id': 30, 'name': '甲', 'members': 12}])
     feature.set_match(_match('2026-12-26', (30, '甲'), (40, '乙')))
-    assert names() == ['甲', '乙'] and combo.item.text(1) == '12'
+    combo = panel._relation_combos['30']
+    assert names() == ['乙', '甲'] and combo.item.text(2) == '12', '友方不排序，放最后'
     feature.store.set_bloodmoon({'enabled': True})
     poll()
     assert sent()['legions'] == {'30': 'ally'} and 'legions_day' not in sent()
@@ -591,6 +592,48 @@ def test_match_result_fills_relations_which_last_only_that_day(app, tmp_path, mo
     # 换了一场：旧对手换掉。
     feature.set_match(_match('2026-12-27', (50, '丙'), war='w2', battle=102))
     assert names() == ['丙']
+
+
+def test_dragging_legions_sets_the_attack_order_for_that_day(app, tmp_path, monkeypatch):
+    _use_day(monkeypatch, '2026-12-26')
+    transport = FakeTransport()
+    feature = build(transport, tmp_path)
+    panel, tree = feature.panel, feature.panel.relations_tree
+    relations = lambda: feature.store.snapshot()['bloodmoon']['relations']
+    rows = lambda: [(tree.topLevelItem(i).text(0), tree.topLevelItem(i).text(1)) for i in range(tree.topLevelItemCount())]
+    feature.set_match(_match('2026-12-26', (30, '甲'), (40, '乙'), (50, '丙'), (60, '丁')))
+    for lid, value in (('30', 'neutral'), ('60', 'ally')):
+        combo = panel._relation_combos[lid]
+        combo.setCurrentIndex(combo.findData(value))
+    assert rows() == [('≡ 自动', '乙'), ('≡ 自动', '丙'), ('≡ 自动', '甲'), ('不排序', '丁')]
+    assert not panel.relation_order_reset.isEnabled()
+    tree.move('60', 0)
+    assert relations()['order'] == [], '友方不能拖'
+    tree.move('30', 0)   # 中立也可以拖到敌对前面
+    assert relations()['order'] == ['30', '40', '50'] and relations()['legions_day'] == '2026-12-26'
+    assert rows() == [('≡ 1', '甲'), ('≡ 2', '乙'), ('≡ 3', '丙'), ('不排序', '丁')]
+    assert [panel._relation_combos[k].currentData() for k in ('30', '40', '60')] == ['neutral', 'enemy', 'ally']
+    tree.move('30', 2)
+    tree.move('50', 4)   # 已经在最后，拖到末尾不变
+    assert relations()['order'] == ['40', '30', '50']
+    # 改关系保留顺序；设成友方再改回来仍在原位。
+    for value in ('ally', 'enemy'):
+        combo = panel._relation_combos['30']
+        combo.setCurrentIndex(combo.findData(value))
+    assert relations()['order'] == ['40', '30', '50'] and [r[1] for r in rows()] == ['乙', '甲', '丙', '丁']
+    feature.store.set_bloodmoon({'enabled': True})
+    asyncio.run(feature.poll(feature.store.snapshot()))
+    sent = [c[1] for c in transport.calls if isinstance(c, tuple) and c[0] == 'automationConfigure'][-1]['relations']
+    assert sent['order'] == ['40', '30', '50']
+    panel.relation_order_reset.click()
+    assert relations()['order'] == [] and rows()[0][0] == '≡ 自动'
+    tree.move('50', 0)
+    _use_day(monkeypatch, '2026-12-27')
+    asyncio.run(feature.poll(feature.store.snapshot()))
+    assert relations()['order'] == [] and rows() == []
+    for bad in (['30', '30'], ['x'], '30'):
+        with pytest.raises(ValueError, match='攻打顺序'):
+            feature.store.set_bloodmoon({'relations': {'order': bad}})
 
 
 def test_relations_saved_before_dates_count_from_today_and_bad_dates_are_rejected(app, tmp_path, monkeypatch):
