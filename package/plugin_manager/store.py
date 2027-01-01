@@ -88,7 +88,7 @@ def default_config() -> dict:
     tasks["routine_market"] = {
         "name": "黄泉集市", "enabled": False, "priority": 15, "timeout_seconds": 1800, "retry_seconds": 900,
         "schedule": {"kind": "interval", "interval_seconds": 1800},
-        "params": {"market_items": [], "market_refresh": True, "gold_reserve": 8000},
+        "params": {"market_items": [], "market_refresh": True, "claim_daily_energy": True, "gold_reserve": 8000},
     }
     tasks["routine_fixed"] = {
         "name": "固定玩法", "enabled": False, "priority": 16, "timeout_seconds": 1800, "retry_seconds": 900,

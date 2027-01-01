@@ -95,12 +95,17 @@ async def market_week_free(task, clock) -> ItemResult:
 
 async def market_privilege(task, clock) -> ItemResult:
     """特权卡：月卡/终身卡、三尸、法器的每日奖励。"""
-    receipt = _receipt(await task.game.routine_call("privilege_claim", {"pages": list(PRIVILEGE_PAGES)}), "特权卡领取")
+    receipt = _receipt(await task.game.routine_call("privilege_claim", {
+        "pages": list(PRIVILEGE_PAGES), "claim_energy": _bool_param(task, "claim_daily_energy", True)}), "特权卡领取")
+    kept = [row for row in receipt.get("skipped") or [] if row.get("energy")]
+    for row in kept:
+        LOG.info("特权卡未领：%s，%s", row.get("key"), row.get("reason"))
     claimed, failed = receipt.get("claimed") or [], receipt.get("failed") or []
     if failed:
         LOG.warning("特权卡领取失败：%s", failed)
         return pending(f"特权卡有{len(failed)}项领取失败，稍后重试", 900)
-    return ItemResult("done", f"已领取{len(claimed)}项：{'、'.join(claimed) or '无'}")
+    note = f"；为攒体力未领{len(kept)}项：{'、'.join(str(row.get('key')) for row in kept)}" if kept else ""
+    return ItemResult("done", f"已领取{len(claimed)}项：{'、'.join(claimed) or '无'}{note}")
 
 
 # ── 固定玩法 ──
@@ -301,10 +306,12 @@ def _arena_args(task) -> dict:
 def item_runners(task, progress, ctx=None):
     """按节点给出小项；对时间不敏感的先做，等时间点的放后面。"""
     if task.node == "market":
+        # 攒体力时用单独的完成记录：当天重新打开开关，仍会去领还没领的体力。
+        privilege = "market_privilege" if _bool_param(task, "claim_daily_energy", True) else "market_privilege_no_energy"
         return [("market_station", lambda clock: market_station(task, clock)),
                 ("market_lucky", lambda clock: market_lucky(task, clock)),
                 ("market_week_free", lambda clock: market_week_free(task, clock)),
-                ("market_privilege", lambda clock: market_privilege(task, clock))]
+                (privilege, lambda clock: market_privilege(task, clock))]
     if task.node == "fixed":
         return [("five_prison", lambda clock: fixed_five_prison(task, clock)),
                 ("black_fog", lambda clock: fixed_black_fog(task, clock, ctx)),

@@ -127,7 +127,7 @@ def _params(value: dict) -> dict:
     if "minimum_tombs" in result and (type(result["minimum_tombs"]) is not int or result["minimum_tombs"] <= 0):
         raise ValueError("minimum_tombs 必须是正整数")
     for key in ("recruit", "skip_failed_players", "restore_original", "continuous", "skip_battle",
-                "market_refresh", "skip_same_legion"):
+                "market_refresh", "claim_daily_energy", "skip_same_legion"):
         if key in result:
             _boolean(result[key], key)
     for key in ("gold_reserve", "tomb_paid_times", "tomb_paid_sanshi", "tomb_paid_artifact", "cross_arena_buy_tickets", "market_items",

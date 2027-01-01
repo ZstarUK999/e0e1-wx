@@ -339,6 +339,10 @@ class TaskPanel(QGroupBox):
             self._field("params.gold_reserve", "黄金保留线（低于不花黄金）", reserve)
             if task_id == "routine_market":
                 self._bool("params.market_refresh", "用刷新次数刷出勾选商品", params.get("market_refresh", True))
+                self._bool("params.claim_daily_energy", "领取每日体力", params.get("claim_daily_energy", True))
+                self.fields["params.claim_daily_energy"].setToolTip(
+                    "关闭后，每日奖励里有体力的特权卡当天不领，用来攒体力。"
+                    "同一张卡的其他每日奖励也会一起留着。当天重新打开会再去领取。")
                 self.station = _checkable_tree(QTreeWidget())
                 self.station.setHeaderLabels(["驿站商品", "类型", "价格", "今日状态"])
                 self.station.setMinimumHeight(240)

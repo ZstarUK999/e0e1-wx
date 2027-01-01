@@ -331,3 +331,20 @@ def test_salary_hourly_across_runs_and_shipping_once(tmp_path):
         await check()
         assert len(game.calls) == 5
     asyncio.run(run())
+
+
+def test_daily_energy_switch_reaches_game_and_can_be_reopened_same_day(tmp_path):
+    async def run():
+        game = FakeGame({"market_buy": {"bought": []}, "market_refresh": {"refreshed": False},
+                         "market_lucky": {"bought": True}, "market_week_free": {"claimed": []},
+                         "privilege_claim": lambda p: {"claimed": [], "failed": [], "skipped": [] if p["claim_energy"]
+                                                       else [{"key": "month", "energy": 60, "reason": "攒体力"}]}})
+        sent = lambda: [p["claim_energy"] for op, p in game.calls if op == "privilege_claim"]
+        task = R.RoutineTask(game, "market", tmp_path / "p.json")
+        off = {"claim_daily_energy": False}
+        assert (await task.run(context("routine_market", off))).status == "success"
+        await task.run(context("routine_market", off))
+        assert sent() == [False]
+        await task.run(context("routine_market"))
+        assert sent() == [False, True]
+    asyncio.run(run())

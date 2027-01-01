@@ -350,12 +350,33 @@ function createRoutineRuntime(g, h) {
     await h.wait(()=>root._mineType===index && page.node.activeInHierarchy!==false,'墓藏页面未切换');
     return page;
   }
+  // 特权卡每日奖励里的体力数量，和游戏特权页用同一份配置。读不到配置就报错，不当成没有体力。
+  async function dailyEnergy(type) {
+    const [{battleHelper},{ItemId}]=await Promise.all([chunk('battle-helper.ts'),chunk('role-helper.ts')]);
+    const cards=base.configs.MallConfig.list.filter(m=>m.rechargeType===type && m.exreward);
+    if (!cards.length || !(Number(ItemId && ItemId.energy)>0)) throw fail('特权卡每日奖励配置未找到');
+    return Math.max(...cards.map(m=>battleHelper.getReward(m.exreward.id,[])
+      .reduce((sum,x)=>sum+(Number(x.i)===Number(ItemId.energy)?Number(x.n)||0:0),0)));
+  }
   async function privilegeClaim(args) {
     await modules();
     const {RT,shop,CardState,cardType}=base;
-    const wanted=(args && args.pages)||['life','month','mine','artifact'];
+    let wanted=(args && args.pages)||['life','month','mine','artifact'];
     const claimed=[],skipped=[],failed=[];
     const state=await privilegeState();
+    // 攒体力：每日奖励含体力的卡整张不领（一张卡只有一个领取按钮，不能只领其中一样）。
+    if (args && args.claim_energy===false) {
+      const types={life:RT.LIFETIME,month:RT.MONTH,mine:RT.MINE,artifact:RT.ARTIFACT}, keep=[];
+      for (const key of wanted) {
+        if (!state[key].can_claim) { keep.push(key); continue; }
+        try {
+          const energy=await dailyEnergy(types[key]);
+          if (energy>0) skipped.push({key,energy,reason:'已关闭领取每日体力（体力 '+energy+'）'});
+          else keep.push(key);
+        } catch (e) { failed.push({key,reason:String(e.message || e)}); }
+      }
+      wanted=keep;
+    }
     const cardOf=type=>()=>shop.getCardStateByRechargeType(type)===CardState.CanClaim;
     const shopKeys=['life','month'].filter(k=>wanted.includes(k));
     if (shopKeys.some(k=>state[k].can_claim)) {
