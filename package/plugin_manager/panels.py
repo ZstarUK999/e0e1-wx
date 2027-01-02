@@ -1230,7 +1230,7 @@ class BloodmoonPanel(QWidget):
         auto_hint.setWordWrap(True)
         auto_layout.addRow(auto_hint)
         self.auto_switches = {}
-        for key, title in (("seek", "自动寻敌（按期望击杀÷用时选鼎）"), ("avoid", "自动避战（有打不过的人就撤）"),
+        for key, title in (("seek", "自动寻敌（按期望击杀÷用时选鼎）"), ("avoid", "自动避战（没人可杀又有打不过的人时撤）"),
                            ("revive", "自动复活（优先等免费倒计时）"),
                            ("speed", "自动加速行军（消耗道具，遵守全局黄金保留线）"),
                            ("storm", "自动强攻（少数强敌守着一群能打过的人时去打，落空就撤）")):

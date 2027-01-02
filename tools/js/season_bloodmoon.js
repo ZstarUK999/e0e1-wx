@@ -16,7 +16,7 @@
 //   · 仅显示客户端已同步数据，不改角色状态；提前窗口允许请求，由服务端判定开战资格。
 
 await (async function () {
-  var g = globalThis, VERSION = '2027-01-01-bloodmoon-legion-order-v62', restored = null;
+  var g = globalThis, VERSION = '2027-01-02-bloodmoon-fight-first-v63', restored = null;
   if (g.e0e1Season) {
     if (g.e0e1Season.version === VERSION) return;
     var previous = await g.e0e1Season.diagnose();
@@ -1784,7 +1784,6 @@ await (async function () {
     // 冷却从上一次发出算起，两次在路上的耗时差不多，所以不能再提前发；留 90ms 余量（12-26 实战：满 2052ms 都成功，提前发的 305 次全被拒）。
     var wait=state.lastSpeedAt>0?fresh.speed_up.cool_down_until+SPEED_MARGIN_MS-fresh.server_now:0;
     if(wait>0){scheduleSpeed(epoch,wait);return;}
-    if(watchMarch(module_(),myRole(),mapData())){automationStatus('speed','目的地有强敌，暂缓加速');scheduleSpeed(epoch,300);return;}
     var hold=strikeSpeedHold(fresh.server_now,speedLead);
     if(hold<0){automationStatus('speed','强攻：已能按时到达，暂不加速');scheduleSpeed(epoch,1000);return;}
     if(hold>0){automationStatus('speed','强攻：推迟 '+Math.round(hold)+'ms 加速以对准到达');scheduleSpeed(epoch,Math.min(hold,5000));return;}
@@ -2533,7 +2532,6 @@ await (async function () {
     cdMs=Math.max(cdMs,args.interval_seconds*1000);
     var waitMs=state.lastSpeedAt+cdMs-fresh.server_now;
     if(state.lastSpeedAt && waitMs>0){scheduleSpeed(epoch,waitMs+1);return;}
-    if(watchMarch(module_(),myRole(),mapData())){automationStatus('speed','目的地有强敌，暂缓加速');scheduleSpeed(epoch,300);return;}
     var to=fresh.move.to, op=selectBuilding(num(to.x),num(to.y));
     if(!op || typeof op.performSpeedUp!=='function' || typeof op.getSpeedUpDisabledReason!=='function'){
       automationStatus('speed','建筑面板未就绪，稍后重试');scheduleSpeed(epoch,1000);return;
@@ -2794,8 +2792,8 @@ await (async function () {
 
 
   // ── 全自动：复活、低耐力、避战、寻敌（攻击仍由 attackTick 负责）──
-  var autoPilot={timer:null,epoch:-1,status:'未启用',lastSend:{},manual:false,busy:false,rejected:{},noKillSince:0,noKillNotified:false,sent:0,seek:null,lastLook:-Infinity,farSince:0,watch:null,cut:{},trapSince:0,risk:'',marchFails:0,marchAfter:0,storms:[],stormSkip:{},rank:[]};
-  var AUTO_REJECT_MS=30000, AUTO_STARVE_ENERGY=50, AUTO_STARVE_MS=20000, AUTO_SHORT_WAIT=5, MAIN_NEAR=6, MAIN_MIDDLE=12, MAIN_FAR_MS=10000, SINGLE_TARGET=0.5, GUARD_FIGHT=6, HOLD_FROM_MS=130000, HOLD_MAX_MS=60000, FALL_SECONDS=20, TRAP_MS=10000, CUT_MS=15000;
+  var autoPilot={timer:null,epoch:-1,status:'未启用',lastSend:{},manual:false,busy:false,rejected:{},noKillSince:0,noKillNotified:false,sent:0,seek:null,lastLook:-Infinity,farSince:0,cut:{},trapSince:0,risk:'',marchFails:0,marchAfter:0,storms:[],stormSkip:{},rank:[]};
+  var AUTO_REJECT_MS=30000, AUTO_STARVE_ENERGY=50, AUTO_STARVE_MS=20000, AUTO_SHORT_WAIT=5, MAIN_NEAR=6, MAIN_MIDDLE=12, MAIN_FAR_MS=10000, SINGLE_TARGET=0.5, GUARD_FIGHT=6, FALL_SECONDS=20, TRAP_MS=10000, CUT_MS=15000;
   // 自动强攻：营地里的人 1 分钟后大多还在，不按驻留时间打折；每多一个强敌收益打八折；赶到时预计至少还剩 1 人才去。
   var CAMP_STAY=0.9, STORM_RISK=0.8, STORM_LEFT=1, STORM_MISSES=2;
   // 本脚本发出的行军目的地；不在这里的行军就是玩家在游戏里手动点的。
@@ -2806,7 +2804,7 @@ await (async function () {
     var move=data.moveInfos && data.moveInfos.get(me.id), to=move && move.to;
     if(!to)return;
     var key=to.x+'_'+to.y, sent=ownMarches[key];
-    // 还在飞就一直算自己发的（缓着不加速时一趟会超过 60 秒）。
+    // 还在飞就一直算自己发的（加速道具不够时一趟会超过 60 秒）。
     if(sent!==undefined && latencyNow()-sent<60000){ownMarches[key]=latencyNow();return;}
     if(autoPilot.manualMove===key+':'+num(move.start))return;
     autoPilot.manualMove=key+':'+num(move.start);
@@ -3216,7 +3214,6 @@ await (async function () {
       return;
     }
     autoPilot.manual=false;
-    watchMarch(m,me,data);
     if(st!==1 || retreat.active)return;
     var args=cfg.attack, here=me.position && me.position.x+'_'+me.position.y, building=data.buildings.get(here);
     var spot=building?assessNode(here,building,data,me,side,args,now):{value:0,threat:false,kills:0,rate:0,wait:0};
@@ -3273,7 +3270,8 @@ await (async function () {
         (au.seek && energy<AUTO_STARVE_ENERGY && idle>=AUTO_STARVE_MS))){
       await lowEnergyFallback(m,me,data,side,args,au,energy);return;
     }
-    if(au.avoid && spot.threat){
+    // 身边有人马上能打就先打，不急着躲：多杀一个比少死一次划算。没人可打时才撤。
+    if(au.avoid && spot.threat && (!spot.kills || waiting)){
       var safe=planSeek(m,me,data,side,args,true) || retreatRoute(m,me);
       // 兜底路线也要真走得通、没被服务器拒过，否则会一直重发同一条。
       if(safe && !safe.key && (marchRejected(safe.to.x+'_'+safe.to.y) || !pathTo(currentMarchScene()?.sourceMap,me.position,safe.to)))safe=null;
@@ -3666,44 +3664,6 @@ await (async function () {
     return best;
   }
   // >0: hold the speed-up this many ms (speeding at time s lands at s + (arrive−s)/2); −1: do not speed at all.
-  // 途中盯着目的地：打不过的人在那里、或会赶在我落地前后到，就先不加速。
-  // 飞过来的人显示的到达时间没算加速，见过他加速就按他最快能到的时间算。
-  // 剩余还长（>130 秒）时照常加速，不耽误时间；单次行军最多缓 60 秒。指定目标、强攻和手动行军是玩家自己定的，不拦。
-  function watchMarch(m, me, data) {
-    var cfg=automation.config, move=data && data.moveInfos && data.moveInfos.get(me.id), to=move && move.to;
-    if(!cfg || cfg.profile!=='auto' || !cfg.auto || !cfg.auto.avoid || !cfg.speed_up.enabled || automation.strike || num(me.state)!==2 || !to){autoPilot.watch=null;return false;}
-    var key=to.x+'_'+to.y, now=num(lib.clock && lib.clock.serverTime);
-    if(automation.marchTarget && automation.marchTarget.key===key){autoPilot.watch=null;return false;}
-    var w=autoPilot.watch;
-    if(!w || w.key!==key || w.sent!==autoPilot.sent)w=autoPilot.watch={key:key,sent:autoPilot.sent,seen:{},since:0,spent:0,by:null};
-    var side=num(m && m.getSeasonMapMySideId && m.getSeasonMapMySideId()) || num(me.lId), rate=num(cfg.attack.win_rate)/100 || 0.95;
-    var conf=constants() || {}, speed={cd:Math.max(1,num(conf.MarchSpeedUpCD,30)),min:Math.max(1,num(conf.MarchSpeedUpMinTime,10))};
-    var remain=num(move.arrive)-now, land=now+hurriedSeconds(remain/1000,speed)*1000, by=null, how='';
-    each(data.buildings.get(key)?.members,function(_,id){
-      var role=data.roles.get(id);
-      if(!by && role && num(role.id)!==num(me.id) && [1,3].includes(num(role.state)) && dingThreat(me,role,side,rate)){by=role;how='在场';}
-    });
-    each(data.moveInfos,function(other,id){
-      var role=data.roles.get(id), dest=other && other.to;
-      if(!dest || dest.x+'_'+dest.y!==key || num(role && role.state)!==2 || num(role.id)===num(me.id) || !isMarchVisible(role,id))return;
-      var arrive=num(other.arrive), seen=w.seen[id];
-      if(!seen)seen=w.seen[id]={arrive:arrive,fast:false};
-      if(arrive<seen.arrive-500)seen.fast=true;
-      seen.arrive=arrive;
-      if(by || arrive<=now || !dingThreat(me,role,side,rate))return;
-      if((seen.fast?now+hurriedSeconds((arrive-now)/1000,speed)*1000:arrive)<=land+10000){by=role;how='正飞过去';}
-    });
-    var hold=!!by && remain<=HOLD_FROM_MS && w.spent+(w.since?now-w.since:0)<HOLD_MAX_MS;
-    if(hold!==!!w.since){
-      if(!hold)w.spent+=now-w.since;
-      w.since=hold?now:0;
-      recapSafe(function(){automationEvent('march_hold',{hold:hold,key:key,by:roleBrief(by || w.by,me,side),how:how,remain_ms:Math.round(remain),
-        reason:hold?'目的地有打不过的人':by?'已缓满 60 秒':'威胁已离开',held_ms:Math.round(w.spent)});});
-      autoStatus(hold?'目的地 '+key.replace('_',',')+' 有强敌 '+(by.name || by.id)+'，先不加速':'继续前往 '+key.replace('_',','));
-    }
-    w.by=by;
-    return hold;
-  }
   function strikeSpeedHold(now, lead) {
     var s=automation.strike, me=myRole(), data=mapData(), move=me && data && data.moveInfos && data.moveInfos.get(me.id);
     if(!s || !move || !move.to || move.to.x+'_'+move.to.y!==s.key || !automation.config)return 0;

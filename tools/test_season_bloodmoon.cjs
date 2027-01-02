@@ -414,7 +414,7 @@ async function test(name, fn) { await fn(); console.log('PASS',name); }
     f.api.version='old-fixture';
     await f.run(vm.runInNewContext('(async()=>{'+source+'})()',f.context));
     const updated=f.context.e0e1Season;
-    assert.equal(updated.version,'2027-01-01-bloodmoon-legion-order-v62');assert.notEqual(updated,f.api);
+    assert.equal(updated.version,'2027-01-02-bloodmoon-fight-first-v63');assert.notEqual(updated,f.api);
     assert.equal((await f.run(updated.march())).speed_up.times,1);
     assert.equal((await f.run(updated.speedUp({max_times:1}))).ok,false);
     assert.equal(f.sent.length,1);
@@ -2169,45 +2169,28 @@ async function test(name, fn) { await fn(); console.log('PASS',name); }
     const ok=await run(false);assert(ok.length>=3);assert(ok.every(g=>g>=2052 && g<=2300),'成功后按冷却发：'+ok);
     const no=await run(true);assert(no.length>=3 && no.length<=6);assert(no.at(-1)>=1200,'连续被拒越等越久：'+no);
   });
-  await test('full auto march: stops speeding up while someone I cannot beat is at or heading to the destination',async()=>{
-    // 出发时 3_3 没有威胁；出发后 boss 按 how 出现。remain 是出发后的剩余毫秒。
-    const run=async({how='none',remain=100000,auto={},target=false,power=5000,after,execution}={})=>{
+  await test('full auto march: keeps speeding up even when someone I cannot beat is at the destination',async()=>{
+    for(const execution of [undefined,'predictive']){
       const f=autoFixture();seekMap(f);f.uiCount=1e6;f.data.moveInfos.clear();f.module.getSeasonMapMarchTimeByLength=()=>100;
       const speeds=()=>f.sent.filter(p=>p.fn===f.rpc.moveSpeedUp).length;
-      f.module.startMove=async p=>{f.calls.push(['move',p]);f.me.state=2;f.data.moveInfos.set(1,{to:{...p.to},start:f.context.Date.now(),arrive:f.context.Date.now()+remain});
-        f.data.roles.set(9,{id:9,name:'boss',lId:20,state:how==='there'?1:2,power,planPower:[power],energy:100});
-        if(how==='there')f.data.buildings.get('3_3').members.add(9);
-        if(how==='near')f.data.moveInfos.set(9,{to:{x:3,y:3},start:90000,arrive:f.context.Date.now()+40000});
-        if(how==='slow' || how==='fast')f.data.moveInfos.set(9,{to:{x:3,y:3},start:90000,arrive:f.context.Date.now()+300000});
-        return {err:null};};
-      await f.run(f.api.automationConfigure(autoArgs({gold_reserve:0,...auto},{...(execution?{execution}:{}),speed_up:{enabled:true,max_times:0,interval_seconds:0}})));
-      if(target)await f.run(f.api.target({x:3,y:3}));
-      await advance(f,400);
-      if(how==='fast')f.data.moveInfos.get(9).arrive-=200000;
-      f.signals.marchUpdated.emit();await advance(f,800);
-      const events=async()=>JSON.parse(JSON.stringify((await f.run(f.api.automationEvents())).events)).filter(e=>e.kind==='march_hold').map(e=>e.detail);
-      const out={f,speeds:speeds(),holds:await events()};
-      if(after){await after(f);out.later=speeds();out.laterHolds=await events();}
-      return out;
-    };
-    const holding=async(name,options)=>{const r=await run(options);assert.equal(r.holds.length,1,name);assert.equal(r.holds[0].hold,true,name);assert.equal(r.holds[0].by.name,'boss');return r;};
-    const free=async(name,options)=>{const r=await run(options);assert.equal(r.holds.length,0,name);assert(r.speeds>=1,name+'：照常加速');};
-    await free('目的地没有威胁');
-    const there=await holding('有强敌在场',{how:'there',after:async f=>{f.data.buildings.get('3_3').members.delete(9);await advance(f,1500);}});
-    assert.equal(there.speeds,0,'缓着时不加速');assert(there.later>there.speeds,'他走了就继续加速');assert.equal(there.laterHolds.at(-1).reason,'威胁已离开');
-    await free('预测模式：没有威胁',{execution:'predictive'});
-    const fast=await holding('预测模式：有强敌在场',{how:'there',execution:'predictive',after:async f=>{f.data.buildings.get('3_3').members.delete(9);await advance(f,1500);}});
-    assert.equal(fast.speeds,0);assert(fast.later>0,'预测模式：他走了就继续加速');
-    await holding('正飞过去且快到',{how:'near'});
-    await holding('飞过去的人在加速',{how:'fast'});
-    await free('慢慢飞、没加速、到得很晚',{how:'slow'});
-    await free('打得过的人',{how:'there',power:300});
-    await free('还很远：先照常加速',{how:'there',remain:400000});
-    await free('避战关闭',{how:'there',auto:{avoid:false}});
-    await free('玩家指定的目标',{how:'there',target:true});
-    const long=await run({how:'there',after:f=>advance(f,61000)});
-    assert(long.later>0,'最多缓 60 秒');assert.equal(long.laterHolds.at(-1).reason,'已缓满 60 秒');
-    assert.equal((await long.f.run(long.f.api.automationEvents())).march_target,null,'自己发的长途行军不会被当成手动指定');
+      f.module.startMove=async p=>{f.calls.push(['move',p]);f.me.state=2;f.data.moveInfos.set(1,{to:{...p.to},start:f.context.Date.now(),arrive:f.context.Date.now()+400000});
+        f.data.roles.set(9,{id:9,name:'boss',lId:20,state:1,power:5000,planPower:[5000],energy:100});f.data.buildings.get('3_3').members.add(9);return {err:null};};
+      await f.run(f.api.automationConfigure(autoArgs({gold_reserve:0},{...(execution?{execution}:{}),speed_up:{enabled:true,max_times:0,interval_seconds:0}})));
+      await advance(f,400);f.signals.marchUpdated.emit();await advance(f,800);assert(speeds()>=1);
+      await advance(f,61000);assert.equal((await f.run(f.api.automationEvents())).march_target,null,'自己发的长途行军不会被当成手动指定');
+    }
+  });
+  await test('full auto: fights whoever is beatable here before retreating from a threat; waits for nobody',async()=>{
+    const go=async setup=>{const f=autoFixture();f.me.state=1;f.me.energy=100;f.me.position={x:1,y:1};f.data.moveInfos.clear();
+      f.data.roles.set(9,{id:9,name:'boss',lId:20,state:1,power:5000,planPower:[5000],energy:100});
+      f.data.buildings=new Map([['1_1',{ownerId:20,members:new Set([1,2,9])}],['2_2',{ownerId:10,members:new Set()}]]);
+      f.scene.sourceMap.navPath=(x1,y1,x2,y2)=>[{x:x1,y:y1},{x:x2,y:y2}];
+      f.enemy.state=1;setup(f);await f.run(f.api.automationConfigure(autoArgs()));await advance(f,400);return f;};
+    const moves=f=>f.calls.filter(c=>c[0]==='move').length;
+    const f=await go(()=>{});assert.equal(moves(f),0);assert.equal(f.packets[0].params.targetId,2);
+    f.enemy.state=4;f.data.buildings.get('1_1').members.delete(2);await advance(f,400);assert.equal(moves(f),1,'打完就撤');
+    const late=await go(f=>{f.enemy.state=2;f.data.buildings.get('1_1').members.delete(2);f.data.moveInfos.set(2,{to:{x:1,y:1},start:90000,arrive:120000});});
+    assert.equal(moves(late),1,'能打的人还要等很久：先撤');
   });
   await test('full auto seek: a lone target is discounted against a node with several',async()=>{
     const f=autoFixture();seekMap(f);
