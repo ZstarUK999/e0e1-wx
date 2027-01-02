@@ -594,6 +594,26 @@ def test_match_result_fills_relations_which_last_only_that_day(app, tmp_path, mo
     assert names() == ['丙']
 
 
+def test_legion_table_shows_every_legion_without_scrolling(app, tmp_path, monkeypatch):
+    _use_day(monkeypatch, '2026-12-26')
+    feature = build(FakeTransport(), tmp_path)
+    panel, tree = feature.panel, feature.panel.relations_tree
+    from package.ui.styles import APP_STYLESHEET
+    panel.setStyleSheet(APP_STYLESHEET)
+    panel.resize(900, 1800)
+    panel.show()
+    for count in (3, 7):
+        feature.store.set_bloodmoon({'relations': {'legions': {}}})
+        feature.set_match(_match('2026-12-26', *((30 + i, f'阴司{i}') for i in range(count))))
+        for _ in range(5):
+            app.processEvents()
+        assert tree.topLevelItemCount() == count
+        last = tree.visualItemRect(tree.topLevelItem(count - 1))
+        assert tree.verticalScrollBar().maximum() == 0 and last.bottom() < tree.viewport().height() <= last.bottom() + 4
+        for combo in panel._relation_combos.values():
+            assert combo.height() >= combo.sizeHint().height(), '下拉框里的字不能被裁'
+
+
 def test_dragging_legions_sets_the_attack_order_for_that_day(app, tmp_path, monkeypatch):
     _use_day(monkeypatch, '2026-12-26')
     transport = FakeTransport()

@@ -10,7 +10,7 @@ from decimal import Decimal
 
 LOG = logging.getLogger('plugin_manager.configuration')
 
-from PySide6.QtCore import QSignalBlocker, QTime, QTimer, Qt, Signal
+from PySide6.QtCore import QSignalBlocker, QSize, QTime, QTimer, Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QFrame, QGridLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
     QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QSpinBox, QTimeEdit, QToolButton, QTreeWidget, QTreeWidgetItem,
@@ -948,6 +948,28 @@ class LegionTree(QTreeWidget):
         super().__init__()
         self.setDragDropMode(QTreeWidget.DragDropMode.DragDrop)
         self.setSelectionMode(QTreeWidget.SelectionMode.SingleSelection)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setVerticalScrollMode(QTreeWidget.ScrollMode.ScrollPerPixel)
+        self.setStyleSheet("QTreeWidget::item { padding: 3px 6px; }")   # 与 updateGeometries 里的行高余量一致，留白再大会裁掉下拉框的字
+
+    def updateGeometries(self):
+        """表格自己不滚动：行高放得下关系下拉框，总高度放得下全部阴司。"""
+        super().updateGeometries()   # 先摆好表头，后面才知道它占多高
+        rows = [self.topLevelItem(i) for i in range(self.topLevelItemCount())]
+        for item in rows:
+            combo = self.itemWidget(item, 3)
+            if combo is not None:
+                combo.ensurePolished()
+                size = QSize(0, combo.sizeHint().height() + 6)
+                if item.sizeHint(3) != size:
+                    item.setSizeHint(3, size)
+        # 没有数据时留一行空位。
+        body = sum(self.rowHeight(self.indexFromItem(item)) for item in rows) or self.fontMetrics().height() * 2
+        margins = self.viewportMargins()   # 表头
+        height = margins.top() + margins.bottom() + 2 * self.frameWidth() + body + 2
+        if self.minimumHeight() != height or self.maximumHeight() != height:
+            self.setFixedHeight(height)
+        super().updateGeometries()   # 行高可能刚变过，按最终尺寸重算滚动范围
 
     def _id(self, row: int) -> str:
         return self.topLevelItem(row).data(0, Qt.ItemDataRole.UserRole)
@@ -1296,7 +1318,6 @@ class BloodmoonPanel(QWidget):
         self.relations_tree.setHeaderLabels(["顺序", "阴司", "人数", "关系"])
         self.relations_tree.setToolTip("按住一行上下拖动。顺序用于：自动强攻先找哪一家，以及同一个鼎里先打谁。")
         self.relations_tree.setRootIsDecorated(False)
-        self.relations_tree.setMinimumHeight(120)
         self.relations_tree.reordered.connect(self._order_changed)
         relations_layout.addWidget(self.relations_tree)
         self.relation_order_reset = QPushButton("恢复自动顺序")
