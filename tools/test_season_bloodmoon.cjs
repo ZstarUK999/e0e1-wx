@@ -414,7 +414,7 @@ async function test(name, fn) { await fn(); console.log('PASS',name); }
     f.api.version='old-fixture';
     await f.run(vm.runInNewContext('(async()=>{'+source+'})()',f.context));
     const updated=f.context.e0e1Season;
-    assert.equal(updated.version,'2027-01-02-bloodmoon-fight-first-v69');assert.notEqual(updated,f.api);
+    assert.equal(updated.version,'2027-01-02-bloodmoon-fight-first-v70');assert.notEqual(updated,f.api);
     assert.equal((await f.run(updated.march())).speed_up.times,1);
     assert.equal((await f.run(updated.speedUp({max_times:1}))).ok,false);
     assert.equal(f.sent.length,1);
@@ -1989,6 +1989,20 @@ async function test(name, fn) { await fn(); console.log('PASS',name); }
     const ev=await f.run(f.api.automationEvents());
     return {f,ev,moves:f.calls.filter(c=>c[0]==='move').map(c=>c[1].to.x+'_'+c[1].to.y)};
   }
+  await test('full auto seek: an enemy node is left in two marches, each timed from a standing start',async()=>{
+    const f=autoFixture();seekMap(f);f.uiCount=1e6;f.data.moveInfos.clear();
+    f.data.roles.set(3,{id:3,name:'e3',lId:20,state:1,power:400,planPower:[400],energy:100});
+    const own=()=>({ownerId:10,members:new Set()});
+    f.data.buildings=new Map([['1_1',{ownerId:20,members:new Set([1])}],['2_2',own()],['4_4',own()],['3_3',{ownerId:20,members:new Set([2,3])}]]);
+    // 2_2：2+30 步；4_4：8+8 步。都要先停下再出发。
+    const steps={'1_1>2_2':2,'2_2>3_3':30,'1_1>4_4':8,'4_4>3_3':8};
+    f.scene.sourceMap.navPath=(x1,y1,x2,y2)=>{const n=steps[x1+'_'+y1+'>'+x2+'_'+y2];
+      return n?Array.from({length:n+1},(_,i)=>i?{x:x2,y:y2}:{x:x1,y:y1}):[];};
+    f.module.getSeasonMapMarchTimeByLength=n=>n;
+    await f.run(f.api.automationConfigure(autoArgs({gold_reserve:0},{speed_up:{enabled:true,max_times:0,interval_seconds:0}})));await advance(f,400);
+    const plan=JSON.parse(JSON.stringify((await f.run(f.api.automationEvents())).events)).find(e=>e.kind==='auto_plan').detail;
+    assert.equal(plan.key,'3_3');assert.equal(plan.leg,'home');assert.deepEqual(plan.dest,{x:4,y:4});assert.equal(plan.seconds,17,'8+8 秒再加 1 秒中转');
+  });
   await test('full auto seek: skips a far node with one or two people left',async()=>{
     const go=async steps=>{const f=autoFixture();seekMap(f);f.uiCount=1e6;f.data.moveInfos.clear();f.module.getSeasonMapMarchTimeByLength=()=>steps;
       await f.run(f.api.automationConfigure(autoArgs({gold_reserve:0},{speed_up:{enabled:true,max_times:0,interval_seconds:0}})));

@@ -16,7 +16,7 @@
 //   · 仅显示客户端已同步数据，不改角色状态；提前窗口允许请求，由服务端判定开战资格。
 
 await (async function () {
-  var g = globalThis, VERSION = '2027-01-02-bloodmoon-fight-first-v69', restored = null;
+  var g = globalThis, VERSION = '2027-01-02-bloodmoon-fight-first-v70', restored = null;
   if (g.e0e1Season) {
     if (g.e0e1Season.version === VERSION) return;
     var previous = await g.e0e1Season.diagnose();
@@ -2793,7 +2793,7 @@ await (async function () {
 
   // ── 全自动：复活、低耐力、避战、寻敌（攻击仍由 attackTick 负责）──
   var autoPilot={timer:null,epoch:-1,status:'未启用',lastSend:{},manual:false,busy:false,rejected:{},noKillSince:0,noKillNotified:false,sent:0,seek:null,lastLook:-Infinity,farSince:0,cut:{},trapSince:0,risk:'',marchFails:0,marchAfter:0,storms:[],stormSkip:{},rank:[]};
-  var AUTO_REJECT_MS=30000, AUTO_STARVE_ENERGY=50, AUTO_STARVE_MS=20000, AUTO_SHORT_WAIT=5, AUTO_STAY_WAIT=20, MAIN_NEAR=6, MAIN_MIDDLE=12, MAIN_FAR_MS=10000, SINGLE_TARGET=0.5, HOME_LEG=0.5, MIN_SEEK=0.025, GUARD_FIGHT=6, FALL_SECONDS=20, TRAP_MS=10000, CUT_MS=15000;
+  var AUTO_REJECT_MS=30000, AUTO_STARVE_ENERGY=50, AUTO_STARVE_MS=20000, AUTO_SHORT_WAIT=5, AUTO_STAY_WAIT=20, MAIN_NEAR=6, MAIN_MIDDLE=12, MAIN_FAR_MS=10000, SINGLE_TARGET=0.5, MIN_SEEK=0.025, GUARD_FIGHT=6, FALL_SECONDS=20, TRAP_MS=10000, CUT_MS=15000;
   // 自动强攻：营地里的人 1 分钟后大多还在，不按驻留时间打折；每多一个强敌收益打八折；赶到时预计至少还剩 1 人才去。
   var CAMP_STAY=0.9, STORM_RISK=0.8, STORM_LEFT=1, STORM_MISSES=2;
   // 本脚本发出的行军目的地；不在这里的行军就是玩家在游戏里手动点的。
@@ -2900,6 +2900,10 @@ await (async function () {
       t+=speed.cd;rem-=speed.cd;
     }
     return t+rem;
+  }
+  // 先回己方鼎再出发：两次行军，中间落地、重新发令约 1 秒。
+  function twoLegSeconds(m, me, first, second, speed) {
+    return travelSeconds(m,me,first,speed)+1+travelSeconds(m,me,second,speed);
   }
   function pathTo(source, from, to) {
     try {
@@ -3102,19 +3106,21 @@ await (async function () {
       if(!/鼎$/.test(String(name || '')) && !own && !camp)return;
       var to=nodePos(building,key);if(!to)return;
       look.nodes++;
-      var path=pathTo(source,origin,to), first=path, steps=path?path.length-1:0;
+      var path=pathTo(source,origin,to), first=path, steps=path?path.length-1:0, legs=0;
       if(!path && onEnemy && !own){
         // Two legs: back to one of our nodes, then out. Only the first leg is sent now.
+        // 两段是两次行军，各自从头加速，所以时间分开算再相加，按总时间最短挑中转点。
         homes.forEach(function(home){
-          var a=pathTo(source,origin,home.pos);if(!a)return;
+          if(home.path===undefined)home.path=pathTo(source,origin,home.pos);
+          var a=home.path;if(!a)return;
           var b=pathTo(source,home.pos,to);if(!b)return;
-          var total=a.length-1+b.length-1;
-          if(!first || total<steps){first=a;steps=total;}
+          var sum=twoLegSeconds(m,me,a.length-1,b.length-1,speed);
+          if(!first || sum<legs){first=a;steps=a.length-1+b.length-1;legs=sum;}
         });
       }
       if(!first){look.no_path++;return;}
       if(!speed && steps>2){look.too_far++;return;}
-      var seconds=travelSeconds(m,me,steps,speed), arriveAt=now+seconds*1000;
+      var seconds=path?travelSeconds(m,me,steps,speed):legs, arriveAt=now+seconds*1000;
       var node=assessNode(key,building,data,me,side,args,arriveAt,!ownOnly);
       if(storming && (node.threat || camp) && node.threats<=au.storm_threats && node.kills>=au.storm_kills && node.left>=STORM_LEFT){
         var storm={key:key,to:to,legion:node.legion,threats:node.threats,kills:node.kills,left:Math.round(node.left*10)/10,camp:camp,
@@ -3124,7 +3130,7 @@ await (async function () {
       if(camp)return;
       if(node.threat){look.threat++;if(look.threats.length<3)look.threats.push({key:key,by:node.by});return;}
       if(!ownOnly && node.value<=0){if(node.taken)look.guarded.push(key);else look.nobody++;return;}
-      var score=ownOnly?(node.value+0.01)/(seconds+5):node.rate*(node.kills===1?SINGLE_TARGET:1)*(first!==path?HOME_LEG:1), tier=mainTier(anchor,to);
+      var score=ownOnly?(node.value+0.01)/(seconds+5):node.rate*(node.kills===1?SINGLE_TARGET:1), tier=mainTier(anchor,to);
       // 没设主攻、且能加速时，又远又只剩一两个人的鼎不去：飞到多半已经空了，不如原地等下一批。
       if(!ownOnly && !anchor && speed && node.value>0 && score<MIN_SEEK){look.thin.push(key);return;}
       look.ok.push({key:key,score:Math.round(score*10000)/10000,kills:node.kills,taken:node.taken,seconds:Math.round(seconds),tier:tier,wait:Math.round(node.wait),steps:steps});
@@ -3396,15 +3402,15 @@ await (async function () {
     var source=currentMarchScene()?.sourceMap, origin=me.position;
     if(!source || typeof source.navPath!=='function' || !origin)return null;
     var path=pathTo(source,origin,to);
-    if(path)return {path:path,dest:to,steps:path.length-1,leg:'direct'};
-    var best=null;
+    var speed=speedPlan(), best=null;
+    if(path)return {path:path,dest:to,seconds:travelSeconds(m,me,path.length-1,speed),leg:'direct'};
     data.buildings.forEach(function(building,key){
       var home=nodePos(building,key);
       if(!home || num(building && building.ownerId)!==side || key===origin.x+'_'+origin.y)return;
       var a=pathTo(source,origin,home), b=a && pathTo(source,home,to);
       if(!b)return;
-      var steps=a.length-1+b.length-1;
-      if(!best || steps<best.steps)best={path:a,dest:home,steps:steps,leg:'home'};
+      var seconds=twoLegSeconds(m,me,a.length-1,b.length-1,speed);
+      if(!best || seconds<best.seconds)best={path:a,dest:home,seconds:seconds,leg:'home'};
     });
     return best;
   }
@@ -3421,7 +3427,7 @@ await (async function () {
     if(!route){autoPilot.targetBlocked=true;return false;}
     autoPilot.targetBlocked=false;
     await autoMarch(m,me,{key:t.key,to:{x:t.x,y:t.y},dest:route.dest,path:route.path,
-      seconds:travelSeconds(m,me,route.steps,speedPlan()),leg:route.leg},'前往指定目标');
+      seconds:route.seconds,leg:route.leg},'前往指定目标');
     return true;
   }
   // 撞死：找一个能稳赢我的敌人所在节点（2 步内），没有就返回 null（改为主动复活）。
