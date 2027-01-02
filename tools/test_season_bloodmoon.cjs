@@ -414,7 +414,7 @@ async function test(name, fn) { await fn(); console.log('PASS',name); }
     f.api.version='old-fixture';
     await f.run(vm.runInNewContext('(async()=>{'+source+'})()',f.context));
     const updated=f.context.e0e1Season;
-    assert.equal(updated.version,'2027-01-02-bloodmoon-fight-first-v63');assert.notEqual(updated,f.api);
+    assert.equal(updated.version,'2027-01-02-bloodmoon-fight-first-v65');assert.notEqual(updated,f.api);
     assert.equal((await f.run(updated.march())).speed_up.times,1);
     assert.equal((await f.run(updated.speedUp({max_times:1}))).ok,false);
     assert.equal(f.sent.length,1);
@@ -2097,13 +2097,14 @@ async function test(name, fn) { await fn(); console.log('PASS',name); }
     assert.deepEqual((await run({guard:600,relations:{legions:{},default:'enemy',priority:'weighted',neutral_weight:50,ally_threat:true,ally_cover:false}})).to,['3_3'],'关掉开关：不看自己人');
   });
   // 我在敌方鼎 5_5；唯一出口是己方 4_4，再往后是己方 2_2；另有己方 6_6 只在 twoDoors 时相邻。
-  async function exitCase({trapped=false,falling=false,raided=false,boss=false,twoDoors=false,free=3,auto={},reject=false,prey=false,wait=400}={}){
+  async function exitCase({trapped=false,falling=false,raided=false,boss=false,twoDoors=false,free=3,auto={},reject=false,prey=false,here=false,wait=400}={}){
     const f=autoFixture();f.me.state=1;f.me.energy=100;f.me.position={x:5,y:5};f.me.reTimes=0;f.enemy.state=4;
     (await f.context.System.import('chunks:///_virtual/configs.ts')).SeasonConstantCfg.config.ReviveCountFree=free;
     const own=(...ids)=>({ownerId:10,members:new Set(ids),curHP:1000,maxHP:1000});
     f.data.buildings=new Map([['5_5',{ownerId:20,members:new Set([1])}],['4_4',own()],['2_2',own()],['6_6',own()],['8_8',{ownerId:20,members:new Set()}]]);
     const add=(id,node,power,state=1)=>{f.data.roles.set(id,{id,name:'r'+id,lId:20,state,power,planPower:[power],energy:100});if(node)f.data.buildings.get(node).members.add(id);};
     if(prey)add(5,'8_8',400);
+    if(here)add(6,'5_5',300);
     f.scene.sourceMap.navPath=(x1,y1,x2,y2)=>{
       const from=x1+'_'+y1,to=x2+'_'+y2,p=(...keys)=>keys.map(k=>({x:Number(k[0]),y:Number(k[2])}));
       if(from!=='5_5')return to==='4_4' && from==='8_8' || from==='4_4'?p(from,to):[];
@@ -2140,6 +2141,7 @@ async function test(name, fn) { await fn(); console.log('PASS',name); }
     const cut=await exitCase({falling:true});
     assert.equal(cut.before,0);assert(['2_2','6_6'].includes(cut.calls[0]),'撤到不会失守的己方鼎：'+cut.calls);assert.equal(cut.risk[0].risk,'cut');
     assert(['2_2','6_6'].includes((await exitCase({raided:true})).calls[0]),'唯一出口正在被打');
+    assert.deepEqual((await exitCase({falling:true,here:true})).calls.filter(c=>c!=='attack' && /_/.test(c)),[],'身边有人可杀：先打，不撤');
     assert.deepEqual((await exitCase({falling:true,twoDoors:true})).calls,[],'还有另一个稳固出口：不用撤');
     assert.deepEqual((await exitCase({falling:true,auto:{avoid:false}})).calls,[],'避战关闭：不撤');
   });

@@ -16,7 +16,7 @@
 //   · 仅显示客户端已同步数据，不改角色状态；提前窗口允许请求，由服务端判定开战资格。
 
 await (async function () {
-  var g = globalThis, VERSION = '2027-01-02-bloodmoon-fight-first-v63', restored = null;
+  var g = globalThis, VERSION = '2027-01-02-bloodmoon-fight-first-v65', restored = null;
   if (g.e0e1Season) {
     if (g.e0e1Season.version === VERSION) return;
     var previous = await g.e0e1Season.diagnose();
@@ -3240,7 +3240,8 @@ await (async function () {
       }
       if(!spot.kills){automation.autoTarget=null;autoStatus('四周都不是己方领地，走不了，等己方打通');return;}
     }
-    if(exits && exits.cut && au.avoid){
+    // 退路快断也一样：有人可杀就先打，没人可打才撤。
+    if(exits && exits.cut && au.avoid && !spot.kills){
       var away=planSeek(m,me,data,side,args,'exit');
       if(away){await autoMarch(m,me,away,'退路快断，先撤');return;}
     }
