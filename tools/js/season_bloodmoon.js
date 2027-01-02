@@ -16,7 +16,7 @@
 //   · 仅显示客户端已同步数据，不改角色状态；提前窗口允许请求，由服务端判定开战资格。
 
 await (async function () {
-  var g = globalThis, VERSION = '2027-01-02-bloodmoon-fight-first-v68', restored = null;
+  var g = globalThis, VERSION = '2027-01-02-bloodmoon-fight-first-v69', restored = null;
   if (g.e0e1Season) {
     if (g.e0e1Season.version === VERSION) return;
     var previous = await g.e0e1Season.diagnose();
@@ -2793,7 +2793,7 @@ await (async function () {
 
   // ── 全自动：复活、低耐力、避战、寻敌（攻击仍由 attackTick 负责）──
   var autoPilot={timer:null,epoch:-1,status:'未启用',lastSend:{},manual:false,busy:false,rejected:{},noKillSince:0,noKillNotified:false,sent:0,seek:null,lastLook:-Infinity,farSince:0,cut:{},trapSince:0,risk:'',marchFails:0,marchAfter:0,storms:[],stormSkip:{},rank:[]};
-  var AUTO_REJECT_MS=30000, AUTO_STARVE_ENERGY=50, AUTO_STARVE_MS=20000, AUTO_SHORT_WAIT=5, AUTO_STAY_WAIT=20, MAIN_NEAR=6, MAIN_MIDDLE=12, MAIN_FAR_MS=10000, SINGLE_TARGET=0.5, GUARD_FIGHT=6, FALL_SECONDS=20, TRAP_MS=10000, CUT_MS=15000;
+  var AUTO_REJECT_MS=30000, AUTO_STARVE_ENERGY=50, AUTO_STARVE_MS=20000, AUTO_SHORT_WAIT=5, AUTO_STAY_WAIT=20, MAIN_NEAR=6, MAIN_MIDDLE=12, MAIN_FAR_MS=10000, SINGLE_TARGET=0.5, HOME_LEG=0.5, MIN_SEEK=0.025, GUARD_FIGHT=6, FALL_SECONDS=20, TRAP_MS=10000, CUT_MS=15000;
   // 自动强攻：营地里的人 1 分钟后大多还在，不按驻留时间打折；每多一个强敌收益打八折；赶到时预计至少还剩 1 人才去。
   var CAMP_STAY=0.9, STORM_RISK=0.8, STORM_LEFT=1, STORM_MISSES=2;
   // 本脚本发出的行军目的地；不在这里的行军就是玩家在游戏里手动点的。
@@ -3083,7 +3083,7 @@ await (async function () {
     if(!source || typeof source.navPath!=='function' || !origin)return null;
     var now=num(lib.clock && lib.clock.serverTime), speed=speedPlan(), here=origin.x+'_'+origin.y;
     var hereBuilding=data.buildings.get(here), onEnemy=hereBuilding && num(hereBuilding.ownerId)!==side;
-    var anchor=automation.mainTarget, best=null, homes=[], look={main:anchor && anchor.key,nodes:0,rejected:0,no_path:0,too_far:0,threat:0,nobody:0,guarded:[],ok:[],threats:[],storms:[]};
+    var anchor=automation.mainTarget, best=null, homes=[], look={main:anchor && anchor.key,nodes:0,rejected:0,no_path:0,too_far:0,threat:0,nobody:0,guarded:[],thin:[],ok:[],threats:[],storms:[]};
     var au=automation.config && automation.config.auto, storming=!ownOnly && !!au && au.storm;
     if(!ownOnly){autoPilot.seek=look;autoPilot.storms=[];}
     data.buildings.forEach(function(building,key){
@@ -3124,7 +3124,9 @@ await (async function () {
       if(camp)return;
       if(node.threat){look.threat++;if(look.threats.length<3)look.threats.push({key:key,by:node.by});return;}
       if(!ownOnly && node.value<=0){if(node.taken)look.guarded.push(key);else look.nobody++;return;}
-      var score=ownOnly?(node.value+0.01)/(seconds+5):node.rate*(node.kills===1?SINGLE_TARGET:1), tier=mainTier(anchor,to);
+      var score=ownOnly?(node.value+0.01)/(seconds+5):node.rate*(node.kills===1?SINGLE_TARGET:1)*(first!==path?HOME_LEG:1), tier=mainTier(anchor,to);
+      // 没设主攻、且能加速时，又远又只剩一两个人的鼎不去：飞到多半已经空了，不如原地等下一批。
+      if(!ownOnly && !anchor && speed && node.value>0 && score<MIN_SEEK){look.thin.push(key);return;}
       look.ok.push({key:key,score:Math.round(score*10000)/10000,kills:node.kills,taken:node.taken,seconds:Math.round(seconds),tier:tier,wait:Math.round(node.wait),steps:steps});
       // 先比离主攻的远近，同一档里再比收益；避战撤离也一样，不会一口气退到地图另一头。
       if(!best || tier<best.tier || tier===best.tier && score>best.score)best={tier:tier,key:key,to:to,path:first,steps:steps,seconds:seconds,score:score,kills:node.kills,
@@ -3300,7 +3302,7 @@ await (async function () {
       automationEvent('auto_no_target',{server_time:clockNow(),energy:energy,here:here,threat:roleBrief(spot.by,me,side),seek:seekBrief(me,side)},'WARNING');
     }
     var countdown=energy<AUTO_STARVE_ENERGY && !(guarded && freeRevives(me)<=0)?'，'+Math.max(0,Math.ceil((AUTO_STARVE_MS-idle)/1000))+' 秒后执行兜底':'';
-    autoStatus((autoPilot.targetBlocked && automation.marchTarget?'指定目标暂不可行军；':'')+(guarded?'剩下 '+guarded+' 个鼎有自己人能打，等新目标':'找不到可杀的人')+'（耐力 '+energy+'）'+countdown);
+    autoStatus((autoPilot.targetBlocked && automation.marchTarget?'指定目标暂不可行军；':'')+(guarded?'剩下 '+guarded+' 个鼎有自己人能打，等新目标':autoPilot.seek && autoPilot.seek.thin.length?'别处人太少，飞过去多半扑空，等更好的目标':'找不到可杀的人')+'（耐力 '+energy+'）'+countdown);
   }
   function freeRevives(me) { return num((constants() || {}).ReviveCountFree)-num(me.reTimes); }
   // 低耐力兜底：按配置去撞强敌，或主动复活（复活后耐力补满）。丹到上限时不处理，由玩家手动决定。

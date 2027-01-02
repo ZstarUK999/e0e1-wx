@@ -414,7 +414,7 @@ async function test(name, fn) { await fn(); console.log('PASS',name); }
     f.api.version='old-fixture';
     await f.run(vm.runInNewContext('(async()=>{'+source+'})()',f.context));
     const updated=f.context.e0e1Season;
-    assert.equal(updated.version,'2027-01-02-bloodmoon-fight-first-v68');assert.notEqual(updated,f.api);
+    assert.equal(updated.version,'2027-01-02-bloodmoon-fight-first-v69');assert.notEqual(updated,f.api);
     assert.equal((await f.run(updated.march())).speed_up.times,1);
     assert.equal((await f.run(updated.speedUp({max_times:1}))).ok,false);
     assert.equal(f.sent.length,1);
@@ -1901,7 +1901,7 @@ async function test(name, fn) { await fn(); console.log('PASS',name); }
     f.module.confirmEnter=()=>{calls.push(['enter']);return Promise.resolve(true);};
     f.module.rebirth=()=>{calls.push(['rebirth']);return Promise.resolve(true);};
     f.module.startMove=p=>{calls.push(['move',p]);return Promise.resolve({err:null});};
-    f.module.getSeasonMapMarchTimeByLength=steps=>steps*20;
+    f.module.getSeasonMapMarchTimeByLength=steps=>steps*5;
     return {...f,calls};
   }
   const autoArgs=(auto={},extra={})=>autoConfig({win_rate:95},{enabled:false},{profile:'auto',auto:{pill_limit:2,...auto},...extra});
@@ -1989,6 +1989,13 @@ async function test(name, fn) { await fn(); console.log('PASS',name); }
     const ev=await f.run(f.api.automationEvents());
     return {f,ev,moves:f.calls.filter(c=>c[0]==='move').map(c=>c[1].to.x+'_'+c[1].to.y)};
   }
+  await test('full auto seek: skips a far node with one or two people left',async()=>{
+    const go=async steps=>{const f=autoFixture();seekMap(f);f.uiCount=1e6;f.data.moveInfos.clear();f.module.getSeasonMapMarchTimeByLength=()=>steps;
+      await f.run(f.api.automationConfigure(autoArgs({gold_reserve:0},{speed_up:{enabled:true,max_times:0,interval_seconds:0}})));
+      await advance(f,400);return {moves:f.calls.filter(c=>c[0]==='move').length,status:(await f.run(f.api.automationEvents())).auto.status};};
+    assert.equal((await go(5)).moves,1,'近的单人照去');
+    const far=await go(60);assert.equal(far.moves,0);assert.match(far.status,/别处人太少/);
+  });
   await test('full auto: does not sit waiting for a slow flyer when another kill is quicker',async()=>{
     const slow=await waitCase(24);
     assert.deepEqual(slow.moves,['3_3']);assert.match(slow.ev.auto.status,/^等人太慢，改去寻敌/);
@@ -2174,7 +2181,7 @@ async function test(name, fn) { await fn(); console.log('PASS',name); }
   });
   await test('full auto march: keeps speeding up even when someone I cannot beat is at the destination',async()=>{
     for(const execution of [undefined,'predictive']){
-      const f=autoFixture();seekMap(f);f.uiCount=1e6;f.data.moveInfos.clear();f.module.getSeasonMapMarchTimeByLength=()=>100;
+      const f=autoFixture();seekMap(f);f.uiCount=1e6;f.data.moveInfos.clear();f.module.getSeasonMapMarchTimeByLength=()=>5;
       const speeds=()=>f.sent.filter(p=>p.fn===f.rpc.moveSpeedUp).length;
       f.module.startMove=async p=>{f.calls.push(['move',p]);f.me.state=2;f.data.moveInfos.set(1,{to:{...p.to},start:f.context.Date.now(),arrive:f.context.Date.now()+400000});
         f.data.roles.set(9,{id:9,name:'boss',lId:20,state:1,power:5000,planPower:[5000],energy:100});f.data.buildings.get('3_3').members.add(9);return {err:null};};
