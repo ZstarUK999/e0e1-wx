@@ -16,7 +16,7 @@
 //   · 仅显示客户端已同步数据，不改角色状态；提前窗口允许请求，由服务端判定开战资格。
 
 await (async function () {
-  var g = globalThis, VERSION = '2027-01-02-bloodmoon-fight-first-v67', restored = null;
+  var g = globalThis, VERSION = '2027-01-02-bloodmoon-fight-first-v68', restored = null;
   if (g.e0e1Season) {
     if (g.e0e1Season.version === VERSION) return;
     var previous = await g.e0e1Season.diagnose();
@@ -2793,7 +2793,7 @@ await (async function () {
 
   // ── 全自动：复活、低耐力、避战、寻敌（攻击仍由 attackTick 负责）──
   var autoPilot={timer:null,epoch:-1,status:'未启用',lastSend:{},manual:false,busy:false,rejected:{},noKillSince:0,noKillNotified:false,sent:0,seek:null,lastLook:-Infinity,farSince:0,cut:{},trapSince:0,risk:'',marchFails:0,marchAfter:0,storms:[],stormSkip:{},rank:[]};
-  var AUTO_REJECT_MS=30000, AUTO_STARVE_ENERGY=50, AUTO_STARVE_MS=20000, AUTO_SHORT_WAIT=5, MAIN_NEAR=6, MAIN_MIDDLE=12, MAIN_FAR_MS=10000, SINGLE_TARGET=0.5, GUARD_FIGHT=6, FALL_SECONDS=20, TRAP_MS=10000, CUT_MS=15000;
+  var AUTO_REJECT_MS=30000, AUTO_STARVE_ENERGY=50, AUTO_STARVE_MS=20000, AUTO_SHORT_WAIT=5, AUTO_STAY_WAIT=20, MAIN_NEAR=6, MAIN_MIDDLE=12, MAIN_FAR_MS=10000, SINGLE_TARGET=0.5, GUARD_FIGHT=6, FALL_SECONDS=20, TRAP_MS=10000, CUT_MS=15000;
   // 自动强攻：营地里的人 1 分钟后大多还在，不按驻留时间打折；每多一个强敌收益打八折；赶到时预计至少还剩 1 人才去。
   var CAMP_STAY=0.9, STORM_RISK=0.8, STORM_LEFT=1, STORM_MISSES=2;
   // 本脚本发出的行军目的地；不在这里的行军就是玩家在游戏里手动点的。
@@ -3247,8 +3247,8 @@ await (async function () {
     }
     // 有没有可杀的人：本节点能杀，或者寻敌找得到。
     autoPilot.seek=null;autoPilot.storms=[];
-    // 身边的人马上能打就留下；要等他慢慢飞过来，就和去别处的单位时间收益比，别处更划算就走。
-    var waiting=spot.kills>0 && spot.wait>AUTO_SHORT_WAIT;
+    // 身边的人 20 秒内能打就留下（去别处一趟通常也要 12～20 秒，到了还常常扑空）；要等更久，就和去别处的单位时间收益比，别处更划算就走。
+    var waiting=spot.kills>0 && spot.wait>AUTO_STAY_WAIT;
     var plan=exits && exits.trapped || (spot.kills>0 && !waiting) || !au.seek?null:pickSeek(m,me,data,side,args);
     var spotTier=waiting && plan?mainTier(automation.mainTarget,me.position):0;
     var leave=!!plan && waiting && (plan.tier<spotTier || plan.tier===spotTier && plan.score>spot.rate);
@@ -3273,7 +3273,7 @@ await (async function () {
     }
     // 身边有人马上能打就先打，不急着躲：多杀一个比少死一次划算。没人可打时才撤。
     // 能打的人比强敌先到，也留下来先把他拖进对战；打完这一局再重新判断。
-    if(au.avoid && spot.threat && (!spot.kills || waiting && spot.wait>=spot.threatWait)){
+    if(au.avoid && spot.threat && (!spot.kills || spot.wait>AUTO_SHORT_WAIT && spot.wait>=spot.threatWait)){
       var safe=planSeek(m,me,data,side,args,true) || retreatRoute(m,me);
       // 兜底路线也要真走得通、没被服务器拒过，否则会一直重发同一条。
       if(safe && !safe.key && (marchRejected(safe.to.x+'_'+safe.to.y) || !pathTo(currentMarchScene()?.sourceMap,me.position,safe.to)))safe=null;
@@ -3285,7 +3285,7 @@ await (async function () {
       startStorm(m,storm,base);
       if(await strikeStep(m,me,data,side,cfg,spot))return;
     }
-    if(spot.kills>0 && !leave){automation.autoTarget=null;autoPilot.farSince=0;autoStatus((autoPilot.targetBlocked && automation.marchTarget?'指定目标暂不可行军；':'')+'本节点可杀 '+spot.kills+' 人'+(waiting?'，等人飞来（约 '+Math.ceil(spot.wait/5)*5+' 秒内）':''));return;}
+    if(spot.kills>0 && !leave){automation.autoTarget=null;autoPilot.farSince=0;autoStatus((autoPilot.targetBlocked && automation.marchTarget?'指定目标暂不可行军；':'')+'本节点可杀 '+spot.kills+' 人'+(spot.wait>AUTO_SHORT_WAIT?'，等人飞来（约 '+Math.ceil(spot.wait/5)*5+' 秒内）':''));return;}
     if(!au.seek){autoStatus('待命（寻敌已关闭）');return;}
     if(plan && plan.tier===2){
       // 主攻附近暂时没人可打：先等 10 秒看有没有新目标，仍没有才跨图。

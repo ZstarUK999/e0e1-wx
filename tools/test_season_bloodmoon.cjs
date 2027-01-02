@@ -414,7 +414,7 @@ async function test(name, fn) { await fn(); console.log('PASS',name); }
     f.api.version='old-fixture';
     await f.run(vm.runInNewContext('(async()=>{'+source+'})()',f.context));
     const updated=f.context.e0e1Season;
-    assert.equal(updated.version,'2027-01-02-bloodmoon-fight-first-v67');assert.notEqual(updated,f.api);
+    assert.equal(updated.version,'2027-01-02-bloodmoon-fight-first-v68');assert.notEqual(updated,f.api);
     assert.equal((await f.run(updated.march())).speed_up.times,1);
     assert.equal((await f.run(updated.speedUp({max_times:1}))).ok,false);
     assert.equal(f.sent.length,1);
@@ -1990,13 +1990,14 @@ async function test(name, fn) { await fn(); console.log('PASS',name); }
     return {f,ev,moves:f.calls.filter(c=>c[0]==='move').map(c=>c[1].to.x+'_'+c[1].to.y)};
   }
   await test('full auto: does not sit waiting for a slow flyer when another kill is quicker',async()=>{
-    const slow=await waitCase(20);
+    const slow=await waitCase(24);
     assert.deepEqual(slow.moves,['3_3']);assert.match(slow.ev.auto.status,/^等人太慢，改去寻敌/);
     const plan=JSON.parse(JSON.stringify(slow.ev.events)).find(e=>e.kind==='auto_plan').detail;
-    assert.equal(plan.stay.wait,20);assert(plan.score>plan.stay.rate);
+    assert.equal(plan.stay.wait,24);assert(plan.score>plan.stay.rate);
     const soon=await waitCase(4);
     assert.deepEqual(soon.moves,[],'几秒内就到：留下来打');assert.match(soon.ev.auto.status,/本节点可杀 1 人$/);
-    const costly=await waitCase(8,{steps:40});
+    for(const eta of [8,18]){const near=await waitCase(eta);assert.deepEqual(near.moves,[],'20 秒内能打到：等他');assert.match(near.ev.auto.status,/等人飞来/);}
+    const costly=await waitCase(24,{steps:400});
     assert.deepEqual(costly.moves,[],'去别处更慢：留下来等');assert.match(costly.ev.auto.status,/等人飞来/);
     const only=await waitCase(20,{far:false});
     assert.deepEqual(only.moves,[],'没有别的目标：等他');
