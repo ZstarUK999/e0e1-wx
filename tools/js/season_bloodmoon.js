@@ -16,7 +16,7 @@
 //   · 仅显示客户端已同步数据，不改角色状态；提前窗口允许请求，由服务端判定开战资格。
 
 await (async function () {
-  var g = globalThis, VERSION = '2027-01-02-bloodmoon-fight-first-v65', restored = null;
+  var g = globalThis, VERSION = '2027-01-02-bloodmoon-fight-first-v67', restored = null;
   if (g.e0e1Season) {
     if (g.e0e1Season.version === VERSION) return;
     var previous = await g.e0e1Season.diagnose();
@@ -2939,7 +2939,7 @@ await (async function () {
   // Threats and kills at one node, relative to the time I would arrive there (server ms).
   // `seeking`: I am choosing where to go, so enemies our own side will finish first do not count.
   function assessNode(key, building, data, me, side, args, arriveAt, seeking) {
-    var rate=num(args.win_rate)/100 || 0.95, cfg=relationConfig() || {}, out={value:0,threat:false,by:null,kills:0,allies:0,rate:0,wait:0,taken:0,threats:0,left:0,legion:0}, chances=[], guards=[];
+    var rate=num(args.win_rate)/100 || 0.95, cfg=relationConfig() || {}, out={value:0,threat:false,by:null,kills:0,allies:0,rate:0,wait:0,threatWait:Infinity,taken:0,threats:0,left:0,legion:0}, chances=[], guards=[];
     var now=num(lib.clock && lib.clock.serverTime), travel=Math.max(0,(arriveAt-now)/1000), m=module_();
     var stay=seeking && isCamp(building) && num(building.ownerId)!==side?CAMP_STAY:stayProbability(travel);
     each(building.members,function(_,id){
@@ -2947,7 +2947,7 @@ await (async function () {
       if(!role || num(role.id)===num(me.id) || ![1,3].includes(num(role.state)))return;
       var rel=relationOf(role.lId,side);
       if(rel==='self' || rel==='ally'){if(rel==='self'){guards.push({role:role,at:0});if(unflaggedPower(role)>=unflaggedPower(me))out.allies++;}}
-      if(dingThreat(me,role,side,rate)){out.threat=true;out.threats++;out.by=out.by || role;return;}
+      if(dingThreat(me,role,side,rate)){out.threat=true;out.threatWait=0;out.threats++;out.by=out.by || role;return;}
       if(rel==='self' || !targetEligible(me,role,args,side))return;
       var weight=rel==='neutral'?(cfg.priority==='strict'?0.01:num(cfg.neutral_weight,50)/100):1;
       // 正在打别人的，要等那一局结束才能动手。
@@ -2960,7 +2960,7 @@ await (async function () {
       if(!to || to.x+'_'+to.y!==key || num(role && role.state)!==2 || num(role.id)===num(me.id) || !isMarchVisible(role,id))return;
       var arrive=num(move.arrive), rel=relationOf(role.lId,side);
       if(rel==='self'){if(arrive<=arriveAt){guards.push({role:role,at:Math.max(0,(arrive-now)/1000)});if(unflaggedPower(role)>=unflaggedPower(me))out.allies++;}return;}
-      if(dingThreat(me,role,side,rate)){if(arrive<=arriveAt+10000){out.threat=true;out.threats++;out.by=out.by || role;}return;}
+      if(dingThreat(me,role,side,rate)){if(arrive<=arriveAt+10000){out.threat=true;out.threatWait=Math.min(out.threatWait,Math.max(0,(arrive-arriveAt)/1000));out.threats++;out.by=out.by || role;}return;}
       if(!targetEligible(me,role,args,side) || arrive>arriveAt+25000)return;
       var weight=rel==='neutral'?(cfg.priority==='strict'?0.01:num(cfg.neutral_weight,50)/100):1;
       out.kills++;out.value+=0.8*weight;chances.push({at:Math.max(travel,(arrive-now)/1000),value:0.8*weight,stay:0.8,role:role});
@@ -3272,7 +3272,8 @@ await (async function () {
       await lowEnergyFallback(m,me,data,side,args,au,energy);return;
     }
     // 身边有人马上能打就先打，不急着躲：多杀一个比少死一次划算。没人可打时才撤。
-    if(au.avoid && spot.threat && (!spot.kills || waiting)){
+    // 能打的人比强敌先到，也留下来先把他拖进对战；打完这一局再重新判断。
+    if(au.avoid && spot.threat && (!spot.kills || waiting && spot.wait>=spot.threatWait)){
       var safe=planSeek(m,me,data,side,args,true) || retreatRoute(m,me);
       // 兜底路线也要真走得通、没被服务器拒过，否则会一直重发同一条。
       if(safe && !safe.key && (marchRejected(safe.to.x+'_'+safe.to.y) || !pathTo(currentMarchScene()?.sourceMap,me.position,safe.to)))safe=null;

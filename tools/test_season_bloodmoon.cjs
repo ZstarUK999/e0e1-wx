@@ -414,7 +414,7 @@ async function test(name, fn) { await fn(); console.log('PASS',name); }
     f.api.version='old-fixture';
     await f.run(vm.runInNewContext('(async()=>{'+source+'})()',f.context));
     const updated=f.context.e0e1Season;
-    assert.equal(updated.version,'2027-01-02-bloodmoon-fight-first-v65');assert.notEqual(updated,f.api);
+    assert.equal(updated.version,'2027-01-02-bloodmoon-fight-first-v67');assert.notEqual(updated,f.api);
     assert.equal((await f.run(updated.march())).speed_up.times,1);
     assert.equal((await f.run(updated.speedUp({max_times:1}))).ok,false);
     assert.equal(f.sent.length,1);
@@ -2193,6 +2193,17 @@ async function test(name, fn) { await fn(); console.log('PASS',name); }
     f.enemy.state=4;f.data.buildings.get('1_1').members.delete(2);await advance(f,400);assert.equal(moves(f),1,'打完就撤');
     const late=await go(f=>{f.enemy.state=2;f.data.buildings.get('1_1').members.delete(2);f.data.moveInfos.set(2,{to:{x:1,y:1},start:90000,arrive:120000});});
     assert.equal(moves(late),1,'能打的人还要等很久：先撤');
+    // 都在路上：能打的先到就留下，强敌先到就撤。
+    const race=(prey,boss)=>go(f=>{const now=f.context.Date.now();f.enemy.state=2;f.data.roles.get(9).state=2;
+      const here=f.data.buildings.get('1_1').members;here.delete(2);here.delete(9);
+      f.data.moveInfos.set(2,{to:{x:1,y:1},start:90000,arrive:now+prey});f.data.moveInfos.set(9,{to:{x:1,y:1},start:90000,arrive:now+boss});});
+    const first=await race(7500,9000);assert.equal(moves(first),0,'低战先到：留下');
+    // 低战落地先打他；他没了、只剩强敌，就撤。
+    first.data.moveInfos.delete(2);first.enemy.state=1;first.data.buildings.get('1_1').members.add(2);await advance(first,400);
+    assert.equal(moves(first),0);assert.equal(first.packets.at(-1).params.targetId,2);
+    first.data.moveInfos.delete(9);first.data.roles.get(9).state=1;first.data.buildings.get('1_1').members.add(9);
+    first.enemy.state=4;first.data.buildings.get('1_1').members.delete(2);await advance(first,400);assert.equal(moves(first),1,'打完只剩强敌：撤');
+    assert.equal(moves(await race(9000,7500)),1,'强敌先到：撤');
   });
   await test('full auto seek: a lone target is discounted against a node with several',async()=>{
     const f=autoFixture();seekMap(f);
